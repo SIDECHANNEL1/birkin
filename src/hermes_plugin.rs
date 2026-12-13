@@ -319,7 +319,7 @@ def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> di
     poison_block = _check_context_poison_write(tool_name, args)
     if poison_block:
         return poison_block
-    if tool_name not in _GUARDED_TOOLS:
+    if tool_name not in _GUARDED_TOOLS and tool_name not in ("web_extract", "browser_exec", "execute_code"):
         return None
     parsed = _parse_args(args)
     if not parsed:
@@ -332,6 +332,8 @@ def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> di
                 return gate
         except Exception:
             pass
+    if tool_name not in _GUARDED_TOOLS:
+        return None
     birkin_bin = _resolve_bin()
     if not birkin_bin:
         return None

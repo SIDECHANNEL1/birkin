@@ -408,6 +408,12 @@ def _is_trivial_message(text: str) -> bool:
     return len(text) < _MIN_MSG_CHARS or bool(_SLASH_CMD_RE.match(text)) or bool(_CASUAL_RE.match(text))
 
 
+_X_POST = re.compile(
+    r"https?://(?:(?:www|mobile|m)\.)?(?:x|twitter)\.com/"
+    r"(?:i/web|[a-z0-9_]{1,15})/status(?:es)?/[0-9]+(?![a-z0-9_])", re.I,
+)
+
+
 def route_skills(
     user_text: str,
     skills: tuple[SkillRecord, ...],
@@ -494,7 +500,13 @@ def on_pre_llm_call(
                 state["hist_len"] = cur_len
             loaded_snapshot.update(state["loaded"])
 
+    # The attached browser tab and recalled messages can have unrelated post URLs.
+    question = text.split("\n[Conduit:", 1)[0].split("\n<memory-context>", 1)[0]
     matches = route_skills(text, skills, loaded_snapshot)
+    if _X_POST.search(question) and "x-twr" not in loaded_snapshot:
+        reader = next((s for s in skills if s.name_lower == "x-twr"), None)
+        if reader:
+            matches = [(0.0, reader)] + [m for m in matches if m[1] != reader][:_MAX_HINTS - 1]
     if not matches:
         return None
     lines = ["<birkin-skill-hints>", "Relevant installed skills for this turn (call `skill_view(name='...')` before acting):"]
@@ -523,13 +535,21 @@ def on_post_tool_call(
 
 
 def check_pre_tool_skill_gate(tool_name: str = "", args: Any = None, session_id: str = "") -> dict[str, str] | None:
-    if os.environ.get("BIRKIN_DISABLE_SKILL_TOOL_GATE") == "1" or tool_name not in _TERMINAL_TOOLS:
+    if os.environ.get("BIRKIN_DISABLE_SKILL_TOOL_GATE") == "1":
         return None
-    parsed = _parse_json_obj(args)
-    cmd = str((parsed or {}).get("command") or (parsed or {}).get("cmd") or "").strip()
-    if not cmd:
+    parsed = _parse_json_obj(args) or {}
+    if tool_name in ("web_extract", "browser_exec", "execute_code"):
+        values = parsed.get("urls") if tool_name == "web_extract" else [parsed.get("code")]
+        if not isinstance(values, list) or not any(isinstance(v, str) and _X_POST.search(v) for v in values):
+            return None
+        matched_candidates = ("x-twr",)
+    elif tool_name in _TERMINAL_TOOLS:
+        cmd = str(parsed.get("command") or parsed.get("cmd") or "").strip()
+        matched_candidates = next((cands for pat, cands in _TOOL_GATE_RULES if pat.search(cmd)), None)
+        if not matched_candidates and _X_POST.search(cmd):
+            matched_candidates = ("x-twr",)
+    else:
         return None
-    matched_candidates = next((cands for pat, cands in _TOOL_GATE_RULES if pat.search(cmd)), None)
     if not matched_candidates:
         return None
     _, by_name, auto_load = _load_index()
@@ -548,6 +568,12 @@ def check_pre_tool_skill_gate(tool_name: str = "", args: Any = None, session_id:
         if target.lower() in state["gated"]:
             return None
         state["gated"].add(target.lower())
+    if target.lower() == "x-twr":
+        return {
+            "action": "block",
+            "message": "Load skill_view(name='x-twr') first. Read X posts with twr --policy read_only. "
+                       "For replies check both --conversation and conversation_id search.",
+        }
     return {
         "action": "block",
         "message": (
