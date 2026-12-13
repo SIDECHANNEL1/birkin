@@ -370,6 +370,22 @@ assert "x-twr" not in str(pre_llm(session_id="tab", user_message="Something else
 post_tool(tool_name="skill_view", args={"name": "x-twr"}, result="ok", session_id="read")
 assert pre_tool(tool_name="web_extract", args={"urls": examples_pass}, session_id="read") is None
 
+# Earlier domain rules retain priority without masking an independent post URL.
+from unittest.mock import patch
+
+def mixed_gate(sid):
+    args = {"command": "geminise && curl " + examples_pass[0]}
+    return pkg._SKILL_ROUTER.check_pre_tool_skill_gate("terminal", args, sid)
+
+assert "geminise" in mixed_gate("both")["message"]
+assert "x-twr" in mixed_gate("both")["message"]
+assert mixed_gate("both") is None
+post_tool(tool_name="skill_view", args={"name": "geminise"}, result="ok", session_id="loaded")
+assert "x-twr" in mixed_gate("loaded")["message"]
+_, index, _ = pkg._SKILL_ROUTER._load_index()
+with patch.dict(index, {"x-twr": index["x-twr"]}, clear=True):
+    assert "x-twr" in mixed_gate("missing")["message"]
+
 # 2. Casual / short / slash messages emit nothing
 for msg in ["hi", "ok", "thanks!", "/status", "おはようございます", "了解です。", "ありがとう"]:
     assert pre_llm(session_id="s-casual", user_message=msg, conversation_history=[]) is None, f"unexpected hint for {msg}"

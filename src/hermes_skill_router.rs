@@ -542,32 +542,30 @@ def check_pre_tool_skill_gate(tool_name: str = "", args: Any = None, session_id:
         values = parsed.get("urls") if tool_name == "web_extract" else [parsed.get("code")]
         if not isinstance(values, list) or not any(isinstance(v, str) and _X_POST.search(v) for v in values):
             return None
-        matched_candidates = ("x-twr",)
+        groups = [("x-twr",)]
     elif tool_name in _TERMINAL_TOOLS:
         cmd = str(parsed.get("command") or parsed.get("cmd") or "").strip()
-        matched_candidates = next((cands for pat, cands in _TOOL_GATE_RULES if pat.search(cmd)), None)
-        if not matched_candidates and _X_POST.search(cmd):
-            matched_candidates = ("x-twr",)
+        groups = [candidates for pattern, candidates in _TOOL_GATE_RULES if pattern.search(cmd)]
+        if _X_POST.search(cmd):
+            groups.append(("x-twr",))
     else:
         return None
-    if not matched_candidates:
+    if not groups:
         return None
     _, by_name, auto_load = _load_index()
-    installed = [by_name[c].name for c in matched_candidates if c in by_name]
-    if not installed:
-        return None
-    installed_low = [name.lower() for name in installed]
-    if any(name in auto_load for name in installed_low):
-        return None
-    sid = session_id or "__default__"
     with _STATE_LOCK:
-        state = _touch_session(sid)
-        if any(name in state["loaded"] for name in installed_low):
+        state = _touch_session(session_id or "__default__")
+        for candidates in groups:
+            installed = [name for name in candidates if name in by_name]
+            if not installed or any(name in auto_load or name in state["loaded"] for name in installed):
+                continue
+            if installed[0] in state["gated"]:
+                continue
+            state["gated"].add(installed[0])
+            target = by_name[installed[0]].name
+            break
+        else:
             return None
-        target = installed[0]
-        if target.lower() in state["gated"]:
-            return None
-        state["gated"].add(target.lower())
     if target.lower() == "x-twr":
         return {
             "action": "block",
