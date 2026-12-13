@@ -1,15 +1,12 @@
 //! Workflow-contract CLI subcommands: plan, unit, stage, sawyer, and review-closure.
 
-use crate::authority_contract::verify_dispatch_checked;
-use crate::config_utils::load_policy;
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::lean_certify::{
-    attach_attestation, certify_obligation, certify_pair, CertObligation, CertificationOutcome,
+    attach_attestation, certify_obligation, CertObligation, CertificationOutcome,
 };
 use crate::ledger::append_receipt;
 use crate::plan_contract::{
     build_plan_kernel_request, load_plan_document, validate_plan_document,
-    verify_plan_dispatch_checked,
 };
 use crate::project_init::detect_project_spec;
 use crate::project_models::{
@@ -17,10 +14,10 @@ use crate::project_models::{
 };
 use crate::review_closure::verify_review_closure_checked;
 use crate::scope_contract::{check_declared_checkout_root, collect_git_changed_paths, verify_task_scope_checked, PathAuthority};
-use crate::workflow_models::{ActiveUnitRecord, AgentRole, ApprovalTier, DispatchManifest, ReviewStateDocument, REVIEW_CLOSURE_RECEIPT_COMMAND};
+use crate::workflow_models::{ActiveUnitRecord, ReviewStateDocument, REVIEW_CLOSURE_RECEIPT_COMMAND};
 use crate::workflow_ops_cli::{handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction, CutoverAction, DeliveryAction};
 use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
-use crate::workflow_unit_cli::{handle_unit_evaluate, UnitEvaluateArgs};
+pub use crate::workflow_unit_cli::{handle_unit_admit, handle_unit_evaluate, UnitAdmitArgs, UnitEvaluateArgs};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -69,25 +66,6 @@ pub enum PlanAction {
         #[command(flatten)]
         common: WorkflowRepoArgs,
     },
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct UnitAdmitArgs {
-    #[arg(long)] pub plan: PathBuf,
-    #[arg(long)] pub task: String,
-    #[arg(long)] pub role: String,
-    #[arg(long)] pub tier: String,
-    #[arg(long)] pub explicit_f: bool,
-    #[arg(long)] pub model: Option<String>,
-    #[arg(long)] pub runtime: Option<String>,
-    #[arg(long)] pub implementer_model: Option<String>,
-    #[arg(long)] pub implementer_runtime: Option<String>,
-    #[arg(long = "forbidden-model")] pub forbidden_models: Vec<String>,
-    #[arg(long)] pub policy: Option<PathBuf>,
-    #[arg(long, default_value_t = 0)] pub retries: u32,
-    #[arg(long)] pub refusal: bool,
-    #[arg(long)] pub prev_tier: Option<String>,
-    #[command(flatten)] pub common: WorkflowRepoArgs,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -141,6 +119,8 @@ pub enum ReviewClosureAction {
         /// Path to review-state.json
         state: PathBuf,
         #[arg(long = "reviewer-identity")] reviewer_identity: Option<String>,
+        #[arg(long)] plan: Option<PathBuf>,
+        #[arg(long)] task: Option<String>,
         #[command(flatten)] common: WorkflowRepoArgs,
     },
 }
@@ -253,7 +233,9 @@ pub fn dispatch_workflow(cmd: WorkflowCommand) -> i32 {
         WorkflowCommand::Unit { action: UnitAction::Evaluate(args) } => handle_unit_evaluate(*args),
         WorkflowCommand::Stage { action: StageAction::Verify(args) } => handle_stage_verify(*args),
         WorkflowCommand::Sawyer { action: SawyerAction::Verify { pack, phase, common } } => handle_sawyer_verify(&pack, &phase, &common),
-        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, reviewer_identity, common } } => handle_review_closure_verify(&state, reviewer_identity.as_deref(), &common),
+        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, reviewer_identity, plan, task, common } } => {
+            handle_review_closure_verify(&state, reviewer_identity.as_deref(), plan.as_deref(), task.as_deref(), &common)
+        }
         WorkflowCommand::Blocker { action: BlockerAction::Verify { evidence, common } } => handle_blocker_verify(&evidence, &common),
         WorkflowCommand::Cutover { action: CutoverAction::Verify { evidence, common } } => handle_cutover_verify(&evidence, &common),
         WorkflowCommand::Delivery { action: DeliveryAction::Verify { action, target_branches, policy, offline, common } } => handle_delivery_verify(&action, &target_branches, policy.as_deref(), offline, &common),
@@ -311,116 +293,6 @@ fn handle_plan_verify(plan: &Path, common: &WorkflowRepoArgs) -> i32 {
     )];
     lines.extend(format_findings(&outcome.findings));
     emit_output(&report, common.as_json, &lines.join("\n"));
-    exit_code
-}
-
-fn handle_unit_admit(args: UnitAdmitArgs) -> i32 {
-    let t0 = Instant::now();
-    let role = match AgentRole::parse_str(&args.role) {
-        Ok(r) => r,
-        Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-    };
-    let tier = match ApprovalTier::parse_str(&args.tier) {
-        Ok(t) => t,
-        Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-    };
-    let prev_tier = match args.prev_tier.as_deref() {
-        Some(raw) => match ApprovalTier::parse_str(raw) {
-            Ok(t) => t,
-            Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-        },
-        None => ApprovalTier::R,
-    };
-    let (repo_root, spec, _) = match load_workflow_repo(&args.common.repo, args.common.spec.as_deref()) {
-        Ok(v) => v,
-        Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-    };
-    let doc = match load_plan_document(&args.plan) {
-        Ok(d) => d,
-        Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-    };
-    let policy_denylist = match args.policy.as_deref() {
-        Some(p) => match load_policy(p) {
-            Ok(pol) => pol.fallback_providers.forbidden_patterns,
-            Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-        },
-        None => Vec::new(),
-    };
-    let manifest = DispatchManifest {
-        role, requested_tier: tier, explicit_f_auth: args.explicit_f, is_refusal_retry: args.refusal,
-        prev_tier, retries_after_first: args.retries, model: args.model, runtime: args.runtime,
-        implementer_model: args.implementer_model, implementer_runtime: args.implementer_runtime,
-        forbidden_model_patterns: args.forbidden_models,
-    };
-    let (plan_kreq, plan_admitted, plan_reasons) = match verify_plan_dispatch_checked(&doc, &args.task) {
-        Ok(v) => v,
-        Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-    };
-    let (auth_kreq, auth_verdict) = match verify_dispatch_checked(&manifest, &policy_denylist) {
-        Ok(v) => v,
-        Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-    };
-    let authority_admitted = auth_verdict.admitted;
-    let cert = if args.common.certify || args.common.emit_proof.is_some() {
-        let (o1, o2) = (CertObligation::PlanDispatch(plan_kreq), CertObligation::Authority(auth_kreq));
-        match certify_pair(&o1, &o2, args.common.emit_proof.as_deref()) {
-            Ok(c) => Some(c),
-            Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
-        }
-    } else {
-        None
-    };
-    let admitted = plan_admitted && authority_admitted && cert.as_ref().is_none_or(|c| c.certified);
-    let plan_str = args.plan.to_string_lossy().into_owned();
-    let (mut errors, mut findings) = (Vec::new(), Vec::new());
-    for r in plan_reasons {
-        findings.push(workflow_finding("UNIT_PLAN_DISPATCH_DENIED", Some(plan_str.clone()), r.clone(), "Resolve plan blockers, prerequisites, or plan-only intent before dispatch."));
-        errors.push(r);
-    }
-    if !authority_admitted {
-        let reason = auth_verdict.reasons.join("; ");
-        findings.push(workflow_finding("UNIT_AUTHORITY_DENIED", Some(plan_str.clone()), reason.clone(), "Adjust role, tier, retry count, model policy, or reviewer independence."));
-        errors.push(reason);
-    }
-    let exit_code = if admitted { EXIT_PASS } else { EXIT_STATIC };
-    let dur_ms = t0.elapsed().as_millis();
-    let mut meta = Map::new();
-    meta.insert("plan".into(), json!(plan_str));
-    meta.insert("task".into(), json!(args.task));
-    meta.insert("role".into(), json!(role.as_str()));
-    meta.insert("tier".into(), json!(tier.as_str()));
-    let wid = match (manifest.runtime.as_deref(), manifest.model.as_deref()) {
-        (Some(r), Some(m)) if !r.trim().is_empty() && !m.trim().is_empty() => Some(format!("{}:{}", r.trim(), m.trim())),
-        (Some(r), _) if !r.trim().is_empty() => Some(r.trim().to_string()),
-        (_, Some(m)) if !m.trim().is_empty() => Some(m.trim().to_string()),
-        _ => None,
-    };
-    if let Some(wid) = wid { meta.insert("worker_identity".into(), json!(wid)); }
-    meta.insert("admitted".into(), json!(admitted));
-    meta.insert("plan_admitted".into(), json!(plan_admitted));
-    meta.insert("authority_admitted".into(), json!(authority_admitted));
-    let mut report = json!({
-        "command": "unit-admit", "project": spec.project.name, "repo": repo_root.to_string_lossy(),
-        "plan": plan_str, "task": args.task, "role": role.as_str(), "tier": tier.as_str(),
-        "status": if admitted { "PASS" } else { "FAIL" }, "exit_code": exit_code,
-        "duration_ms": dur_ms as u64, "admitted": admitted, "plan_admitted": plan_admitted,
-        "authority_admitted": authority_admitted, "errors": errors, "findings": findings,
-        "contract_enabled": spec.workflow.contract_enabled("authority"),
-    });
-    attach_attestation(&mut meta, &mut report, cert.as_ref());
-    let (receipt_sha, receipt_error) = record_workflow_receipt(
-        &repo_root, &spec, "unit-admit", &args.common.surface, args.common.no_receipt,
-        exit_code, dur_ms, &findings, std::slice::from_ref(&plan_str), meta,
-    );
-    report["receipt_sha256"] = json!(receipt_sha);
-    report["receipt_error"] = json!(receipt_error);
-    let mut lines = vec![format!(
-        "birkin unit admit ({}): task={} role={} tier={} status={} errors={} ({dur_ms}ms)",
-        spec.project.name, args.task, role.as_str(), tier.as_str(),
-        if admitted { "PASS" } else { "FAIL" }, errors.len()
-    )];
-    lines.extend(format_findings(&findings));
-    emit_output(&report, args.common.as_json, &lines.join("\n"));
     exit_code
 }
 
@@ -531,7 +403,13 @@ fn handle_unit_verify_scope(args: UnitVerifyScopeArgs) -> i32 {
     exit_code
 }
 
-fn handle_review_closure_verify(state_path: &Path, cli_reviewer: Option<&str>, common: &WorkflowRepoArgs) -> i32 {
+fn handle_review_closure_verify(
+    state_path: &Path,
+    cli_reviewer: Option<&str>,
+    cli_plan: Option<&Path>,
+    cli_task: Option<&str>,
+    common: &WorkflowRepoArgs,
+) -> i32 {
     let t0 = Instant::now();
     let (repo_root, spec, _) = match load_workflow_repo(&common.repo, common.spec.as_deref()) {
         Ok(v) => v,
@@ -541,10 +419,73 @@ fn handle_review_closure_verify(state_path: &Path, cli_reviewer: Option<&str>, c
         Ok(s) => s,
         Err(e) => return emit_tool_error("review-closure-verify", &format!("Failed reading review state {}: {e}", state_path.display()), common.as_json),
     };
-    let doc: ReviewStateDocument = match serde_json::from_str(&raw) {
+    let raw_val: Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => return emit_tool_error("review-closure-verify", &format!("Invalid review state JSON in {}: {e}", state_path.display()), common.as_json),
+    };
+    let doc: ReviewStateDocument = match serde_json::from_value(raw_val.clone()) {
         Ok(d) => d,
         Err(e) => return emit_tool_error("review-closure-verify", &format!("Invalid review state JSON in {}: {e}", state_path.display()), common.as_json),
     };
+    let parse_opt_str = |key: &str| -> Result<Option<String>, String> {
+        match raw_val.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_string())),
+            _ => Err(format!("Field '{key}' in {} must be a non-empty string", state_path.display())),
+        }
+    };
+    let json_plan = match parse_opt_str("plan") {
+        Ok(v) => v,
+        Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
+    };
+    let json_task_a = match parse_opt_str("task") {
+        Ok(v) => v,
+        Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
+    };
+    let json_task_b = match parse_opt_str("task_id") {
+        Ok(v) => v,
+        Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
+    };
+    if let (Some(a), Some(b)) = (&json_task_a, &json_task_b) {
+        if a != b {
+            return emit_tool_error("review-closure-verify", "Conflicting 'task' and 'task_id' in review state JSON", common.as_json);
+        }
+    }
+    let json_task = json_task_a.or(json_task_b);
+    let cli_task_clean = cli_task.map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+    if let (Some(ct), Some(jt)) = (&cli_task_clean, &json_task) {
+        if ct != jt {
+            return emit_tool_error("review-closure-verify", "CLI --task contradicts review state JSON 'task'", common.as_json);
+        }
+    }
+    let repo_key = fs::canonicalize(&repo_root)
+        .unwrap_or_else(|_| repo_root.clone())
+        .to_string_lossy()
+        .replace('\\', "/");
+    let cli_plan_key = cli_plan.map(|p| (p.to_string_lossy().into_owned(), crate::fanout_kanban::canonical_repo_plan_keys(&repo_root, p).1));
+    let json_plan_key = json_plan.map(|p| {
+        let pk = crate::fanout_kanban::canonical_repo_plan_keys(&repo_root, Path::new(&p)).1;
+        (p, pk)
+    });
+    if let (Some((_, cpk)), Some((_, jpk))) = (&cli_plan_key, &json_plan_key) {
+        if cpk != jpk {
+            return emit_tool_error("review-closure-verify", "CLI --plan contradicts review state JSON 'plan'", common.as_json);
+        }
+    }
+    let eff_plan = cli_plan_key.or(json_plan_key);
+    let eff_task = cli_task_clean.or(json_task);
+    let cli_rev_clean = cli_reviewer.map(str::trim).filter(|s| !s.is_empty());
+    let json_rev_clean = doc.reviewer_identity.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let (Some(cr), Some(jr)) = (cli_rev_clean, json_rev_clean) {
+        if !crate::fanout_kanban::identities_match_canonical(cr, jr) {
+            return emit_tool_error(
+                "review-closure-verify",
+                &format!("CLI --reviewer-identity '{cr}' contradicts review state JSON 'reviewer_identity' '{jr}'"),
+                common.as_json,
+            );
+        }
+    }
+    let eff_reviewer = cli_rev_clean.or(json_rev_clean);
     let state_str = state_path.to_string_lossy().into_owned();
     let (rc_kreq, rc_verdict) = match verify_review_closure_checked(&doc) {
         Ok(v) => v,
@@ -564,9 +505,17 @@ fn handle_review_closure_verify(state_path: &Path, cli_reviewer: Option<&str>, c
     let dur_ms = t0.elapsed().as_millis();
     let mut meta = Map::new();
     meta.insert("state_file".into(), json!(state_str));
+    meta.insert("repo_key".into(), json!(repo_key));
+    if let Some((plan_raw, plan_key)) = eff_plan {
+        meta.insert("plan".into(), json!(plan_raw));
+        meta.insert("plan_key".into(), json!(plan_key));
+    }
+    if let Some(tid) = eff_task {
+        meta.insert("task".into(), json!(tid));
+    }
     meta.insert("item_count".into(), json!(doc.canonical_review_items.len()));
     meta.insert("request_re_review".into(), json!(doc.request_re_review));
-    if let Some(id) = cli_reviewer.or(doc.reviewer_identity.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(id) = eff_reviewer {
         meta.insert("reviewer_identity".into(), json!(id));
     }
     meta.insert("closed".into(), json!(closed));

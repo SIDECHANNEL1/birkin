@@ -63,11 +63,12 @@ birkin receipt verify --require check,verify,prove
 | `birkin review --staged` | Run configured semantic review rules on a staged diff using an OpenAI-compatible endpoint. |
 | `birkin steer` / `birkin gc` | Inspect recurring findings in the ledger and find rules to revisit. |
 | `birkin plan verify <plan.json>` | Validate execution-plan DAG order, blocking propagation, and completion evidence. |
-| `birkin unit admit --plan <plan.json> --task <id> --role <role> --tier <R\|W\|F>` | Enforce both plan dispatchability and role/tier authority before delegating a unit. |
+| `birkin unit admit --plan <plan.json> --task <id> --role <role> --tier <R\|W\|F>` | Verify plan dispatchability, role and tier authority, and Kanban verifier coverage for waves of three or more workers before delegating a unit. |
+| `birkin unit evaluate --plan <plan.json> --task <id> --handoff <handoff.json>` | Replay or receipt-verify worker checks against the live Git tree, enforce post-admission review obligations, and classify convergence actions. |
 | `birkin unit verify-scope --plan <plan.json> --task <id> [--staged]` | Verify changed or staged paths stay inside `allowed_paths` and disjoint from active units. |
 | `birkin stage verify --stage <stage>` | Verify lifecycle stage admission from observed receipts, Git tree, toolchain pins, test transcripts, Sawyer state, and attested review/CI/release evidence. |
 | `birkin sawyer verify --pack <pack.json> [--phase preflight\|staged\|post-push]` | Verify exact staging, exclusion whitelist, commit signature, and remote head readback. |
-| `birkin review-closure verify <review-state.json>` | Verify canonical review items are classified, replied with URLs where resolved, verified, and clear of open clarifications. |
+| `birkin review-closure verify <review-state.json> [--plan <plan.json> --task <id>] [--reviewer-identity <id>]` | Verify canonical review items are classified, replied with URLs where resolved, verified, clear of open clarifications, and optionally scoped to a plan task. |
 | `birkin sync --check\|--apply --target-root <dir>` | Audit or deterministically sync version- and hash-stamped thin client adapters (`git`, `claude`, `hermes`, `skills`), exiting `4` on drift and refusing unmanaged files or symlinks. |
 | `birkin static` / `birkin live --probe` / `birkin drift` / `birkin sync-models` | Check Hermes configuration, live provider contracts, gateway drift, or sync provider model catalogs. See the [example policy](birkin-policy.example.yaml). |
 
@@ -81,6 +82,21 @@ Birkin combines fast native sensors with a single-source Lean 4 formal kernel:
 - **Single-source Lean 4 workflow kernel (Mode A `birkin-kernel` + Mode B `--certify`)**: Workflow contract admission (`plan`, `scope`, `authority`, `stage`, `sawyer`, `review-closure`) delegates 100% of decisions to the Lean 4 specification (`BirkinSpec`) compiled into standalone `birkin-kernel` (Mode A, ~10 ms, zero Lean shared libraries, fail-closed) or kernel-typechecked on demand via `--certify` (Mode B, ~0.3 s, `#print axioms` audited, `proof_sha256` recorded in the ledger).
 - **Per-repository formal proofs (`birkin prove`)**: Compiles `.birkin/config.yaml` (`architecture.layers`, `forbidden_imports`, `proofs.state_machines`, `proofs.policies`) together with extracted codebase import facts into a self-contained Lean 4 module, verifies every theorem strictly in Lean's kernel (no `sorry`, no `native_decide`, standard axioms only), and builds/audits repo-owned `proofs.lean_projects`.
 - **Trusted Computing Base (TCB)**: Lean 4's kernel guarantees the workflow contract theorems, diagnostic equivalence, DAG acyclicity, compliance of the extracted import graph, exhaustive state-machine/policy safety, and axiom hygiene. Mode A additionally trusts Lean's native code generator; Mode B (`--certify`) removes code generation from the TCB by invoking Lean's type-checker directly. Rust handles I/O fact extraction (JSON parsing, symlink/realpath resolution, test-log parsing, Git readback) only.
+
+### Fan-out admission
+
+Direct Hermes `delegate_task` hooks and plan-based `birkin unit admit` share the `BirkinSpec.FanoutAdmission` kernel contract. The direct `delegate_task` cap runs inside the Birkin Hermes plugin and applies only while that plugin is loaded in the host session, where it limits active, pending, and candidate spawns to two per parent while keeping `list`, `steer`, and `stop` controls usable. Only structural fields cross process boundaries, allow responses must carry an authenticated `birkin-kernel` envelope, and uncertain background reservations stay held until an authoritative completion or session end.
+
+Plan-based `birkin unit admit` runs in the CLI and observes the Kanban board independently of whether the Hermes plugin is loaded. Only `birkin unit admit` inspects the board, so raw Hermes dispatcher runs that do not call `birkin unit admit` remain outside that board check. When `in_progress` plan tasks plus the candidate reach three or more workers, `birkin unit admit` queries `hermes kanban show <ID> --json` and requires assigned `ready` or `running` worker cards, pinned `model_override` slugs (`assignee` is a profile rather than a runtime), and disjoint verifier groups covering two to four workers per independent verifier model.
+
+Initial admission checks pre-spawn state only and never proves review. Every task in a wave of three or more workers latches a durable obligation for that repository, plan, and task, so acceptance requires post-admission review receipts bound to the live tree digest and assigned verifier model.
+
+```sh
+birkin review-closure verify review.json --plan plan.json --task w1 --reviewer-identity anthropic/model-verifier
+birkin unit evaluate --plan plan.json --task w1 --handoff handoff.json --checks checks.json
+```
+
+Review identity passed to `birkin review-closure verify` or declared in `review.json` is declared evidence checked against the assigned verifier model slug, not proof that the named model ran.
 
 | Exit code | Meaning |
 | --- | --- |

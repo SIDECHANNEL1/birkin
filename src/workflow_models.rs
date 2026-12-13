@@ -508,3 +508,67 @@ pub struct CutoverDocument {
     #[serde(default)]
     pub edge_auth_redirect_only: Option<bool>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelFanoutWorkerLink {
+    pub worker_id: String,
+    pub card_observed: bool,
+    pub status_live: bool,
+    pub linked_parent: bool,
+    pub worker_model: String,
+    pub worker_runtime: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelVerifierGroup {
+    pub verifier_id: String,
+    pub card_observed: bool,
+    pub status_pending: bool,
+    pub verifier_model: String,
+    pub verifier_runtime: String,
+    pub workers: Vec<KernelFanoutWorkerLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelFanoutRequest {
+    pub surface: String,
+    pub payload_well_formed: bool,
+    pub is_control_action: bool,
+    pub has_spawn_payload: bool,
+    pub has_peer_dependency: bool,
+    pub runtime_state_observed: bool,
+    pub is_child_or_worker: bool,
+    pub active_count: usize,
+    pub pending_count: usize,
+    pub candidate_count: usize,
+    pub no_receipt_bypass: bool,
+    pub kanban_observed: bool,
+    pub wave_worker_ids: Vec<String>,
+    pub verifier_groups: Vec<KernelVerifierGroup>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegateRuntimeEnvelope {
+    pub session_id: String,
+    pub active_count: usize,
+    pub pending_count: usize,
+    pub is_child_or_worker: bool,
+    #[serde(default)]
+    pub runtime_state_observed: Option<bool>,
+    #[serde(default)]
+    pub structural_input: bool,
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FanoutReviewObligation {
+    pub latched: bool,
+    pub admit_entry_index: Option<usize>,
+    pub worker_identity: Option<String>,
+    pub worker_model: Option<String>,
+    pub assigned_verifier_id: Option<String>,
+    pub assigned_verifier_model: Option<String>,
+    pub conflict_error: Option<String>,
+}

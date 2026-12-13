@@ -64,7 +64,9 @@ fn add_err(errors: &mut Vec<String>, findings: &mut Vec<ProjectFinding>, rule: &
     errors.push(msg);
 }
 
-pub fn load_plan_document(path: &Path) -> Result<PlanDocument, String> {
+pub fn load_plan_document_with_cards(
+    path: &Path,
+) -> Result<(PlanDocument, BTreeMap<String, String>), String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed reading plan {}: {e}", path.display()))?;
     let val: Value = serde_json::from_str(&raw)
@@ -72,7 +74,49 @@ pub fn load_plan_document(path: &Path) -> Result<PlanDocument, String> {
     if !val.is_object() {
         return Err("plan must be a JSON object".into());
     }
-    serde_json::from_value(val).map_err(|e| format!("Plan schema error in {}: {e}", path.display()))
+    let mut card_ids = BTreeMap::new();
+    if let Some(tasks_arr) = val.get("tasks").and_then(Value::as_array) {
+        for item in tasks_arr {
+            let Some(tobj) = item.as_object() else {
+                continue;
+            };
+            let Some(tid) = tobj.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            match tobj.get("kanban_card_id") {
+                None | Some(Value::Null) => {
+                    card_ids.insert(tid.to_string(), tid.to_string());
+                }
+                Some(Value::String(cid)) => {
+                    if !crate::fanout_kanban::is_safe_kanban_card_id(cid) {
+                        return Err(format!(
+                            "Plan schema error in {}: task '{tid}' has invalid kanban_card_id",
+                            path.display()
+                        ));
+                    }
+                    card_ids.insert(tid.to_string(), cid.clone());
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "Plan schema error in {}: task '{tid}' kanban_card_id must be a string",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+    let doc: PlanDocument = serde_json::from_value(val)
+        .map_err(|e| format!("Plan schema error in {}: {e}", path.display()))?;
+    for t in &doc.tasks {
+        card_ids
+            .entry(t.id.clone())
+            .or_insert_with(|| t.id.clone());
+    }
+    Ok((doc, card_ids))
+}
+
+pub fn load_plan_document(path: &Path) -> Result<PlanDocument, String> {
+    load_plan_document_with_cards(path).map(|(doc, _)| doc)
 }
 
 /// Extract normalized plan facts for Lean 4 kernel evaluation and Mode B certification.

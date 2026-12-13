@@ -1,6 +1,6 @@
 # AGENTS.md — Birkin Map
 
-Last reviewed: 2026-11-26
+Last reviewed: 2026-12-14
 
 Birkin is a native Rust verification engine (sub-10ms cold start) backed by a machine-checked Lean 4 formal specification kernel (`BirkinSpec`), serving multi-language repositories (Python, Go, Rust, Lean 4, TypeScript/JavaScript) and fail-closed Hermes Agent runtime verification.
 
@@ -18,8 +18,8 @@ Imports may only point downward; `birkin check` enforces this mechanically, `bir
 
 1. **core**: `constants.rs`, `glob.rs` (no internal imports)
 2. **models**: `models.rs`, `project_models.rs`, `proof_models.rs`, `unit_models.rs`, `workflow_models.rs` -> `core`
-3. **utils**: `cadence_contract.rs`, `config_utils.rs`, `gate_audit.rs`, `hermes_plugin.rs`, `hermes_skill_router.rs`, `skill_routing_contract.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `ledger.rs`, `prove_cache.rs` -> `core`, `models`
-4. **engines**: `static_check.rs`, `live.rs`, `model_sync.rs`, `drift.rs`, `falsify.rs`, `guides.rs`, `lean_certify.rs`, `ops_contract.rs`, `project_init.rs`, `prove.rs`, `prove_audit.rs`, `prove_lean.rs`, `sensors.rs`, `semantic.rs`, `verify.rs`, `plan_contract.rs`, `scope_contract.rs`, `authority_contract.rs`, `stage_contract.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
+3. **utils**: `cadence_contract.rs`, `config_utils.rs`, `fanout_kanban.rs`, `gate_audit.rs`, `hermes_delegate_guard.rs`, `hermes_plugin.rs`, `hermes_skill_router.rs`, `skill_routing_contract.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `ledger.rs`, `prove_cache.rs` -> `core`, `models`
+4. **engines**: `static_check.rs`, `live.rs`, `model_sync.rs`, `drift.rs`, `falsify.rs`, `fanout_certificate.rs`, `fanout_contract.rs`, `guides.rs`, `lean_certify.rs`, `ops_contract.rs`, `project_init.rs`, `prove.rs`, `prove_audit.rs`, `prove_lean.rs`, `sensors.rs`, `semantic.rs`, `verify.rs`, `plan_contract.rs`, `scope_contract.rs`, `authority_contract.rs`, `stage_contract.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
 5. **orchestration**: `client_sync.rs`, `gc.rs`, `steer.rs`, `hooks.rs`, `report.rs` -> `core`, `models`, `utils`, `engines`
 6. **cli**: `cli.rs`, `falsify_cli.rs`, `project_cli.rs`, `ops_cli.rs`, `workflow_cli.rs`, `workflow_ops_cli.rs`, `workflow_stage_cli.rs`, `workflow_unit_cli.rs`, `lib.rs`, `main.rs` -> lower layers
 
@@ -33,7 +33,7 @@ Zero `sorry` placeholders permitted:
 - `Policy.lean`: denylist dominance over allowlists and exact compression bounds.
 - `CadenceContract.lean`: fail-closed fleet live-cadence defaults and silent-streak nudge bounds.
 - `SkillRoutingContract.lean`: fail-closed fleet skill-routing bounds, turn-start hint budgets, and one-shot pre-tool gate invariants.
-- `PlanContract.lean`, `ScopeContract.lean`, `AuthorityContract.lean`, `StageAdmission.lean`, `ReviewClosure.lean`, `OpsAdmission.lean`, `UnitConvergence.lean`: workflow, zero-trust worker evaluation, anti-negative-loop convergence, and operational admission invariants.
+- `PlanContract.lean`, `ScopeContract.lean`, `AuthorityContract.lean`, `FanoutAdmission.lean`, `StageAdmission.lean`, `ReviewClosure.lean`, `OpsAdmission.lean`, `UnitConvergence.lean`: workflow, pre-spawn fan-out & Kanban verifier-group admission (where initial admission never proves review), zero-trust worker evaluation, anti-negative-loop convergence, and operational admission invariants.
 - `Json.lean`, `Diagnostics.lean`, `Kernel.lean`: zero-dependency JSON codec, proved diagnostic equivalence theorems, and the production `birkin-kernel` executable (Mode A, ~10 ms, fail-closed) paired with `--certify` Lean kernel certificates (Mode B, ~0.3 s, `#print axioms` audited).
 - `Oracle.lean`: legacy line-oriented `birkin-oracle` retained for differential checks.
 
@@ -74,7 +74,7 @@ birkin unit verify-scope --plan <plan.json> --task <id> --staged
 birkin unit evaluate --plan <plan.json> --task <id> --handoff <handoff.json> [--checks <checks.json>] [--history <history.jsonl>] [--certify]  # persists attempt history under ~/.birkin/ledger/unit-history/<repo-slug>.jsonl by default when --history is omitted
 birkin stage verify --stage <stage> [--test-transcript <file>] [--sawyer-pack <pack.json>]
 birkin sawyer verify --pack <pack.json> --phase <preflight|staged|post-push>
-birkin review-closure verify <review-state.json>
+birkin review-closure verify <review-state.json> [--plan <plan.json> --task <id>] [--reviewer-identity <id>]
 birkin blocker verify <blocker.json> [--certify]
 birkin cutover verify <cutover.json> [--certify]
 ```

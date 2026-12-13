@@ -53,8 +53,10 @@ architecture:
         - "src/cadence_contract.rs"
         - "src/config_utils.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_kanban.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
+        - "src/hermes_delegate_guard.rs"
         - "src/hermes_plugin.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
@@ -86,6 +88,8 @@ architecture:
         - "src/model_sync.rs"
         - "src/drift.rs"
         - "src/falsify.rs"
+        - "src/fanout_certificate.rs"
+        - "src/fanout_contract.rs"
         - "src/guides.rs"
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
@@ -155,8 +159,12 @@ architecture:
         - "src/review_closure.rs"
         - "src/constants.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_certificate.rs"
+        - "src/fanout_contract.rs"
+        - "src/fanout_kanban.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
+        - "src/hermes_delegate_guard.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -250,11 +258,15 @@ invariants:
         - "src/authority_contract.rs"
         - "src/autonomy_guard.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_certificate.rs"
+        - "src/fanout_contract.rs"
+        - "src/fanout_kanban.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
+        - "src/hermes_delegate_guard.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -372,7 +384,10 @@ proofs:
       modules: [BirkinSpec]
       bindings:
         - src/lean_kernel.rs
+        - src/fanout_certificate.rs
+        - src/fanout_contract.rs
         - tests/lean_oracle_diff.rs
+        - tests/fanout_admission.rs
       theorems:
         - BirkinSpec.ExitCode.combineAll_eq_pass_iff
         - BirkinSpec.birkin_six_layer_dag_acyclic
@@ -570,6 +585,25 @@ proofs:
         - BirkinSpec.contextRuntimeConfigAdmitted_aux_unseparated_false
         - BirkinSpec.contextRuntimeConfigAdmitted_poison_guard_missing_false
         - BirkinSpec.contextRuntimeConfigAdmitted_sound
+        - BirkinSpec.fanoutAdmitted_malformed_false
+        - BirkinSpec.fanoutAdmitted_direct_control_ok
+        - BirkinSpec.fanoutAdmitted_direct_control_with_spawn_false
+        - BirkinSpec.fanoutAdmitted_direct_peer_dep_false
+        - BirkinSpec.fanoutAdmitted_direct_child_spawn_false
+        - BirkinSpec.fanoutAdmitted_direct_unobserved_runtime_false
+        - BirkinSpec.fanoutAdmitted_direct_exceeds_two_false
+        - BirkinSpec.fanoutAdmitted_direct_within_two_ok
+        - BirkinSpec.verifierGroupAdmitted_too_few_workers_false
+        - BirkinSpec.verifierGroupAdmitted_too_many_workers_false
+        - BirkinSpec.verifierGroupAdmitted_unpinned_model_false
+        - BirkinSpec.verifierGroupAdmitted_unindependent_worker_false
+        - BirkinSpec.fanoutAdmitted_plan_below_three_ok
+        - BirkinSpec.fanoutAdmitted_plan_three_without_kanban_false
+        - BirkinSpec.fanoutAdmitted_plan_no_receipt_bypass_false
+        - BirkinSpec.fanoutAdmitted_plan_three_verified_ok
+        - BirkinSpec.initialAdmissionProvesReview_always_false
+        - BirkinSpec.evalFanout_admitted_eq
+        - BirkinSpec.evalFanout_rejected_nonempty
 
 workflow:
   enabled_contracts:

@@ -26,72 +26,45 @@ use std::path::{Path, PathBuf};
 pub enum HookAction {
     #[command(name = "pre-tool")]
     PreTool {
-        #[arg(long)]
-        tool: String,
-        #[arg(long = "json-stdin")]
-        json_stdin: bool,
-        #[arg(long)]
-        args: Option<String>,
-        #[arg(long)]
-        session_id: Option<String>,
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        #[arg(long)]
-        policy: Option<PathBuf>,
+        #[arg(long)] tool: String,
+        #[arg(long = "json-stdin")] json_stdin: bool,
+        #[arg(long)] args: Option<String>,
+        #[arg(long)] session_id: Option<String>,
+        #[arg(long)] state_dir: Option<PathBuf>,
+        #[arg(long)] policy: Option<PathBuf>,
     },
     #[command(name = "post-edit")]
     PostEdit {
-        #[arg(long, num_args = 0..)]
-        files: Vec<PathBuf>,
-        #[arg(long)]
-        claude_stdin: bool,
-        #[arg(long)]
-        semantic: bool,
-        #[arg(long)]
-        block_on_error: bool,
-        #[arg(long)]
-        require_spec: bool,
-        #[arg(long, default_value = "hook")]
-        surface: String,
+        #[arg(long, num_args = 0..)] files: Vec<PathBuf>,
+        #[arg(long)] claude_stdin: bool,
+        #[arg(long)] semantic: bool,
+        #[arg(long)] block_on_error: bool,
+        #[arg(long)] require_spec: bool,
+        #[arg(long, default_value = "hook")] surface: String,
     },
     #[command(name = "pre-commit")]
     PreCommit {
-        #[arg(default_value = ".")]
-        path: PathBuf,
+        #[arg(default_value = ".")] path: PathBuf,
     },
     #[command(name = "pre-push")]
     PrePush {
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        #[arg(long = "target-branch")]
-        target_branches: Vec<String>,
-        #[arg(long)]
-        policy: Option<PathBuf>,
+        #[arg(default_value = ".")] path: PathBuf,
+        #[arg(long = "target-branch")] target_branches: Vec<String>,
+        #[arg(long)] policy: Option<PathBuf>,
     },
     #[command(name = "pre-complete")]
     PreComplete {
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        #[arg(long, default_value = "check,verify")]
-        require: String,
-        #[arg(long)]
-        auto_proofs: bool,
-        #[arg(long)]
-        require_clean: bool,
-        #[arg(long)]
-        response: Option<String>,
-        #[arg(long = "response-stdin")]
-        response_stdin: bool,
-        #[arg(long, default_value_t = 0)]
-        attempt: u32,
-        #[arg(long = "response-only")]
-        response_only: bool,
-        #[arg(long = "require-pr-converged")]
-        require_pr_converged: bool,
-        #[arg(long = "non-edit")]
-        non_edit: bool,
-        #[arg(long)]
-        policy: Option<PathBuf>,
+        #[arg(default_value = ".")] path: PathBuf,
+        #[arg(long, default_value = "check,verify")] require: String,
+        #[arg(long)] auto_proofs: bool,
+        #[arg(long)] require_clean: bool,
+        #[arg(long)] response: Option<String>,
+        #[arg(long = "response-stdin")] response_stdin: bool,
+        #[arg(long, default_value_t = 0)] attempt: u32,
+        #[arg(long = "response-only")] response_only: bool,
+        #[arg(long = "require-pr-converged")] require_pr_converged: bool,
+        #[arg(long = "non-edit")] non_edit: bool,
+        #[arg(long)] policy: Option<PathBuf>,
     },
 }
 
@@ -261,11 +234,11 @@ pub fn handle_hook_pre_tool(
         cfg!(target_os = "macos"),
     );
     if decision.is_blocked() {
-        println!(
-            "{}",
-            serde_json::to_string(&decision).unwrap_or_else(|_| "{}".into())
-        );
+        println!("{}", serde_json::to_string(&decision).unwrap_or_else(|_| "{}".into()));
         return EXIT_STATIC;
+    }
+    if decision.auth.is_some() {
+        println!("{}", serde_json::to_string(&decision).unwrap_or_else(|_| "{}".into()));
     }
     EXIT_PASS
 }

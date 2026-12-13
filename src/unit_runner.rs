@@ -378,38 +378,41 @@ pub fn lookup_latest_task_admit_worker_identity(
     if !chain_ok {
         return None;
     }
-    let expected_plan = plan_path.map(|p| {
-        fs::canonicalize(p)
-            .unwrap_or_else(|_| p.to_path_buf())
-            .to_string_lossy()
-            .into_owned()
-    });
+    let (exp_repo, exp_plan) = match plan_path {
+        Some(p) => {
+            let (rk, pk) = crate::fanout_kanban::canonical_repo_plan_keys(repo_root, p);
+            (rk, Some(pk))
+        }
+        None => (
+            fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf()).to_string_lossy().replace('\\', "/"),
+            None,
+        ),
+    };
     for entry in entries.iter().rev() {
-        if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        if entry.get("command").and_then(Value::as_str) != Some("unit-admit") {
-            continue;
-        }
-        if entry.get("exit_code").and_then(Value::as_i64) != Some(0)
+        if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+            || entry.get("command").and_then(Value::as_str) != Some("unit-admit")
+            || entry.get("exit_code").and_then(Value::as_i64) != Some(0)
             || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
         {
             continue;
         }
-        let Some(meta) = entry.get("meta").and_then(Value::as_object) else {
+        let Some(meta) = entry.get("meta").and_then(Value::as_object) else { continue };
+        let entry_repo = meta.get("repo_key").and_then(Value::as_str).map(ToOwned::to_owned).or_else(|| {
+            entry.get("repo").and_then(Value::as_str).map(|r| {
+                fs::canonicalize(r).unwrap_or_else(|_| PathBuf::from(r)).to_string_lossy().replace('\\', "/")
+            })
+        });
+        if entry_repo.as_deref() != Some(exp_repo.as_str()) {
             continue;
-        };
+        }
         if meta.get("task").and_then(Value::as_str) != Some(task_id) {
             continue;
         }
-        if let Some(ref exp_plan) = expected_plan {
-            let rec_plan = meta.get("plan").and_then(Value::as_str).map(|s| {
-                fs::canonicalize(s)
-                    .unwrap_or_else(|_| PathBuf::from(s))
-                    .to_string_lossy()
-                    .into_owned()
+        if let Some(ref ep) = exp_plan {
+            let rec_plan = meta.get("plan_key").and_then(Value::as_str).map(ToOwned::to_owned).or_else(|| {
+                meta.get("plan").and_then(Value::as_str).map(|s| crate::fanout_kanban::canonical_repo_plan_keys(repo_root, Path::new(s)).1)
             });
-            if rec_plan.as_deref() != Some(exp_plan.as_str()) {
+            if rec_plan.as_deref() != Some(ep.as_str()) {
                 continue;
             }
         }

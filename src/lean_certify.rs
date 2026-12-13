@@ -45,7 +45,7 @@ pub struct CertificationOutcome {
     pub detail: Option<String>,
 }
 
-fn lean_str(s: &str) -> String {
+pub(crate) fn lean_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {
@@ -65,11 +65,11 @@ fn lean_str(s: &str) -> String {
     out
 }
 
-fn lean_bool(b: bool) -> &'static str {
+pub(crate) fn lean_bool(b: bool) -> &'static str {
     if b { "true" } else { "false" }
 }
 
-fn lean_str_list(items: &[String]) -> String {
+pub(crate) fn lean_str_list(items: &[String]) -> String {
     let inner: Vec<String> = items.iter().map(|s| lean_str(s)).collect();
     format!("[{}]", inner.join(", "))
 }
@@ -534,39 +534,36 @@ pub fn certify_pair(
     second: &CertObligation,
     emit_proof: Option<&Path>,
 ) -> Result<CertificationOutcome, String> {
-    let (c1, s1) = render_certificate(first)?;
-    let (c2, s2) = render_certificate(second)?;
+    certify_bundle(&[render_certificate(first)?, render_certificate(second)?], emit_proof)
+}
+
+/// Type-check all parts together, retaining a distinct axiom audit for each part.
+pub(crate) fn certify_bundle(
+    parts: &[(&str, String)], emit_proof: Option<&Path>,
+) -> Result<CertificationOutcome, String> {
     let mut imports = Vec::new();
-    let mut split_body = |src: &str, thm: &str| {
-        let mut body = Vec::new();
-        for line in src.lines() {
+    let mut body = String::new();
+    let mut expected = Vec::new();
+    let mut contracts = Vec::new();
+    for (i, (name, source)) in parts.iter().enumerate() {
+        let ns = ["First", "Second", "Third"].get(i).ok_or("Too many certificate parts")?;
+        let theorem = format!("certified_{}", i + 1);
+        contracts.push(*name);
+        expected.push(format!("{ns}.{theorem}"));
+        body.push_str(&format!("namespace {ns}\n"));
+        for line in source.lines() {
             if line.starts_with("import ") {
-                if !imports.contains(&line.to_string()) {
-                    imports.push(line.to_string());
-                }
+                if !imports.contains(&line) { imports.push(line); }
             } else if line != "open BirkinSpec" && !line.starts_with("#print axioms ") {
-                body.push(line.replace("theorem certified ", &format!("theorem {thm} ")));
+                body.push_str(&line.replace("theorem certified ", &format!("theorem {theorem} ")));
+                body.push('\n');
             }
         }
-        body.join("\n")
-    };
-    let b1 = split_body(&s1, "certified_1");
-    let b2 = split_body(&s2, "certified_2");
-    let source = format!(
-        "{}\n\nopen BirkinSpec\n\nnamespace First\n{b1}\nend First\n\nnamespace Second\n{b2}\nend Second\n\n#print axioms First.certified_1\n#print axioms Second.certified_2\n",
-        imports.join("\n"),
-    );
-    let expected = vec![
-        "First.certified_1".to_string(),
-        "Second.certified_2".to_string(),
-    ];
-    run_and_audit_certificate(
-        format!("{c1}+{c2}"),
-        "First.certified_1+Second.certified_2".into(),
-        &expected,
-        &source,
-        emit_proof,
-    )
+        body.push_str(&format!("end {ns}\n"));
+    }
+    let mut source = format!("{}\n\nopen BirkinSpec\n\n{body}", imports.join("\n"));
+    for theorem in &expected { source.push_str(&format!("#print axioms {theorem}\n")); }
+    run_and_audit_certificate(contracts.join("+"), expected.join("+"), &expected, &source, emit_proof)
 }
 
 /// Attach `verification_mode` (`lean_kernel` or `lean_certified`) and optional certification

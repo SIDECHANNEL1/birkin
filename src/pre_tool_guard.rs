@@ -29,23 +29,21 @@ pub struct PreToolDecision {
     pub rule: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Map<String, Value>>,
 }
 
 impl PreToolDecision {
     pub fn allow() -> Self {
-        Self {
-            action: "allow".into(),
-            rule: None,
-            message: None,
-        }
+        Self { action: "allow".into(), rule: None, message: None, auth: None }
+    }
+
+    pub fn allow_with_auth(auth: Map<String, Value>) -> Self {
+        Self { action: "allow".into(), rule: None, message: None, auth: Some(auth) }
     }
 
     pub fn block(rule: &str, message: impl Into<String>) -> Self {
-        Self {
-            action: "block".into(),
-            rule: Some(rule.into()),
-            message: Some(message.into()),
-        }
+        Self { action: "block".into(), rule: Some(rule.into()), message: Some(message.into()), auth: None }
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -542,6 +540,7 @@ pub fn evaluate_pre_tool_call_with_policy(
         "write_file" | "patch" | "Write" | "Edit" | "MultiEdit" => {
             check_file_edit(args, &guards.forbid_public_surface_tokens)
         }
+        "delegate_task" => crate::fanout_contract::evaluate_delegate_task_pre_tool(args, session_id),
         _ => PreToolDecision::allow(),
     }
 }
@@ -570,7 +569,7 @@ pub fn evaluate_pre_tool_call_with_runtime_policy(
     ) {
         return PreToolDecision::block(&b.rule, b.message);
     }
-    PreToolDecision::allow()
+    decision
 }
 
 /// Evaluate a pre-tool-call event deterministically before execution (with explicit OS flag).

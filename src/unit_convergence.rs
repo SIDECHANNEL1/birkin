@@ -8,7 +8,7 @@
 //! exclusive lock, detects unauthorized check-set changes, and delegates all admission and
 //! next-action verdicts to the Lean 4 decision kernel (`BirkinSpec.UnitConvergence`).
 
-use crate::lean_certify::{run_and_audit_certificate, CertificationOutcome};
+use crate::lean_certify::{lean_bool, run_and_audit_certificate, CertificationOutcome};
 use crate::lean_kernel::{invoke_kernel_raw, parse_verdict, KernelVerdict};
 use crate::ledger::{default_unit_history_path, git_revision_state};
 use crate::project_models::ProjectSpec;
@@ -32,6 +32,7 @@ use crate::unit_runner::{
 use crate::workflow_models::{ActiveUnitRecord, PlanTaskSpec};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,62 +413,64 @@ pub fn evaluate_unit_convergence(
         );
     }
 
+    let (repo_key, opt_plan_key) = match opts.plan_path.as_deref() {
+        Some(p) => {
+            let (rk, pk) = crate::fanout_kanban::canonical_repo_plan_keys(repo_root, p);
+            (rk, Some(pk))
+        }
+        None => (
+            fs::canonicalize(repo_root)
+                .unwrap_or_else(|_| repo_root.to_path_buf())
+                .to_string_lossy()
+                .replace('\\', "/"),
+            None,
+        ),
+    };
+    let fanout_obligation = crate::fanout_kanban::lookup_fanout_review_obligation(
+        repo_root, spec, opts.plan_path.as_deref(), &task.id,
+    )?;
+    let effective_require_review = opts.require_review || fanout_obligation.latched;
     let mut trusted_worker_identity: Option<String> = None;
     let mut trusted_reviewer_identity: Option<String> = None;
-    let independent_review_passed = if opts.require_review {
-        let (chain_ok, rev_receipt) = lookup_latest_receipt_for_pinned_state(
-            repo_root,
-            spec,
-            &opts.review_receipt_command,
-            live_tree_digest.as_deref(),
-            rev.git_head.as_deref(),
-            true,
+    let independent_review_passed = if effective_require_review {
+        let (chain_ok, rev_entry) = crate::fanout_kanban::lookup_scoped_review_receipt(
+            repo_root, spec, &opts.review_receipt_command,
+            live_tree_digest.as_deref(), rev.git_head.as_deref(),
+            opts.plan_path.as_deref(), &task.id, fanout_obligation.latched,
         );
-        trusted_reviewer_identity = rev_receipt.as_ref().and_then(|rec| {
-            rec.meta
-                .get("reviewer_identity")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
+        trusted_reviewer_identity = rev_entry.as_ref().and_then(|rec| {
+            rec.meta.get("reviewer_identity").and_then(Value::as_str)
+                .map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
         });
-        trusted_worker_identity = opts
-            .worker_identity
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                lookup_latest_task_admit_worker_identity(
-                    repo_root,
-                    spec,
-                    &task.id,
-                    opts.plan_path.as_deref(),
-                )
-            });
-        if let (Some(ref tw), Some(ref hw)) = (&trusted_worker_identity, &handoff.worker_identity) {
-            if !hw.trim().is_empty() && hw.trim() != tw {
-                claim_mismatches.push(format!(
-                    "handoff worker_identity '{}' contradicts trusted worker identity '{tw}'",
-                    hw.trim()
-                ));
+        let admitted_wid = lookup_latest_task_admit_worker_identity(
+            repo_root, spec, &task.id, opts.plan_path.as_deref(),
+        );
+        let cli_wid = opts.worker_identity.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        trusted_worker_identity = if fanout_obligation.latched {
+            fanout_obligation.worker_identity.clone().or_else(|| admitted_wid.clone())
+        } else {
+            admitted_wid.clone().or_else(|| fanout_obligation.worker_identity.clone())
+        }
+        .or_else(|| cli_wid.map(ToOwned::to_owned));
+        let sub_issues = crate::fanout_kanban::check_review_no_substitution(
+            repo_root, &repo_key, opt_plan_key.as_deref(), &task.id,
+            &fanout_obligation, &opts.review_receipt_command,
+            rev_entry.as_ref(),
+            admitted_wid.as_deref(), cli_wid, trusted_reviewer_identity.as_deref(),
+        );
+        claim_mismatches.extend(sub_issues.iter().cloned());
+        if let (Some(tw), Some(hw)) = (&trusted_worker_identity, &handoff.worker_identity) {
+            if !hw.trim().is_empty() && !crate::fanout_kanban::identities_match_canonical(hw.trim(), tw) {
+                claim_mismatches.push(format!("handoff worker_identity '{}' contradicts trusted worker identity '{tw}'", hw.trim()));
             }
         }
-        if let (Some(ref tr), Some(ref hr)) =
-            (&trusted_reviewer_identity, &handoff.reviewer_identity)
-        {
-            if !hr.trim().is_empty() && hr.trim() != tr {
-                claim_mismatches.push(format!(
-                    "handoff reviewer_identity '{}' contradicts trusted ledger reviewer identity '{tr}'",
-                    hr.trim()
-                ));
+        if let (Some(tr), Some(hr)) = (&trusted_reviewer_identity, &handoff.reviewer_identity) {
+            if !hr.trim().is_empty() && !crate::fanout_kanban::identities_match_canonical(hr.trim(), tr) {
+                claim_mismatches.push(format!("handoff reviewer_identity '{}' contradicts trusted ledger reviewer identity '{tr}'", hr.trim()));
             }
         }
-        chain_ok
-            && rev_receipt.is_some()
-            && trusted_worker_identity.is_some()
-            && trusted_reviewer_identity.is_some()
-            && trusted_worker_identity != trusted_reviewer_identity
+        chain_ok && rev_entry.is_some() && sub_issues.is_empty()
+            && matches!((&trusted_worker_identity, &trusted_reviewer_identity), (Some(tw), Some(tr)) if !crate::fanout_kanban::identities_match_canonical(tw, tr))
     } else {
         true
     };
@@ -507,7 +510,7 @@ pub fn evaluate_unit_convergence(
         check_set_changed,
         repeated_failure_signature,
         strategy_pivoted: handoff.strategy_pivoted,
-        independent_review_required: opts.require_review,
+        independent_review_required: effective_require_review,
         independent_review_passed,
     };
 
@@ -545,10 +548,6 @@ pub fn evaluate_unit_convergence(
         trusted_reviewer_identity,
         history_commit,
     })
-}
-
-fn lean_bool(b: bool) -> &'static str {
-    if b { "true" } else { "false" }
 }
 
 pub fn certify_unit_convergence(
