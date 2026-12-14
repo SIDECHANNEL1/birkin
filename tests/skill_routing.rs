@@ -213,6 +213,11 @@ fn hermes_skill_router_py_compiles_routes_bilingually_dedups_gates_and_meets_lat
 
     write_skill(
         &skills_dir,
+        "social/x-twr",
+        "---\nname: x-twr\ndescription: Use twr first for X posts and replies.\n---\n",
+    );
+    write_skill(
+        &skills_dir,
         "dev/fly-face",
         "---\nname: fly-face\ndescription: Use when creating an implementation workflow exec-plan and architecture design.\ntags: [plan, design, architecture]\n---\n## When to Use\nDraft architecture specs and execution plans.\n",
     );
@@ -345,6 +350,41 @@ pre_llm = ctx.hooks["pre_llm_call"]
 post_tool = ctx.hooks["post_tool_call"]
 pre_tool = ctx.hooks["pre_tool_call"]
 session_end = ctx.hooks["on_session_end"]
+
+examples_pass = ["https://x.com/demo/status/42?s=20", "https://mobile.twitter.com/i/web/status/43"]
+examples_fail = ["https://example.com/demo/status/42", "https://x.com.example.org/demo/status/42", "https://x.com/home"]
+for url in examples_pass:
+    hint = pre_llm(session_id="x", user_message="このcpuの話は本当なの？\n" + url)
+    assert hint["context"].splitlines()[2].startswith("- x-twr:"), hint
+    for tool, args in [("web_extract", {"urls": [url]}), ("browser_exec", {"code": repr(url)}),
+                       ("execute_code", {"code": repr(url)}), ("terminal", {"command": "curl " + url})]:
+        sid = tool + url
+        first = pre_tool(tool_name=tool, args=args, session_id=sid)
+        assert first["action"] == "block" and "x-twr" in first["message"], first
+        assert "--policy read_only" in first["message"] and "conversation_id" in first["message"]
+        assert pre_tool(tool_name=tool, args=args, session_id=sid) is None
+for url in examples_fail:
+    assert pre_tool(tool_name="web_extract", args={"urls": [url]}, session_id=url) is None
+    assert "x-twr" not in str(pre_llm(session_id=url, user_message=url))
+assert "x-twr" not in str(pre_llm(session_id="tab", user_message="Something else\n[Conduit: " + examples_pass[0]))
+post_tool(tool_name="skill_view", args={"name": "x-twr"}, result="ok", session_id="read")
+assert pre_tool(tool_name="web_extract", args={"urls": examples_pass}, session_id="read") is None
+
+# Earlier domain rules retain priority without masking an independent post URL.
+from unittest.mock import patch
+
+def mixed_gate(sid):
+    args = {"command": "geminise && curl " + examples_pass[0]}
+    return pkg._SKILL_ROUTER.check_pre_tool_skill_gate("terminal", args, sid)
+
+assert "geminise" in mixed_gate("both")["message"]
+assert "x-twr" in mixed_gate("both")["message"]
+assert mixed_gate("both") is None
+post_tool(tool_name="skill_view", args={"name": "geminise"}, result="ok", session_id="loaded")
+assert "x-twr" in mixed_gate("loaded")["message"]
+_, index, _ = pkg._SKILL_ROUTER._load_index()
+with patch.dict(index, {"x-twr": index["x-twr"]}, clear=True):
+    assert "x-twr" in mixed_gate("missing")["message"]
 
 # 2. Casual / short / slash messages emit nothing
 for msg in ["hi", "ok", "thanks!", "/status", "おはようございます", "了解です。", "ありがとう"]:
