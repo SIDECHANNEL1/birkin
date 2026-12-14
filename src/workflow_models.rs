@@ -512,6 +512,8 @@ pub struct CutoverDocument {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KernelFanoutWorkerLink {
     pub worker_id: String,
+    #[serde(default)]
+    pub worker_card_id: String,
     pub card_observed: bool,
     pub status_live: bool,
     pub linked_parent: bool,

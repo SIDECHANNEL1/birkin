@@ -1,6 +1,11 @@
-//! Render the fan-out predicate alongside the plan and authority certificates.
-use crate::lean_certify::{lean_bool, lean_str, lean_str_list};
+//! Render and kernel-certify the fan-out predicate alongside plan and authority certificates.
+use crate::lean_certify::{
+    certify_bundle, lean_bool, lean_str, lean_str_list, render_certificate,
+    run_and_audit_certificate, CertObligation, CertificationOutcome,
+};
+use crate::lean_kernel::{KernelAuthorityRequest, KernelPlanDispatchRequest};
 use crate::workflow_models::KernelFanoutRequest;
+use std::path::Path;
 
 pub fn render_fanout_certificate(req: &KernelFanoutRequest) -> Result<(&'static str, String), String> {
     let surface = match req.surface.as_str() {
@@ -12,9 +17,10 @@ pub fn render_fanout_certificate(req: &KernelFanoutRequest) -> Result<(&'static 
     for vg in &req.verifier_groups {
         let mut workers_lean = Vec::with_capacity(vg.workers.len());
         for w in &vg.workers {
+            let eff_card = if w.worker_card_id.is_empty() { w.worker_id.as_str() } else { w.worker_card_id.as_str() };
             workers_lean.push(format!(
-                "      {{ workerId := {}, cardObserved := {}, statusLive := {}, linkedParent := {}, workerModel := {}, workerRuntime := {} }}",
-                lean_str(&w.worker_id), lean_bool(w.card_observed), lean_bool(w.status_live),
+                "      {{ workerId := {}, workerCardId := {}, cardObserved := {}, statusLive := {}, linkedParent := {}, workerModel := {}, workerRuntime := {} }}",
+                lean_str(&w.worker_id), lean_str(eff_card), lean_bool(w.card_observed), lean_bool(w.status_live),
                 lean_bool(w.linked_parent), lean_str(&w.worker_model), lean_str(&w.worker_runtime),
             ));
         }
@@ -38,4 +44,25 @@ pub fn render_fanout_certificate(req: &KernelFanoutRequest) -> Result<(&'static 
         lean_bool(req.no_receipt_bypass), lean_bool(req.kanban_observed),
         lean_str_list(&req.wave_worker_ids),
     )))
+}
+
+pub fn certify_fanout(req: &KernelFanoutRequest, emit_proof: Option<&Path>) -> Result<CertificationOutcome, String> {
+    let (contract, source) = render_fanout_certificate(req)?;
+    run_and_audit_certificate(contract.to_string(), "certified".into(), &["certified".into()], &source, emit_proof)
+}
+
+pub fn certify_unit_admit_triple(
+    plan_req: &KernelPlanDispatchRequest,
+    auth_req: &KernelAuthorityRequest,
+    fanout_req: &KernelFanoutRequest,
+    emit_proof: Option<&Path>,
+) -> Result<CertificationOutcome, String> {
+    certify_bundle(
+        &[
+            render_certificate(&CertObligation::PlanDispatch(plan_req.clone()))?,
+            render_certificate(&CertObligation::Authority(auth_req.clone()))?,
+            render_fanout_certificate(fanout_req)?,
+        ],
+        emit_proof,
+    )
 }

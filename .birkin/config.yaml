@@ -53,10 +53,13 @@ architecture:
         - "src/cadence_contract.rs"
         - "src/config_utils.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
+        - "src/fanout_state.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
+        - "src/hermes_delegate_reconcile.rs"
         - "src/hermes_plugin.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
@@ -161,10 +164,13 @@ architecture:
         - "src/context_hygiene.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
+        - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
+        - "src/fanout_state.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
+        - "src/hermes_delegate_reconcile.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -260,13 +266,16 @@ invariants:
         - "src/context_hygiene.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
+        - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
+        - "src/fanout_state.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
+        - "src/hermes_delegate_reconcile.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -388,6 +397,7 @@ proofs:
         - src/fanout_contract.rs
         - tests/lean_oracle_diff.rs
         - tests/fanout_admission.rs
+        - tests/fanout_admission/kernel_matrix.rs
       theorems:
         - BirkinSpec.ExitCode.combineAll_eq_pass_iff
         - BirkinSpec.birkin_six_layer_dag_acyclic
@@ -601,6 +611,7 @@ proofs:
         - BirkinSpec.fanoutAdmitted_plan_three_without_kanban_false
         - BirkinSpec.fanoutAdmitted_plan_no_receipt_bypass_false
         - BirkinSpec.fanoutAdmitted_plan_three_verified_ok
+        - BirkinSpec.fanoutAdmitted_plan_verifier_card_matches_logical_task_ok
         - BirkinSpec.initialAdmissionProvesReview_always_false
         - BirkinSpec.evalFanout_admitted_eq
         - BirkinSpec.evalFanout_rejected_nonempty

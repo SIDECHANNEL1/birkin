@@ -18,7 +18,7 @@ Imports may only point downward; `birkin check` enforces this mechanically, `bir
 
 1. **core**: `constants.rs`, `glob.rs` (no internal imports)
 2. **models**: `models.rs`, `project_models.rs`, `proof_models.rs`, `unit_models.rs`, `workflow_models.rs` -> `core`
-3. **utils**: `cadence_contract.rs`, `config_utils.rs`, `fanout_kanban.rs`, `gate_audit.rs`, `hermes_delegate_guard.rs`, `hermes_plugin.rs`, `hermes_skill_router.rs`, `skill_routing_contract.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `ledger.rs`, `prove_cache.rs` -> `core`, `models`
+3. **utils**: `cadence_contract.rs`, `config_utils.rs`, `fanout_journal.rs`, `fanout_kanban.rs`, `fanout_state.rs`, `gate_audit.rs`, `hermes_delegate_guard.rs`, `hermes_delegate_reconcile.rs`, `hermes_plugin.rs`, `hermes_skill_router.rs`, `hermes_stagnation.rs`, `skill_routing_contract.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `ledger.rs`, `prove_cache.rs` -> `core`, `models`
 4. **engines**: `static_check.rs`, `live.rs`, `model_sync.rs`, `drift.rs`, `falsify.rs`, `fanout_certificate.rs`, `fanout_contract.rs`, `guides.rs`, `lean_certify.rs`, `ops_contract.rs`, `project_init.rs`, `prove.rs`, `prove_audit.rs`, `prove_lean.rs`, `sensors.rs`, `semantic.rs`, `verify.rs`, `plan_contract.rs`, `scope_contract.rs`, `authority_contract.rs`, `stage_contract.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
 5. **orchestration**: `client_sync.rs`, `gc.rs`, `steer.rs`, `hooks.rs`, `report.rs` -> `core`, `models`, `utils`, `engines`
 6. **cli**: `cli.rs`, `falsify_cli.rs`, `project_cli.rs`, `ops_cli.rs`, `workflow_cli.rs`, `workflow_ops_cli.rs`, `workflow_stage_cli.rs`, `workflow_unit_cli.rs`, `lib.rs`, `main.rs` -> lower layers
@@ -70,6 +70,7 @@ Opt-in workflow contract commands (`--json`, `--no-receipt`, exit codes `0`/`1`/
 ```bash
 birkin plan verify <plan.json>
 birkin unit admit --plan <plan.json> --task <id> --role <role> --tier <R|W|F>
+birkin unit cancel --plan <plan.json> --task <id> --reservation-id <id>
 birkin unit verify-scope --plan <plan.json> --task <id> --staged
 birkin unit evaluate --plan <plan.json> --task <id> --handoff <handoff.json> [--checks <checks.json>] [--history <history.jsonl>] [--certify]  # persists attempt history under ~/.birkin/ledger/unit-history/<repo-slug>.jsonl by default when --history is omitted
 birkin stage verify --stage <stage> [--test-transcript <file>] [--sawyer-pack <pack.json>]

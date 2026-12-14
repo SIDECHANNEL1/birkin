@@ -64,18 +64,57 @@ fn add_err(errors: &mut Vec<String>, findings: &mut Vec<ProjectFinding>, rule: &
     errors.push(msg);
 }
 
-pub fn load_plan_document_with_cards(
-    path: &Path,
-) -> Result<(PlanDocument, BTreeMap<String, String>), String> {
+#[derive(Debug, Clone, Default)]
+pub struct CardPlanMetadata {
+    pub task_card_ids: BTreeMap<String, String>,
+    pub verifier_cards: Vec<String>,
+}
+
+/// Single-parse card-aware plan loader for `birkin unit admit` (`R3`, `A7`, `A14`).
+pub fn load_plan_for_admit(path: &Path) -> Result<(PlanDocument, CardPlanMetadata), String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed reading plan {}: {e}", path.display()))?;
-    let val: Value = serde_json::from_str(&raw)
+    let val = crate::fanout_state::parse_json_no_duplicate_keys(&raw)
         .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
-    if !val.is_object() {
+    let Some(root_obj) = val.as_object() else {
         return Err("plan must be a JSON object".into());
+    };
+    let mut verifier_cards = Vec::new();
+    match root_obj.get("verifier_cards") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            let mut seen = std::collections::BTreeSet::new();
+            for item in arr {
+                let Some(vid) = item.as_str() else {
+                    return Err(format!(
+                        "Plan schema error in {}: verifier_cards entries must be strings",
+                        path.display()
+                    ));
+                };
+                if !crate::fanout_kanban::is_safe_kanban_card_id(vid) {
+                    return Err(format!(
+                        "Plan schema error in {}: verifier_cards contains invalid Kanban card ID",
+                        path.display()
+                    ));
+                }
+                if !seen.insert(vid.to_string()) {
+                    return Err(format!(
+                        "Plan schema error in {}: verifier_cards contains duplicate Kanban card ID '{vid}'",
+                        path.display()
+                    ));
+                }
+                verifier_cards.push(vid.to_string());
+            }
+        }
+        Some(_) => {
+            return Err(format!(
+                "Plan schema error in {}: verifier_cards must be an array of strings",
+                path.display()
+            ));
+        }
     }
-    let mut card_ids = BTreeMap::new();
-    if let Some(tasks_arr) = val.get("tasks").and_then(Value::as_array) {
+    let mut task_card_ids = BTreeMap::new();
+    if let Some(tasks_arr) = root_obj.get("tasks").and_then(Value::as_array) {
         for item in tasks_arr {
             let Some(tobj) = item.as_object() else {
                 continue;
@@ -85,7 +124,7 @@ pub fn load_plan_document_with_cards(
             };
             match tobj.get("kanban_card_id") {
                 None | Some(Value::Null) => {
-                    card_ids.insert(tid.to_string(), tid.to_string());
+                    task_card_ids.insert(tid.to_string(), tid.to_string());
                 }
                 Some(Value::String(cid)) => {
                     if !crate::fanout_kanban::is_safe_kanban_card_id(cid) {
@@ -94,7 +133,7 @@ pub fn load_plan_document_with_cards(
                             path.display()
                         ));
                     }
-                    card_ids.insert(tid.to_string(), cid.clone());
+                    task_card_ids.insert(tid.to_string(), cid.clone());
                 }
                 Some(_) => {
                     return Err(format!(
@@ -108,15 +147,37 @@ pub fn load_plan_document_with_cards(
     let doc: PlanDocument = serde_json::from_value(val)
         .map_err(|e| format!("Plan schema error in {}: {e}", path.display()))?;
     for t in &doc.tasks {
-        card_ids
+        task_card_ids
             .entry(t.id.clone())
             .or_insert_with(|| t.id.clone());
     }
-    Ok((doc, card_ids))
+    Ok((
+        doc,
+        CardPlanMetadata {
+            task_card_ids,
+            verifier_cards,
+        },
+    ))
 }
 
+pub fn load_plan_document_with_cards(
+    path: &Path,
+) -> Result<(PlanDocument, BTreeMap<String, String>), String> {
+    load_plan_for_admit(path).map(|(doc, meta)| (doc, meta.task_card_ids))
+}
+
+/// General plan loader for `birkin plan verify`, `unit verify-scope`, and `unit evaluate`,
+/// preserving pre-fanout behavior for unused board fields (`A7`).
 pub fn load_plan_document(path: &Path) -> Result<PlanDocument, String> {
-    load_plan_document_with_cards(path).map(|(doc, _)| doc)
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed reading plan {}: {e}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
+    if !val.is_object() {
+        return Err("plan must be a JSON object".into());
+    }
+    serde_json::from_value(val)
+        .map_err(|e| format!("Plan schema error in {}: {e}", path.display()))
 }
 
 /// Extract normalized plan facts for Lean 4 kernel evaluation and Mode B certification.

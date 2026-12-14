@@ -1,10 +1,11 @@
 //! Workflow-contract CLI subcommands: plan, unit, stage, sawyer, and review-closure.
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
+use crate::fanout_state::{canonical_repo_key, parse_json_no_duplicate_keys, FanoutPlanLock};
 use crate::lean_certify::{
     attach_attestation, certify_obligation, CertObligation, CertificationOutcome,
 };
-use crate::ledger::append_receipt;
+use crate::ledger::append_receipt_durable;
 use crate::plan_contract::{
     build_plan_kernel_request, load_plan_document, validate_plan_document,
 };
@@ -17,7 +18,10 @@ use crate::scope_contract::{check_declared_checkout_root, collect_git_changed_pa
 use crate::workflow_models::{ActiveUnitRecord, ReviewStateDocument, REVIEW_CLOSURE_RECEIPT_COMMAND};
 use crate::workflow_ops_cli::{handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction, CutoverAction, DeliveryAction};
 use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
-pub use crate::workflow_unit_cli::{handle_unit_admit, handle_unit_evaluate, UnitAdmitArgs, UnitEvaluateArgs};
+pub use crate::workflow_unit_cli::{
+    handle_unit_admit, handle_unit_cancel, handle_unit_evaluate, UnitAdmitArgs, UnitCancelArgs,
+    UnitEvaluateArgs,
+};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -89,6 +93,8 @@ pub struct UnitVerifyScopeArgs {
 pub enum UnitAction {
     /// Check both plan dispatchability and role/tier authority before delegating a unit
     Admit(Box<UnitAdmitArgs>),
+    /// Cancel an unstarted pending fan-out reservation without erasing latched review obligations
+    Cancel(Box<UnitCancelArgs>),
     /// Verify changed or staged files stay inside task allowed_paths and disjoint from active units
     #[command(name = "verify-scope")]
     VerifyScope(Box<UnitVerifyScopeArgs>),
@@ -211,12 +217,35 @@ pub(crate) fn record_workflow_receipt(
     files: &[String],
     meta: Map<String, Value>,
 ) -> (Option<String>, Option<String>) {
+    record_workflow_receipt_opts(
+        repo_root, spec, command, surface, no_receipt, exit_code, dur_ms, findings, files, meta,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_workflow_receipt_opts(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    command: &str,
+    surface: &str,
+    no_receipt: bool,
+    exit_code: i32,
+    dur_ms: u128,
+    findings: &[ProjectFinding],
+    files: &[String],
+    meta: Map<String, Value>,
+    sync_durable: bool,
+) -> (Option<String>, Option<String>) {
     if !spec.telemetry.enabled || no_receipt {
         return (None, None);
     }
     let fvals: Vec<Value> = findings.iter().filter_map(|f| serde_json::to_value(f).ok()).collect();
     let outcome = if exit_code == EXIT_PASS { "PASS" } else { "FAIL" };
-    match append_receipt(repo_root, spec, command, surface, outcome, exit_code, dur_ms, &fvals, files, meta) {
+    match append_receipt_durable(
+        repo_root, spec, command, surface, outcome, exit_code, dur_ms, &fvals, files, meta,
+        sync_durable,
+    ) {
         Ok(entry) => (entry.get("receipt_sha256").and_then(Value::as_str).map(str::to_owned), None),
         Err(err) => {
             eprintln!("[birkin] warning: failed recording receipt ({command}): {err}");
@@ -229,6 +258,7 @@ pub fn dispatch_workflow(cmd: WorkflowCommand) -> i32 {
     match cmd {
         WorkflowCommand::Plan { action: PlanAction::Verify { plan, common } } => handle_plan_verify(&plan, &common),
         WorkflowCommand::Unit { action: UnitAction::Admit(args) } => handle_unit_admit(*args),
+        WorkflowCommand::Unit { action: UnitAction::Cancel(args) } => handle_unit_cancel(*args),
         WorkflowCommand::Unit { action: UnitAction::VerifyScope(args) } => handle_unit_verify_scope(*args),
         WorkflowCommand::Unit { action: UnitAction::Evaluate(args) } => handle_unit_evaluate(*args),
         WorkflowCommand::Stage { action: StageAction::Verify(args) } => handle_stage_verify(*args),
@@ -419,11 +449,11 @@ fn handle_review_closure_verify(
         Ok(s) => s,
         Err(e) => return emit_tool_error("review-closure-verify", &format!("Failed reading review state {}: {e}", state_path.display()), common.as_json),
     };
-    let raw_val: Value = match serde_json::from_str(&raw) {
+    let raw_val: Value = match parse_json_no_duplicate_keys(&raw) {
         Ok(v) => v,
         Err(e) => return emit_tool_error("review-closure-verify", &format!("Invalid review state JSON in {}: {e}", state_path.display()), common.as_json),
     };
-    let doc: ReviewStateDocument = match serde_json::from_value(raw_val.clone()) {
+    let doc: ReviewStateDocument = match serde_json::from_str(&raw) {
         Ok(d) => d,
         Err(e) => return emit_tool_error("review-closure-verify", &format!("Invalid review state JSON in {}: {e}", state_path.display()), common.as_json),
     };
@@ -458,10 +488,7 @@ fn handle_review_closure_verify(
             return emit_tool_error("review-closure-verify", "CLI --task contradicts review state JSON 'task'", common.as_json);
         }
     }
-    let repo_key = fs::canonicalize(&repo_root)
-        .unwrap_or_else(|_| repo_root.clone())
-        .to_string_lossy()
-        .replace('\\', "/");
+    let repo_key = canonical_repo_key(&repo_root);
     let cli_plan_key = cli_plan.map(|p| (p.to_string_lossy().into_owned(), crate::fanout_kanban::canonical_repo_plan_keys(&repo_root, p).1));
     let json_plan_key = json_plan.map(|p| {
         let pk = crate::fanout_kanban::canonical_repo_plan_keys(&repo_root, Path::new(&p)).1;
@@ -486,6 +513,21 @@ fn handle_review_closure_verify(
         }
     }
     let eff_reviewer = cli_rev_clean.or(json_rev_clean);
+    let mut stamped_gen: Option<u64> = None;
+    let mut opt_plan_lock: Option<FanoutPlanLock> = None;
+    if let (Some((_, ref plan_key)), Some(ref tid)) = (&eff_plan, &eff_task) {
+        let lk = match FanoutPlanLock::acquire(&repo_root, &repo_key, plan_key) {
+            Ok(l) => l,
+            Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
+        };
+        match lk.load_state() {
+            Ok(ds) => {
+                stamped_gen = ds.obligations.get(tid).filter(|o| o.latched && o.admission_gen > 0).map(|o| o.admission_gen);
+            }
+            Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
+        }
+        opt_plan_lock = Some(lk);
+    }
     let state_str = state_path.to_string_lossy().into_owned();
     let (rc_kreq, rc_verdict) = match verify_review_closure_checked(&doc) {
         Ok(v) => v,
@@ -513,6 +555,9 @@ fn handle_review_closure_verify(
     if let Some(tid) = eff_task {
         meta.insert("task".into(), json!(tid));
     }
+    if let Some(adm_gen) = stamped_gen {
+        meta.insert("fanout_admission_gen".into(), json!(adm_gen));
+    }
     meta.insert("item_count".into(), json!(doc.canonical_review_items.len()));
     meta.insert("request_re_review".into(), json!(doc.request_re_review));
     if let Some(id) = eff_reviewer {
@@ -527,10 +572,14 @@ fn handle_review_closure_verify(
         "findings": findings, "contract_enabled": spec.workflow.contract_enabled("review_closure"),
     });
     attach_attestation(&mut meta, &mut report, cert.as_ref());
-    let (receipt_sha, receipt_error) = record_workflow_receipt(
+    let (receipt_sha, receipt_error) = record_workflow_receipt_opts(
         &repo_root, &spec, REVIEW_CLOSURE_RECEIPT_COMMAND, &common.surface, common.no_receipt,
-        exit_code, dur_ms, &findings, std::slice::from_ref(&state_str), meta,
+        exit_code, dur_ms, &findings, std::slice::from_ref(&state_str), meta, stamped_gen.is_some(),
     );
+    drop(opt_plan_lock);
+    if closed && stamped_gen.is_some() && spec.telemetry.enabled && !common.no_receipt && (receipt_sha.is_none() || receipt_error.is_some()) {
+        return emit_tool_error("review-closure-verify", receipt_error.as_deref().unwrap_or("Failed persisting durable review receipt"), common.as_json);
+    }
     report["receipt_sha256"] = json!(receipt_sha);
     report["receipt_error"] = json!(receipt_error);
     let mut lines = vec![format!(

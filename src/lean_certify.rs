@@ -518,17 +518,10 @@ pub fn certify_obligation(
     emit_proof: Option<&Path>,
 ) -> Result<CertificationOutcome, String> {
     let (contract, source) = render_certificate(obligation)?;
-    run_and_audit_certificate(
-        contract.to_string(),
-        "certified".into(),
-        &["certified".to_string()],
-        &source,
-        emit_proof,
-    )
+    run_and_audit_certificate(contract.into(), "certified".into(), &["certified".into()], &source, emit_proof)
 }
 
-/// Emit and type-check a combined certificate for multiple obligations (e.g. `unit admit`
-/// checking both `PlanDispatch` and `Authority`) in a single Lean 4 kernel invocation.
+/// Emit and type-check a combined certificate for multiple obligations in one Lean 4 invocation.
 pub fn certify_pair(
     first: &CertObligation,
     second: &CertObligation,
@@ -541,10 +534,7 @@ pub fn certify_pair(
 pub(crate) fn certify_bundle(
     parts: &[(&str, String)], emit_proof: Option<&Path>,
 ) -> Result<CertificationOutcome, String> {
-    let mut imports = Vec::new();
-    let mut body = String::new();
-    let mut expected = Vec::new();
-    let mut contracts = Vec::new();
+    let (mut imports, mut body, mut expected, mut contracts) = (Vec::new(), String::new(), Vec::new(), Vec::new());
     for (i, (name, source)) in parts.iter().enumerate() {
         let ns = ["First", "Second", "Third"].get(i).ok_or("Too many certificate parts")?;
         let theorem = format!("certified_{}", i + 1);
@@ -555,8 +545,10 @@ pub(crate) fn certify_bundle(
             if line.starts_with("import ") {
                 if !imports.contains(&line) { imports.push(line); }
             } else if line != "open BirkinSpec" && !line.starts_with("#print axioms ") {
-                body.push_str(&line.replace("theorem certified ", &format!("theorem {theorem} ")));
-                body.push('\n');
+                match line.strip_prefix("theorem certified ") {
+                    Some(rest) => body.push_str(&format!("theorem {theorem} {rest}\n")),
+                    None => { body.push_str(line); body.push('\n'); }
+                }
             }
         }
         body.push_str(&format!("end {ns}\n"));
@@ -566,25 +558,18 @@ pub(crate) fn certify_bundle(
     run_and_audit_certificate(contracts.join("+"), expected.join("+"), &expected, &source, emit_proof)
 }
 
-/// Attach `verification_mode` (`lean_kernel` or `lean_certified`) and optional certification
-/// metadata to both receipt ledger metadata and CLI JSON report payloads.
+/// Attach `verification_mode` and optional certification metadata to receipt and report payloads.
 pub fn attach_attestation(
     meta: &mut Map<String, Value>,
     report: &mut Value,
     cert: Option<&CertificationOutcome>,
 ) {
-    let mode = if cert.is_some() {
-        "lean_certified"
-    } else {
-        "lean_kernel"
-    };
+    let mode = if cert.is_some() { "lean_certified" } else { "lean_kernel" };
     meta.insert("verification_mode".into(), json!(mode));
     if let Some(c) = cert {
         meta.insert("proof_sha256".into(), json!(c.proof_sha256));
         meta.insert("kernel_axioms".into(), json!(c.kernel_axioms));
-        if let Some(ref p) = c.proof_path {
-            meta.insert("proof_path".into(), json!(p));
-        }
+        if let Some(ref p) = c.proof_path { meta.insert("proof_path".into(), json!(p)); }
     }
     if let Some(obj) = report.as_object_mut() {
         obj.insert("verification_mode".into(), json!(mode));

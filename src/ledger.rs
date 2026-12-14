@@ -191,6 +191,54 @@ pub fn read_receipts(ledger_path: &Path) -> Vec<Map<String, Value>> {
     }
 }
 
+fn check_ledger_ancestors(ledger_path: &Path) -> Result<(), String> {
+    if fs::metadata(ledger_path).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("Receipt ledger path {} is a directory", ledger_path.display()));
+    }
+    let mut cur = ledger_path.parent();
+    while let Some(anc) = cur {
+        if anc.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(md) = fs::metadata(anc) {
+            if !md.is_dir() {
+                return Err(format!("Receipt ledger parent {} is not a directory", anc.display()));
+            }
+            break;
+        }
+        cur = anc.parent();
+    }
+    Ok(())
+}
+
+/// Fail-closed receipt reader propagating I/O, locking, duplicate-key, and JSON errors.
+pub fn read_receipts_strict(ledger_path: &Path) -> Result<Vec<Map<String, Value>>, String> {
+    check_ledger_ancestors(ledger_path)?;
+    let mut file = match fs::File::open(ledger_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Failed opening receipt ledger {}: {e}", ledger_path.display())),
+    };
+    file.lock_shared()
+        .map_err(|e| format!("Failed locking receipt ledger {}: {e}", ledger_path.display()))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| format!("Failed reading receipt ledger {}: {e}", ledger_path.display()))?;
+    let mut entries = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match crate::fanout_journal::parse_json_no_duplicate_keys(line) {
+            Ok(Value::Object(map)) => entries.push(map),
+            Ok(_) => return Err(format!("Receipt ledger {} line {} is not a JSON object", ledger_path.display(), idx + 1)),
+            Err(e) => return Err(format!("Receipt ledger {} line {} corrupt JSON: {e}", ledger_path.display(), idx + 1)),
+        }
+    }
+    Ok(entries)
+}
+
 fn parse_receipts(text: &str) -> Vec<Map<String, Value>> {
     let mut entries = Vec::new();
     for raw in text.lines() {
@@ -219,31 +267,79 @@ pub fn verify_chain(entries: &[Map<String, Value>]) -> (bool, Vec<String>) {
             errors.push(format!("Line {}: corrupt JSON entry", idx + 1));
             continue;
         }
-        let got_prev = entry
-            .get("prev_receipt_sha256")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let got_prev = entry.get("prev_receipt_sha256").and_then(Value::as_str).unwrap_or("");
         if got_prev != prev_hash {
             let exp_short: String = prev_hash.chars().take(12).collect();
             let got_short: String = got_prev.chars().take(12).collect();
-            errors.push(format!(
-                "Line {}: prev_receipt_sha256 mismatch (expected {}, got {})",
-                idx + 1,
-                exp_short,
-                got_short
-            ));
+            errors.push(format!("Line {}: prev_receipt_sha256 mismatch (expected {}, got {})", idx + 1, exp_short, got_short));
         }
         let expected_hash = receipt_hash(entry);
-        let actual_hash = entry
-            .get("receipt_sha256")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let actual_hash = entry.get("receipt_sha256").and_then(Value::as_str).unwrap_or("");
         if actual_hash != expected_hash {
             errors.push(format!("Line {}: receipt_sha256 tampered or invalid", idx + 1));
         }
         prev_hash = actual_hash.to_string();
     }
     (errors.is_empty(), errors)
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifiedLedgerSnapshot {
+    pub ledger_path: PathBuf,
+    pub entries: Vec<Map<String, Value>>,
+    pub chain_ok: bool,
+    pub chain_errors: Vec<String>,
+}
+
+impl VerifiedLedgerSnapshot {
+    pub fn capture(repo_root: &Path, spec: &ProjectSpec) -> Self {
+        let ledger_path = resolve_ledger_path(repo_root, spec);
+        let entries = read_receipts(&ledger_path);
+        let (chain_ok, chain_errors) = verify_chain(&entries);
+        Self { ledger_path, entries, chain_ok, chain_errors }
+    }
+
+    /// Strict fail-closed ledger snapshot propagating I/O, parse, and hash-chain errors.
+    pub fn capture_strict(repo_root: &Path, spec: &ProjectSpec) -> Result<Self, String> {
+        let ledger_path = resolve_ledger_path(repo_root, spec);
+        let entries = read_receipts_strict(&ledger_path)?;
+        let (chain_ok, chain_errors) = verify_chain(&entries);
+        if !chain_ok {
+            return Err(format!(
+                "Receipt ledger {} hash chain is corrupt ({})",
+                ledger_path.display(),
+                chain_errors.join("; ")
+            ));
+        }
+        Ok(Self { ledger_path, entries, chain_ok: true, chain_errors: Vec::new() })
+    }
+}
+
+/// Preflight working-tree snapshot and receipt ledger writability before committing state.
+pub fn preflight_ledger_writable(repo_root: &Path, spec: &ProjectSpec) -> Result<(), String> {
+    let ledger_path = resolve_ledger_path(repo_root, spec);
+    check_ledger_ancestors(&ledger_path)?;
+    if let Some(parent) = ledger_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating ledger dir {}: {e}", parent.display()))?;
+        let probe = parent.join(format!(".ledger-preflight.{}", std::process::id()));
+        OpenOptions::new()
+            .create(true).write(true).truncate(true)
+            .open(&probe)
+            .and_then(|mut f| f.write_all(b""))
+            .map_err(|e| format!("Receipt ledger dir {} is not writable: {e}", parent.display()))?;
+        let _ = fs::remove_file(&probe);
+    }
+    if ledger_path.exists() {
+        OpenOptions::new()
+            .read(true).append(true)
+            .open(&ledger_path)
+            .map_err(|e| format!("Failed opening ledger {} for append: {e}", ledger_path.display()))?;
+    }
+    let ignore_rel = relative_ignore(repo_root, &ledger_path);
+    snapshot(repo_root, ignore_rel.as_deref())
+        .map(|_| ())
+        .map_err(|e| format!("Cannot snapshot working tree: {e}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,6 +354,26 @@ pub fn append_receipt(
     findings: &[Value],
     files: &[String],
     meta: Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    append_receipt_durable(
+        repo_root, spec, command, surface, outcome, exit_code, duration_ms, findings, files, meta,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn append_receipt_durable(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    command: &str,
+    surface: &str,
+    outcome: &str,
+    exit_code: i32,
+    duration_ms: u128,
+    findings: &[Value],
+    files: &[String],
+    meta: Map<String, Value>,
+    sync_durable: bool,
 ) -> Result<Map<String, Value>, String> {
     let ledger_path = resolve_ledger_path(repo_root, spec);
     if let Some(parent) = ledger_path.parent() {
@@ -337,6 +453,13 @@ pub fn append_receipt(
     }
     writeln!(fh, "{serialized}")
         .map_err(|e| format!("Failed writing ledger {}: {e}", ledger_path.display()))?;
+    if sync_durable {
+        fh.sync_all()
+            .map_err(|e| format!("Failed syncing ledger {}: {e}", ledger_path.display()))?;
+        if let Some(parent) = ledger_path.parent() {
+            crate::fanout_journal::sync_parent_dir(parent)?;
+        }
+    }
 
     Ok(entry)
 }
@@ -376,42 +499,24 @@ pub fn verify_receipts_for_current_state(
     for req in required_commands {
         let mut found: Option<Value> = None;
         for entry in entries.iter().rev() {
-            if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
-                continue;
-            }
-            if entry.get("command").and_then(Value::as_str) != Some(req.as_str()) {
-                continue;
-            }
-            if entry.get("exit_code").and_then(Value::as_i64) != Some(0)
+            if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+                || entry.get("command").and_then(Value::as_str) != Some(req.as_str())
+                || entry.get("exit_code").and_then(Value::as_i64) != Some(0)
                 || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
+                || entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str())
+                || rev.tree_digest.as_deref().is_some_and(|td| entry.get("tree_digest").and_then(Value::as_str) != Some(td))
+                || rev.git_head.as_deref().is_some_and(|gh| entry.get("git_head").and_then(Value::as_str) != Some(gh))
             {
                 continue;
             }
-            if entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str()) {
-                continue;
-            }
-            if let Some(ref td) = rev.tree_digest {
-                if entry.get("tree_digest").and_then(Value::as_str) != Some(td.as_str()) {
-                    continue;
-                }
-            }
-            if let Some(ref gh) = rev.git_head {
-                if entry.get("git_head").and_then(Value::as_str) != Some(gh.as_str()) {
-                    continue;
-                }
-            }
             found = Some(json!({
-                "recorded_at": entry.get("recorded_at"),
-                "surface": entry.get("surface"),
-                "receipt_sha256": entry.get("receipt_sha256"),
-                "duration_ms": entry.get("duration_ms"),
+                "recorded_at": entry.get("recorded_at"), "surface": entry.get("surface"),
+                "receipt_sha256": entry.get("receipt_sha256"), "duration_ms": entry.get("duration_ms"),
             }));
             break;
         }
         match found {
-            Some(v) => {
-                matched.insert(req.clone(), v);
-            }
+            Some(v) => { matched.insert(req.clone(), v); }
             None => missing.push(req.clone()),
         }
     }
@@ -448,38 +553,24 @@ pub fn verify_receipts_for_commit_sha(
     for req in required_commands {
         let mut found: Option<Value> = None;
         for entry in entries.iter().rev() {
-            if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
-                continue;
-            }
-            if entry.get("command").and_then(Value::as_str) != Some(req.as_str()) {
-                continue;
-            }
-            if entry.get("exit_code").and_then(Value::as_i64) != Some(0)
+            if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+                || entry.get("command").and_then(Value::as_str) != Some(req.as_str())
+                || entry.get("exit_code").and_then(Value::as_i64) != Some(0)
                 || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
+                || entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str())
+                || entry.get("git_dirty").and_then(Value::as_bool) != Some(false)
+                || entry.get("git_head").and_then(Value::as_str) != Some(commit_sha)
             {
                 continue;
             }
-            if entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str()) {
-                continue;
-            }
-            if entry.get("git_dirty").and_then(Value::as_bool) != Some(false) {
-                continue;
-            }
-            if entry.get("git_head").and_then(Value::as_str) != Some(commit_sha) {
-                continue;
-            }
             found = Some(json!({
-                "recorded_at": entry.get("recorded_at"),
-                "surface": entry.get("surface"),
-                "receipt_sha256": entry.get("receipt_sha256"),
-                "duration_ms": entry.get("duration_ms"),
+                "recorded_at": entry.get("recorded_at"), "surface": entry.get("surface"),
+                "receipt_sha256": entry.get("receipt_sha256"), "duration_ms": entry.get("duration_ms"),
             }));
             break;
         }
         match found {
-            Some(v) => {
-                matched.insert(req.clone(), v);
-            }
+            Some(v) => { matched.insert(req.clone(), v); }
             None => missing.push(req.clone()),
         }
     }

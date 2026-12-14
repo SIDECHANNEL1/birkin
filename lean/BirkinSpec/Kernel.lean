@@ -14,6 +14,20 @@ namespace BirkinSpec.Kernel
 
 def kernelVersion : String := "0.8.2"
 def contractVersion : Nat := 1
+def supportedOps : List String :=
+  [ "info", "plan_valid", "plan_dispatch", "scope_admit", "authority_admit"
+  , "stage_admit", "review_closure", "blocker_admit", "cutover_admit"
+  , "delivery_admit", "typography_admit", "loop_admit"
+  , "unit_convergence_admit", "fanout_admit"
+  ]
+
+private def optStr (obj : JVal) (key : String) (defaultVal : String := "") : Except String String :=
+  match obj.getField? key with
+  | none | some .null => .ok defaultVal
+  | some v =>
+    match v.asStr? with
+    | some s => .ok s
+    | none => .error s!"field '{key}' must be a string"
 
 private def reqField (obj : JVal) (key : String) : Except String JVal :=
   match obj.getField? key with
@@ -155,8 +169,11 @@ private def decodeFanoutSurface : String → Except String FanoutSurface
   | other             => .error s!"invalid fanout surface '{other}'"
 
 private def decodeFanoutWorkerLink (v : JVal) : Except String FanoutWorkerLink := do
+  let workerId ← reqStr v "worker_id"
+  let rawCardId ← optStr v "worker_card_id" ""
   pure {
-    workerId := ← reqStr v "worker_id",
+    workerId,
+    workerCardId := if rawCardId.isEmpty then workerId else rawCardId,
     cardObserved := ← reqBool v "card_observed",
     statusLive := ← reqBool v "status_live",
     linkedParent := ← reqBool v "linked_parent",
@@ -194,7 +211,8 @@ def handleRequest (req : JVal) : Except String JVal := do
       ("ok", .bool true),
       ("kernel", .str "birkin-kernel"),
       ("kernel_version", .str kernelVersion),
-      ("contract_version", .nat contractVersion)
+      ("contract_version", .nat contractVersion),
+      ("supported_ops", .arr (supportedOps.map JVal.str))
     ])
   | "plan_valid" =>
     let taskVals ← reqArr req "tasks"

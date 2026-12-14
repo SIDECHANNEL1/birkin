@@ -7,16 +7,18 @@ Birkin checks a coding agent's changes against the rules of your Git repository.
 
 ## Try it on Birkin itself
 
-With Git and a Rust toolchain including Cargo, run the following in a terminal. The first check uses the rules shipped in this repository and works locally without an agent or API key.
+With Git and a Rust toolchain including Cargo, run the following in a terminal. Static repository checks run without Lean, while workflow contracts and fan-out admission use the matching `birkin-kernel` binary built from `lean/` and installed alongside `birkin`.
 
 ```sh
 git clone https://github.com/SIDECHANNEL1/birkin.git
 cd birkin
+(cd lean && lake build)
 cargo install --locked --path .
+cp lean/.lake/build/bin/birkin-kernel ~/.cargo/bin/
 birkin check --no-receipt
 ```
 
-Cargo installs the executable in its `bin` directory (normally `~/.cargo/bin` on Unix). A clean checkout should report `status=PASS` and `findings=0`.
+Cargo installs `birkin` in its `bin` directory (`~/.cargo/bin` by default), and copying `lean/.lake/build/bin/birkin-kernel` into that same directory keeps the sibling Lean decision kernel aligned across source updates. A clean checkout should report `status=PASS` and `findings=0`.
 
 For example, Birkin's own policy keeps HTTP clients out of its static checks. Adding `use ureq;` to `src/constants.rs` produces this diagnostic, even though `ureq` is a valid dependency elsewhere in the crate. The command exits with code `1`.
 
@@ -63,7 +65,8 @@ birkin receipt verify --require check,verify,prove
 | `birkin review --staged` | Run configured semantic review rules on a staged diff using an OpenAI-compatible endpoint. |
 | `birkin steer` / `birkin gc` | Inspect recurring findings in the ledger and find rules to revisit. |
 | `birkin plan verify <plan.json>` | Validate execution-plan DAG order, blocking propagation, and completion evidence. |
-| `birkin unit admit --plan <plan.json> --task <id> --role <role> --tier <R\|W\|F>` | Verify plan dispatchability, role and tier authority, and Kanban verifier coverage for waves of three or more workers before delegating a unit. |
+| `birkin unit admit --plan <plan.json> --task <id> --role <role> --tier <R\|W\|F>` | Atomically reserve a worker slot per repository and plan, verify plan dispatchability and role/tier authority, and enforce designated Kanban verifier coverage for waves of three or more workers. |
+| `birkin unit cancel --plan <plan.json> --task <id> --reservation-id <id>` | Release an unstarted pending fan-out reservation token without erasing any latched review obligation. |
 | `birkin unit evaluate --plan <plan.json> --task <id> --handoff <handoff.json>` | Replay or receipt-verify worker checks against the live Git tree, enforce post-admission review obligations, and classify convergence actions. |
 | `birkin unit verify-scope --plan <plan.json> --task <id> [--staged]` | Verify changed or staged paths stay inside `allowed_paths` and disjoint from active units. |
 | `birkin stage verify --stage <stage>` | Verify lifecycle stage admission from observed receipts, Git tree, toolchain pins, test transcripts, Sawyer state, and attested review/CI/release evidence. |
@@ -85,13 +88,14 @@ Birkin combines fast native sensors with a single-source Lean 4 formal kernel:
 
 ### Fan-out admission
 
-Direct Hermes `delegate_task` hooks and plan-based `birkin unit admit` share the `BirkinSpec.FanoutAdmission` kernel contract. The direct `delegate_task` cap runs inside the Birkin Hermes plugin and applies only while that plugin is loaded in the host session, where it limits active, pending, and candidate spawns to two per parent while keeping `list`, `steer`, and `stop` controls usable. Only structural fields cross process boundaries, allow responses must carry an authenticated `birkin-kernel` envelope, and uncertain background reservations stay held until an authoritative completion or session end.
+Direct Hermes `delegate_task` hooks and plan-based `birkin unit admit` share the `BirkinSpec.FanoutAdmission` kernel contract. The direct `delegate_task` cap runs inside the Birkin Hermes plugin and applies only while that plugin is loaded in the host session, where it limits active, pending, and candidate spawns to two per parent while keeping `list`, `steer`, and `stop` controls usable. Only structural fields cross process boundaries, allow responses must carry an authenticated `birkin-kernel` envelope, and background dispatches with absent, partial, or duplicate IDs reconcile held slots through subagent lifecycle and registry observations without releasing live capacity on empty registries or timeouts.
 
-Plan-based `birkin unit admit` runs in the CLI and observes the Kanban board independently of whether the Hermes plugin is loaded. Only `birkin unit admit` inspects the board, so raw Hermes dispatcher runs that do not call `birkin unit admit` remain outside that board check. When `in_progress` plan tasks plus the candidate reach three or more workers, `birkin unit admit` queries `hermes kanban show <ID> --json` and requires assigned `ready` or `running` worker cards, pinned `model_override` slugs (`assignee` is a profile rather than a runtime), and disjoint verifier groups covering two to four workers per independent verifier model.
+Plan-based `birkin unit admit` runs in the CLI, serializes active and pending mutating reservations across processes per repository and canonical plan under `.git/birkin/fanout/`, and observes the Kanban board independently of whether the Hermes plugin is loaded. Only `birkin unit admit` inspects the board, so raw Hermes dispatcher runs that do not call `birkin unit admit` remain outside that board check. Card-aware plans may set an optional string `kanban_card_id` on each entry in `tasks` to map a logical task ID to a distinct Kanban card ID, and waves of three or more active or reserved workers must declare a top-level `verifier_cards` array of designated Kanban verifier card IDs in `plan.json`. Ordinary undesignated child cards never count as verifiers, while every designated verifier card must exist on `hermes kanban show <ID> --json` in `todo` or `ready` state with an assignee, a pinned `model_override` slug (`assignee` is a profile rather than a runtime), and bidirectional links covering two to four wave workers.
 
-Initial admission checks pre-spawn state only and never proves review. Every task in a wave of three or more workers latches a durable obligation for that repository, plan, and task, so acceptance requires post-admission review receipts bound to the live tree digest and assigned verifier model.
+Initial admission checks pre-spawn state only and never proves review. Every member in a wave of three or more workers latches durable repo-scoped review state that survives `telemetry.ledger_path` and `BIRKIN_LEDGER_DIR` changes. If an admitted worker is aborted before starting, `birkin unit cancel` releases its pending concurrency slot when given the current `--reservation-id` while preserving any latched review obligation.
 
 ```sh
+birkin unit cancel --plan plan.json --task w3 --reservation-id res-a1b2c3d4-000003
 birkin review-closure verify review.json --plan plan.json --task w1 --reviewer-identity anthropic/model-verifier
 birkin unit evaluate --plan plan.json --task w1 --handoff handoff.json --checks checks.json
 ```

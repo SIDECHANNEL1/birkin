@@ -1,7 +1,7 @@
-//! Renderer for Birkin's fail-closed Hermes `delegate_task` pre-spawn reservation gate (Layer 2 `utils`).
+//! Renderer for Birkin's fail-closed Hermes `delegate_task` pre-spawn admission gate (Layer 2 `utils`).
 
 pub fn render_hermes_delegate_guard_py() -> &'static str {
-    r###"# Fail-closed delegate_task pre-spawn reservation gate & subagent lifecycle reconciler.
+    r###"# Fail-closed delegate_task pre-spawn reservation gate (structural parser, runtime observer, CLI pre-hook).
 _DELEGATE_STATE_LOCK = threading.Lock()
 _DELEGATE_PARENT_LOCKS: OrderedDict[str, threading.Lock] = OrderedDict()
 _DELEGATE_PARENTS: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -139,11 +139,13 @@ def _get_parent_delegate_state_locked(session_id: str) -> dict[str, Any]:
     st = _DELEGATE_PARENTS.get(session_id)
     if st is None:
         st = {
-            "in_flight": OrderedDict(), "hook_started_uncommitted": set(),
-            "preexisting_started": set(), "committed_bg_ids": set(),
-            "registry_observed": set(), "stopped_ids": set(), "child_to_subagent": {},
-            "seen_tcids": set(), "id_history_overflow": False,
-            "anon_ctrl_count": 0, "unaccounted_bg_slots": 0, "anon_seq": 0,
+            "in_flight": OrderedDict(), "deferred_vetoes": OrderedDict(),
+            "hook_started_uncommitted": set(), "unclaimed_finished_starts": set(),
+            "in_flight_owned_csids": set(), "preexisting_started": set(),
+            "committed_bg_ids": set(), "registry_observed": set(), "stopped_ids": set(),
+            "child_to_subagent": {}, "seen_tcids": set(), "id_history_overflow": False,
+            "anon_ctrl_count": 0, "unclaimed_bg_debt": 0, "permanent_unmatched_slots": 0,
+            "anon_seq": 0,
         }
         _DELEGATE_PARENTS[session_id] = st
     else:
@@ -206,29 +208,6 @@ def _observe_host_delegation_runtime(session_id: str, platform: str) -> tuple[bo
             live_for_parent.add(said.strip())
 
     return (True, is_child, live_for_parent)
-
-
-def _reconcile_and_count_locked(pstate: dict[str, Any], live_registry_ids: set[str]) -> tuple[int, int]:
-    """Conservatively count active and pending slots, isolating pre-existing registry and start-hook children."""
-    for sa in live_registry_ids:
-        pstate["registry_observed"].add(sa)
-    for pool_key in ("committed_bg_ids", "preexisting_started"):
-        for sa in list(pstate[pool_key]):
-            if sa in pstate["registry_observed"] and sa not in live_registry_ids:
-                pstate[pool_key].discard(sa)
-
-    active_set = {sa for sa in live_registry_ids if sa not in pstate["stopped_ids"]}
-    committed_unreg = {
-        sa for sa in (pstate["committed_bg_ids"] | pstate["preexisting_started"])
-        if sa not in active_set and sa not in pstate["stopped_ids"] and sa not in pstate["registry_observed"]
-    }
-    uncommitted_started = pstate["hook_started_uncommitted"] - pstate["committed_bg_ids"] - pstate["preexisting_started"] - pstate["stopped_ids"]
-    in_flight_in_active = len(active_set & uncommitted_started)
-    in_flight_started_unreg = len(uncommitted_started - active_set)
-    total_in_flight_req = sum(int(v["slots"]) for v in pstate["in_flight"].values())
-    in_flight_pending = max(in_flight_started_unreg, max(0, total_in_flight_req - in_flight_in_active))
-    pending_count = len(committed_unreg) + in_flight_pending + int(pstate["unaccounted_bg_slots"])
-    return (len(active_set), pending_count)
 
 def _next_delegate_req_id(session_id: str) -> str:
     global _DELEGATE_REQ_SEQ
@@ -299,7 +278,6 @@ def _extract_cli_block_message(proc: subprocess.CompletedProcess[str]) -> str:
         except Exception:
             pass
     return out or f"[birkin fanout] Blocked delegate_task (exit {proc.returncode})."
-
 
 def _canonical_delegate_args_fp(raw_args: Any) -> str:
     obj = _parse_args(raw_args)
@@ -393,206 +371,11 @@ def _handle_delegate_pre_tool_call(args: Any, **kwargs: Any) -> dict[str, str] |
                 if not tcid:
                     pstate["anon_seq"] = int(pstate["anon_seq"]) + 1
                 call_key = tcid or f"__anon_{pstate['anon_seq']}"
-                pstate["in_flight"][call_key] = {"slots": cand, "args_fp": args_fp, "veto_eligible": bool(tcid and args_fp and first_seen), "child_started": False, "pending_ctrl": 0}
+                pstate["in_flight"][call_key] = {"slots": cand, "args_fp": args_fp, "veto_eligible": bool(tcid and args_fp and first_seen), "pending_ctrl": 0}
             return None
     except subprocess.TimeoutExpired:
         return None if pure_control else _block_delegate_spawn(sid, tcid, "[birkin fanout] Fail-closed: birkin hook pre-tool timed out after 5s; refusing delegate_task spawn.")
     except Exception:
         return None if pure_control else _block_delegate_spawn(sid, tcid, "[birkin fanout] Fail-closed: internal pre-tool exception while verifying delegate_task admission.")
-
-
-def on_subagent_start(
-    parent_session_id: str = "", child_session_id: str = "", child_subagent_id: str = "", **kwargs: Any,
-) -> None:
-    """Record started subagents, isolating pre-existing starts observed when no reservation is in flight."""
-    psid, csid, said = str(parent_session_id or "").strip(), str(child_session_id or "").strip(), str(child_subagent_id or "").strip()
-    eff_said = said or (f"__child_sess:{csid}" if csid else "")
-    with _DELEGATE_STATE_LOCK:
-        if csid:
-            _ACTIVE_CHILD_SESSIONS[csid] = psid
-            _ACTIVE_CHILD_SESSIONS.move_to_end(csid)
-            while len(_ACTIVE_CHILD_SESSIONS) > _MAX_TRACKED_SESSIONS * 4:
-                _ACTIVE_CHILD_SESSIONS.popitem(last=False)
-        if not psid or not eff_said:
-            return
-        pstate = _get_parent_delegate_state_locked(psid)
-        if csid:
-            pstate["child_to_subagent"][csid] = eff_said
-        if eff_said in (pstate["stopped_ids"] | pstate["committed_bg_ids"] | pstate["preexisting_started"] | pstate["registry_observed"]):
-            return
-        if pstate["in_flight"]:
-            for ent in pstate["in_flight"].values():
-                ent["child_started"] = True
-            pstate["hook_started_uncommitted"].add(eff_said)
-        else:
-            pstate["preexisting_started"].add(eff_said)
-
-def on_subagent_stop(parent_session_id: str = "", child_session_id: str = "", **kwargs: Any) -> None:
-    """Release only demonstrably correlated subagents via child_session_id; preserve unmatched slots."""
-    psid, csid = str(parent_session_id or "").strip(), str(child_session_id or "").strip()
-    with _DELEGATE_STATE_LOCK:
-        recorded_parent = _ACTIVE_CHILD_SESSIONS.pop(csid, "") if csid else ""
-        target_parent = psid or recorded_parent
-        pstate = _DELEGATE_PARENTS.get(target_parent) if target_parent else None
-        said = pstate["child_to_subagent"].get(csid, "") if (pstate is not None and csid) else ""
-        if pstate is not None and said:
-            pstate["stopped_ids"].add(said)
-            for pool in ("hook_started_uncommitted", "preexisting_started", "committed_bg_ids"):
-                pstate[pool].discard(said)
-
-def _item_has_terminal_sync_evidence(item: Mapping[str, Any]) -> bool:
-    mode = str(item.get("mode") or "").strip().lower()
-    if mode not in ("", "sync", "synchronous", "foreground") or "subagent_ids" in item:
-        return False
-    st = str(item.get("status") or "").strip().lower()
-    if st in _DELEGATE_NONTERMINAL_STATUSES:
-        return False
-    if st in _DELEGATE_SYNC_DONE_STATUSES or st in _FAIL_STATUSES:
-        return True
-    results = item.get("results")
-    if isinstance(results, list) and len(results) > 0:
-        return all(isinstance(sub, Mapping) and _item_has_terminal_sync_evidence(sub) for sub in results)
-    return any(isinstance(item.get(k), str) and bool(item.get(k).strip()) for k in ("summary", "output", "response"))
-
-def _promote_unclaimed_or_hold_locked(pstate: dict[str, Any], shortfall: int) -> None:
-    if shortfall <= 0:
-        return
-    rem_in_flight = sum(int(v["slots"]) for v in pstate["in_flight"].values())
-    unclaimed = [x for x in sorted(pstate["hook_started_uncommitted"]) if x not in pstate["stopped_ids"]]
-    promotable = max(0, len(unclaimed) - rem_in_flight)
-    promoted = 0
-    for x in unclaimed[: min(shortfall, promotable)]:
-        pstate["hook_started_uncommitted"].discard(x)
-        if x not in pstate["registry_observed"]:
-            pstate["committed_bg_ids"].add(x)
-        promoted += 1
-    pstate["unaccounted_bg_slots"] = int(pstate["unaccounted_bg_slots"]) + (shortfall - promoted)
-
-def _retire_leftover_uncommitted_if_idle_locked(pstate: dict[str, Any]) -> None:
-    if pstate["in_flight"] or not pstate["hook_started_uncommitted"]:
-        return
-    for leftover in list(pstate["hook_started_uncommitted"]):
-        pstate["hook_started_uncommitted"].discard(leftover)
-        if leftover not in (pstate["stopped_ids"] | pstate["committed_bg_ids"] | pstate["registry_observed"]):
-            pstate["preexisting_started"].add(leftover)
-
-def _handle_delegate_post_tool_call(
-    tool_name: str = "", args: Any = None, result: Any = None, session_id: str = "", **kwargs: Any,
-) -> None:
-    """Reconcile dispatches by structured outcome (never raw tag scanning or arrival order)."""
-    if (tool_name or "").strip() != "delegate_task":
-        return
-    is_pure_ctrl = args is not None and _is_pure_delegate_control(_extract_delegate_structural(args))
-    sid, tcid = str(session_id or "").strip(), str(kwargs.get("tool_call_id") or "").strip()
-    if not sid:
-        return
-    if is_pure_ctrl:
-        with _DELEGATE_STATE_LOCK:
-            pstate = _get_parent_delegate_state_locked(sid) if tcid else _DELEGATE_PARENTS.get(sid)
-            if pstate is not None and tcid:
-                _mark_tcid_seen_locked(pstate, tcid)
-                ent = pstate["in_flight"].get(tcid)
-                if ent is not None and int(ent["pending_ctrl"]) > 0:
-                    ent["pending_ctrl"] = int(ent["pending_ctrl"]) - 1
-            elif pstate is not None and int(pstate["anon_ctrl_count"]) > 0:
-                pstate["anon_ctrl_count"] = int(pstate["anon_ctrl_count"]) - 1
-        return
-    status_kw = str(kwargs.get("status") or "").strip().lower()
-    error_type_kw = str(kwargs.get("error_type") or "").strip().lower()
-    res_map, res_list, malformed_json_str = (result if isinstance(result, Mapping) else None), (result if isinstance(result, list) else None), False
-    if isinstance(result, str) and result.strip().startswith(("{", "[")):
-        try:
-            parsed = json.loads(result.strip())
-            res_map = parsed if isinstance(parsed, Mapping) else None
-            res_list = parsed if isinstance(parsed, list) else None
-        except Exception:
-            malformed_json_str = True
-
-    mode_val = str(res_map.get("mode") or "").strip().lower() if isinstance(res_map, Mapping) else ""
-    st_val = str(res_map.get("status") or "").strip().lower() if isinstance(res_map, Mapping) else ""
-    act_val = str(res_map.get("action") or "").strip().lower() if isinstance(res_map, Mapping) else ""
-    err_val = res_map.get("error") if isinstance(res_map, Mapping) else None
-    looks_bg = isinstance(res_map, Mapping) and (mode_val == "background" or st_val == "dispatched" or "subagent_ids" in res_map)
-    is_confirmed_host_veto = (
-        not malformed_json_str and not looks_bg and status_kw == "blocked" and error_type_kw == "plugin_block"
-        and isinstance(res_map, Mapping) and isinstance(err_val, str) and bool(err_val.strip())
-        and "results" not in res_map and act_val == "" and st_val in ("", "blocked") and mode_val == ""
-    )
-    is_top_block = is_confirmed_host_veto or (
-        not malformed_json_str and not looks_bg and (
-            status_kw in ("blocked", "rejected", "denied") or error_type_kw in ("plugin_block", "pre_tool_block", "hook_block")
-            or act_val in ("block", "blocked", "deny", "denied") or st_val in ("blocked", "rejected", "denied")
-        )
-    )
-    with _DELEGATE_STATE_LOCK:
-        pstate = _DELEGATE_PARENTS.get(sid)
-        if pstate is None:
-            return
-        ent_c = pstate["in_flight"].get(tcid) if (args is None and tcid) else None
-        if ent_c is not None and int(ent_c["pending_ctrl"]) > 0:
-            ent_c["pending_ctrl"], ent_c["veto_eligible"] = int(ent_c["pending_ctrl"]) - 1, False
-            return
-        if args is None and not tcid and int(pstate["anon_ctrl_count"]) > 0:
-            pstate["anon_ctrl_count"] -= 1
-            return
-        if is_top_block:
-            entry = pstate["in_flight"].get(tcid) if tcid else None
-            if entry is None:
-                if tcid:
-                    _mark_tcid_seen_locked(pstate, tcid)
-                return
-            post_st, post_fp = (_extract_delegate_structural(args) if args is not None else {}), _canonical_delegate_args_fp(args)
-            spawn_ok = bool(post_fp) and post_fp == entry["args_fp"] and bool(post_st.get("payload_well_formed")) and not bool(post_st.get("is_control_action")) and bool(post_st.get("has_spawn_payload")) and int(post_st.get("candidate_count") or 0) == int(entry["slots"])
-            if is_confirmed_host_veto and entry["veto_eligible"] and not entry["child_started"] and spawn_ok:
-                pstate["in_flight"].pop(tcid, None)
-                _retire_leftover_uncommitted_if_idle_locked(pstate)
-            else:
-                entry["veto_eligible"] = False
-            return
-
-        anon_key = next((k for k in pstate["in_flight"] if k.startswith("__anon_")), "") if not tcid else ""
-        pop_key = tcid if (tcid and tcid in pstate["in_flight"]) else anon_key
-        if tcid and not pop_key:
-            _mark_tcid_seen_locked(pstate, tcid)
-        popped = pstate["in_flight"].pop(pop_key) if pop_key else None
-        requested = int(popped["slots"]) if popped is not None else None
-        is_fail = status_kw in _FAIL_STATUSES or _result_indicates_failure(result)
-        raw_sids = res_map.get("subagent_ids") if isinstance(res_map, Mapping) and isinstance(res_map.get("subagent_ids"), list) else []
-        unique_sids = list(dict.fromkeys(x.strip() for x in raw_sids if isinstance(x, str) and x.strip()))
-        for clean_id in unique_sids:
-            pstate["hook_started_uncommitted"].discard(clean_id)
-            if clean_id not in pstate["stopped_ids"] and clean_id not in pstate["registry_observed"]:
-                pstate["committed_bg_ids"].add(clean_id)
-        if looks_bg:
-            if not is_fail:
-                expected = requested if requested is not None else len(unique_sids)
-                raw_cnt = res_map.get("count") if isinstance(res_map, Mapping) else None
-                if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool) and raw_cnt > expected:
-                    expected = raw_cnt
-                _promote_unclaimed_or_hold_locked(pstate, max(0, expected - len(unique_sids)))
-            _retire_leftover_uncommitted_if_idle_locked(pstate)
-            return
-        if requested is None:
-            return
-        is_auth_sync = not malformed_json_str and (
-            (isinstance(res_map, Mapping) and _item_has_terminal_sync_evidence(res_map))
-            or (isinstance(res_list, list) and len(res_list) >= max(1, requested) and all(isinstance(el, Mapping) and _item_has_terminal_sync_evidence(el) for el in res_list))
-        )
-        if not (is_fail or is_auth_sync):
-            _promote_unclaimed_or_hold_locked(pstate, requested)
-        _retire_leftover_uncommitted_if_idle_locked(pstate)
-
-def _clear_delegate_session_state(session_id: str) -> None:
-    sid = (session_id or "").strip()
-    if not sid:
-        return
-    with _DELEGATE_STATE_LOCK:
-        _DELEGATE_PARENTS.pop(sid, None)
-        _ACTIVE_CHILD_SESSIONS.pop(sid, None)
-        for c in [c for c, p in _ACTIVE_CHILD_SESSIONS.items() if p == sid]:
-            _ACTIVE_CHILD_SESSIONS.pop(c, None)
-        lk = _DELEGATE_PARENT_LOCKS.get(sid)
-        if lk is not None and not lk.locked():
-            _DELEGATE_PARENT_LOCKS.pop(sid, None)
 "###
 }

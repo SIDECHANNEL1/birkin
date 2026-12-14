@@ -177,7 +177,13 @@ def _normalize_stagnation_target(tool_name: str, args: Any) -> tuple[str, str]:
             else:
                 cnt = -1
             shape = f"action={act},units={cnt}"
-            return (shape, shape)
+            try:
+                arg_digest = hashlib.sha256(
+                    json.dumps(parsed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="replace")
+                ).hexdigest()[:16]
+            except Exception:
+                arg_digest = "unhashable"
+            return (f"{shape}:{arg_digest}", shape)
         for key in ("path", "file_path", "command", "cmd", "url", "query", "name", "task_id"):
             val = parsed.get(key)
             if isinstance(val, str) and val.strip():

@@ -35,12 +35,16 @@ def maxWorkersPerVerifier : Nat := 4
 
 structure FanoutWorkerLink where
   workerId      : String
+  workerCardId  : String := ""
   cardObserved  : Bool
   statusLive    : Bool
   linkedParent  : Bool
   workerModel   : String
   workerRuntime : String
   deriving DecidableEq, Repr
+
+def effectiveWorkerCardId (w : FanoutWorkerLink) : String :=
+  if w.workerCardId.isEmpty then w.workerId else w.workerCardId
 
 structure VerifierGroup where
   verifierId      : String
@@ -98,18 +102,24 @@ def verifierGroupAdmitted (vg : VerifierGroup) : Bool :=
   && decide (minWorkersPerVerifier ≤ vg.workers.length)
   && decide (vg.workers.length ≤ maxWorkersPerVerifier)
   && fanoutIdsUnique (vg.workers.map (fun w => w.workerId))
-  && (!vg.workers.any (fun w => w.workerId == vg.verifierId))
+  && fanoutIdsUnique (vg.workers.map effectiveWorkerCardId)
+  && (!vg.workers.any (fun w => effectiveWorkerCardId w == vg.verifierId))
   && vg.workers.all (workerLinkAdmitted vg)
 
 def coveredGroupWorkerIds (groups : List VerifierGroup) : List String :=
   groups.foldr (fun vg acc => vg.workers.map (fun w => w.workerId) ++ acc) []
 
+def coveredGroupWorkerCardIds (groups : List VerifierGroup) : List String :=
+  groups.foldr (fun vg acc => vg.workers.map effectiveWorkerCardId ++ acc) []
+
 def planVerifierCoverageExact (waveIds : List String) (groups : List VerifierGroup) : Bool :=
   let covered := coveredGroupWorkerIds groups
+  let coveredCards := coveredGroupWorkerCardIds groups
   let verifiers := groups.map (fun vg => vg.verifierId)
   (!groups.isEmpty)
   && fanoutIdsUnique verifiers
-  && (!verifiers.any (fun vid => waveIds.contains vid))
+  && fanoutIdsUnique coveredCards
+  && (!verifiers.any (fun vid => coveredCards.contains vid))
   && fanoutIdsUnique covered
   && waveIds.all (fun wid => covered.contains wid)
   && covered.all (fun cid => waveIds.contains cid)
@@ -310,6 +320,26 @@ def sampleVerifiedThreeWorkerWave : FanoutRequest :=
 theorem fanoutAdmitted_plan_three_verified_ok :
     (fanoutAdmitted sampleVerifiedThreeWorkerWave
      && fanoutRequiresReview sampleVerifiedThreeWorkerWave) = true := by
+  decide
+
+def sampleCardNamespaceDistinctWave : FanoutRequest :=
+  { sampleVerifiedThreeWorkerWave with
+    verifierGroups :=
+      [ { verifierId := "t_w1"
+        , cardObserved := true
+        , statusPending := true
+        , verifierModel := "model-verifier"
+        , verifierRuntime := ""
+        , workers :=
+            [ { workerId := "t_w1", workerCardId := "card_w1", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            , { workerId := "t_w2", workerCardId := "card_w2", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            , { workerId := "t_w3", workerCardId := "card_w3", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            ]
+        } ]
+  }
+
+theorem fanoutAdmitted_plan_verifier_card_matches_logical_task_ok :
+    fanoutAdmitted sampleCardNamespaceDistinctWave = true := by
   decide
 
 theorem initialAdmissionProvesReview_always_false (req : FanoutRequest)

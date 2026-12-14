@@ -8,9 +8,10 @@
 //! exclusive lock, detects unauthorized check-set changes, and delegates all admission and
 //! next-action verdicts to the Lean 4 decision kernel (`BirkinSpec.UnitConvergence`).
 
+use crate::fanout_state::{canonical_repo_key, canonical_repo_plan_keys, FanoutPlanLock};
 use crate::lean_certify::{lean_bool, run_and_audit_certificate, CertificationOutcome};
 use crate::lean_kernel::{invoke_kernel_raw, parse_verdict, KernelVerdict};
-use crate::ledger::{default_unit_history_path, git_revision_state};
+use crate::ledger::{default_unit_history_path, git_revision_state, VerifiedLedgerSnapshot};
 use crate::project_models::ProjectSpec;
 use crate::scope_contract::{
     check_declared_checkout_root, collect_git_changed_paths, verify_task_scope_checked,
@@ -25,14 +26,13 @@ pub use crate::unit_models::{
 pub use crate::unit_runner::PendingHistoryCommit;
 use crate::unit_runner::{
     compare_claimed_check, compute_check_set_sha256, compute_failure_signature,
-    find_unstaged_or_untracked_paths, load_attempt_history, lookup_latest_receipt_for_pinned_state,
-    lookup_latest_task_admit_worker_identity, normalize_rel_path, run_shell_check_with_timeout,
-    HistoryLockGuard,
+    find_unstaged_or_untracked_paths, load_attempt_history, lookup_latest_receipt_in_snapshot,
+    lookup_latest_task_admit_worker_identity_in_snapshot, normalize_rel_path,
+    run_shell_check_with_timeout, HistoryLockGuard,
 };
 use crate::workflow_models::{ActiveUnitRecord, PlanTaskSpec};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,171 +216,140 @@ pub fn evaluate_unit_convergence(
     let mut post_replay_tree_digest = live_tree_digest.clone();
     let mut mutation_clean = handoff.failed_edits == 0 && handoff.baseline_regressions == 0;
 
-    if !budget_exhausted && definitions_disclosed {
-        if opts.replay {
-            checks_replayed_by_orchestrator = true;
-            for def in &check_definitions {
-                let cond = parse_pass_condition(&def.pass_condition)?;
-                let timeout_secs = def.timeout_seconds.unwrap_or(DEFAULT_CHECK_TIMEOUT_SECS);
-                let run = run_shell_check_with_timeout(repo_root, &def.command, timeout_secs)?;
-                let passed = !run.timed_out && cond.evaluate(run.exit_code);
-                observed_check_count += 1;
-                if !passed {
-                    failed_check_count += 1;
-                }
-                let claimed = claimed_by_id.get(def.id.as_str()).copied();
-                let claim_matched = compare_claimed_check(
-                    &def.id,
-                    run.exit_code,
-                    &run.output_sha256,
-                    run.timed_out,
-                    claimed,
-                    &mut claim_mismatches,
-                );
-                replayed_checks.push(ReplayedCheckResult {
-                    id: def.id.clone(),
-                    kind: def.kind.clone(),
-                    command: def.command.clone(),
-                    pass_condition: def.pass_condition.clone(),
-                    boundary: def.boundary.clone(),
-                    observed_exit_code: run.exit_code,
-                    worker_claimed_exit_code: claimed.map(|c| c.exit_code),
-                    passed,
-                    claim_matched,
-                    timed_out: run.timed_out,
-                    output_sha256: run.output_sha256,
-                    duration_ms: run.duration_ms,
-                });
+    if !budget_exhausted && definitions_disclosed && opts.replay {
+        checks_replayed_by_orchestrator = true;
+        for def in &check_definitions {
+            let cond = parse_pass_condition(&def.pass_condition)?;
+            let timeout_secs = def.timeout_seconds.unwrap_or(DEFAULT_CHECK_TIMEOUT_SECS);
+            let run = run_shell_check_with_timeout(repo_root, &def.command, timeout_secs)?;
+            let passed = !run.timed_out && cond.evaluate(run.exit_code);
+            observed_check_count += 1;
+            if !passed {
+                failed_check_count += 1;
             }
-            let post_rev = git_revision_state(repo_root, None);
-            post_replay_tree_digest = post_rev.tree_digest.clone();
-            if live_tree_digest.is_none() || post_replay_tree_digest != live_tree_digest {
-                evidence_bound_to_tree = false;
-                mutation_clean = false;
-                scope_findings.push(
-                    "[UNIT_REPLAY_TREE_MUTATED] Replay check mutated the working tree (post-replay tree digest differs from pre-replay digest).".to_string(),
-                );
-            }
-            let post_changed = collect_git_changed_paths(repo_root, false)?;
-            let (post_scope, _) = verify_task_scope_checked(
-                repo_root,
-                task,
-                &post_changed,
-                PathAuthority::SourceEdit,
-                active_units,
-            )?;
-            if let Some(kerr) = post_scope.kernel_error {
-                return Err(kerr);
-            }
-            if !post_scope.admitted {
-                scope_verified = false;
-                for f in &post_scope.findings {
-                    scope_findings.push(format!("[POST_REPLAY:{}] {}", f.rule, f.message));
-                }
-            }
-        } else {
-            let mut all_backed = true;
-            let mut covered_commands = BTreeSet::new();
-            for def in &check_definitions {
-                let cond = parse_pass_condition(&def.pass_condition)?;
-                let Some(receipt_cmd) = def
-                    .receipt_command
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
-                    all_backed = false;
-                    failed_check_count += 1;
-                    claim_mismatches.push(format!(
-                        "check '{}': --no-replay requires explicit receipt_command mapping to substantiate this disclosed check",
-                        def.id
-                    ));
-                    continue;
-                };
-                covered_commands.insert(receipt_cmd.to_string());
-                let (chain_ok, matched) = lookup_latest_receipt_for_pinned_state(
-                    repo_root,
-                    spec,
-                    receipt_cmd,
-                    live_tree_digest.as_deref(),
-                    rev.git_head.as_deref(),
-                    false,
-                );
-                if !chain_ok {
-                    all_backed = false;
-                    failed_check_count += 1;
-                    claim_mismatches.push(format!(
-                        "check '{}': Birkin receipt ledger hash chain is corrupt",
-                        def.id
-                    ));
-                    continue;
-                }
-                let Some(rec) = matched else {
-                    all_backed = false;
-                    failed_check_count += 1;
-                    claim_mismatches.push(format!(
-                        "check '{}': missing tree-bound Birkin receipt for command '{receipt_cmd}'",
-                        def.id
-                    ));
-                    continue;
-                };
-                observed_check_count += 1;
-                let passed = cond.evaluate(rec.exit_code)
-                    && (cond != SupportedPassCondition::ExitCodeEq(0) || rec.outcome == "PASS");
-                if !passed {
-                    failed_check_count += 1;
-                }
-                let claimed = claimed_by_id.get(def.id.as_str()).copied();
-                let claim_matched = compare_claimed_check(
-                    &def.id,
-                    rec.exit_code,
-                    &rec.receipt_sha256,
-                    false,
-                    claimed,
-                    &mut claim_mismatches,
-                );
-                replayed_checks.push(ReplayedCheckResult {
-                    id: def.id.clone(),
-                    kind: def.kind.clone(),
-                    command: def.command.clone(),
-                    pass_condition: def.pass_condition.clone(),
-                    boundary: def.boundary.clone(),
-                    observed_exit_code: rec.exit_code,
-                    worker_claimed_exit_code: claimed.map(|c| c.exit_code),
-                    passed,
-                    claim_matched,
-                    timed_out: false,
-                    output_sha256: rec.receipt_sha256,
-                    duration_ms: rec.duration_ms,
-                });
-            }
-            for extra_cmd in &opts.required_receipts {
-                let cmd = extra_cmd.trim();
-                if cmd.is_empty() || covered_commands.contains(cmd) {
-                    continue;
-                }
-                let (chain_ok, matched) = lookup_latest_receipt_for_pinned_state(
-                    repo_root,
-                    spec,
-                    cmd,
-                    live_tree_digest.as_deref(),
-                    rev.git_head.as_deref(),
-                    true,
-                );
-                if !chain_ok || matched.is_none() {
-                    all_backed = false;
-                    failed_check_count += 1;
-                }
-            }
-            let post_rev = git_revision_state(repo_root, None);
-            post_replay_tree_digest = post_rev.tree_digest.clone();
-            if live_tree_digest.is_none() || post_replay_tree_digest != live_tree_digest {
-                evidence_bound_to_tree = false;
-                all_backed = false;
-            }
-            checks_replayed_by_orchestrator =
-                all_backed && observed_check_count == check_definitions.len() && observed_check_count > 0;
+            let claimed = claimed_by_id.get(def.id.as_str()).copied();
+            let claim_matched = compare_claimed_check(
+                &def.id, run.exit_code, &run.output_sha256, run.timed_out, claimed, &mut claim_mismatches,
+            );
+            replayed_checks.push(ReplayedCheckResult {
+                id: def.id.clone(), kind: def.kind.clone(), command: def.command.clone(),
+                pass_condition: def.pass_condition.clone(), boundary: def.boundary.clone(),
+                observed_exit_code: run.exit_code, worker_claimed_exit_code: claimed.map(|c| c.exit_code),
+                passed, claim_matched, timed_out: run.timed_out, output_sha256: run.output_sha256, duration_ms: run.duration_ms,
+            });
         }
+        let post_rev = git_revision_state(repo_root, None);
+        post_replay_tree_digest = post_rev.tree_digest.clone();
+        if live_tree_digest.is_none() || post_replay_tree_digest != live_tree_digest {
+            evidence_bound_to_tree = false;
+            mutation_clean = false;
+            scope_findings.push(
+                "[UNIT_REPLAY_TREE_MUTATED] Replay check mutated the working tree (post-replay tree digest differs from pre-replay digest).".to_string(),
+            );
+        }
+        let post_changed = collect_git_changed_paths(repo_root, false)?;
+        let (post_scope, _) = verify_task_scope_checked(
+            repo_root, task, &post_changed, PathAuthority::SourceEdit, active_units,
+        )?;
+        if let Some(kerr) = post_scope.kernel_error {
+            return Err(kerr);
+        }
+        if !post_scope.admitted {
+            scope_verified = false;
+            for f in &post_scope.findings {
+                scope_findings.push(format!("[POST_REPLAY:{}] {}", f.rule, f.message));
+            }
+        }
+    }
+
+    let (repo_key, opt_plan_key) = match opts.plan_path.as_deref() {
+        Some(p) => {
+            let (rk, pk) = canonical_repo_plan_keys(repo_root, p);
+            (rk, Some(pk))
+        }
+        None => (canonical_repo_key(repo_root), None),
+    };
+    let (durable_state, ledger_snapshot) = {
+        let opt_lock = match &opt_plan_key {
+            Some(pk) => Some(FanoutPlanLock::acquire(repo_root, &repo_key, pk)?),
+            None => None,
+        };
+        let ds = match &opt_lock {
+            Some(lk) => Some(lk.load_state()?),
+            None => None,
+        };
+        let snap = VerifiedLedgerSnapshot::capture_strict(repo_root, spec)?;
+        (ds, snap)
+    };
+
+    if !budget_exhausted && definitions_disclosed && !opts.replay {
+        let mut all_backed = true;
+        let mut covered_commands = BTreeSet::new();
+        for def in &check_definitions {
+            let cond = parse_pass_condition(&def.pass_condition)?;
+            let Some(receipt_cmd) = def.receipt_command.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                all_backed = false;
+                failed_check_count += 1;
+                claim_mismatches.push(format!(
+                    "check '{}': --no-replay requires explicit receipt_command mapping to substantiate this disclosed check",
+                    def.id
+                ));
+                continue;
+            };
+            covered_commands.insert(receipt_cmd.to_string());
+            let (chain_ok, matched) = lookup_latest_receipt_in_snapshot(
+                &ledger_snapshot, spec, receipt_cmd, live_tree_digest.as_deref(), rev.git_head.as_deref(), false,
+            );
+            if !chain_ok {
+                all_backed = false;
+                failed_check_count += 1;
+                claim_mismatches.push(format!("check '{}': Birkin receipt ledger hash chain is corrupt", def.id));
+                continue;
+            }
+            let Some(rec) = matched else {
+                all_backed = false;
+                failed_check_count += 1;
+                claim_mismatches.push(format!("check '{}': missing tree-bound Birkin receipt for command '{receipt_cmd}'", def.id));
+                continue;
+            };
+            observed_check_count += 1;
+            let passed = cond.evaluate(rec.exit_code)
+                && (cond != SupportedPassCondition::ExitCodeEq(0) || rec.outcome == "PASS");
+            if !passed {
+                failed_check_count += 1;
+            }
+            let claimed = claimed_by_id.get(def.id.as_str()).copied();
+            let claim_matched = compare_claimed_check(
+                &def.id, rec.exit_code, &rec.receipt_sha256, false, claimed, &mut claim_mismatches,
+            );
+            replayed_checks.push(ReplayedCheckResult {
+                id: def.id.clone(), kind: def.kind.clone(), command: def.command.clone(),
+                pass_condition: def.pass_condition.clone(), boundary: def.boundary.clone(),
+                observed_exit_code: rec.exit_code, worker_claimed_exit_code: claimed.map(|c| c.exit_code),
+                passed, claim_matched, timed_out: false, output_sha256: rec.receipt_sha256, duration_ms: rec.duration_ms,
+            });
+        }
+        for extra_cmd in &opts.required_receipts {
+            let cmd = extra_cmd.trim();
+            if cmd.is_empty() || covered_commands.contains(cmd) {
+                continue;
+            }
+            let (chain_ok, matched) = lookup_latest_receipt_in_snapshot(
+                &ledger_snapshot, spec, cmd, live_tree_digest.as_deref(), rev.git_head.as_deref(), true,
+            );
+            if !chain_ok || matched.is_none() {
+                all_backed = false;
+                failed_check_count += 1;
+            }
+        }
+        let post_rev = git_revision_state(repo_root, None);
+        post_replay_tree_digest = post_rev.tree_digest.clone();
+        if live_tree_digest.is_none() || post_replay_tree_digest != live_tree_digest {
+            evidence_bound_to_tree = false;
+            all_backed = false;
+        }
+        checks_replayed_by_orchestrator =
+            all_backed && observed_check_count == check_definitions.len() && observed_check_count > 0;
     }
 
     let claimed_file_set: BTreeSet<String> = handoff
@@ -413,37 +382,27 @@ pub fn evaluate_unit_convergence(
         );
     }
 
-    let (repo_key, opt_plan_key) = match opts.plan_path.as_deref() {
-        Some(p) => {
-            let (rk, pk) = crate::fanout_kanban::canonical_repo_plan_keys(repo_root, p);
-            (rk, Some(pk))
-        }
-        None => (
-            fs::canonicalize(repo_root)
-                .unwrap_or_else(|_| repo_root.to_path_buf())
-                .to_string_lossy()
-                .replace('\\', "/"),
-            None,
+    let (fanout_obligation, required_gen) = match (&opt_plan_key, durable_state.as_ref()) {
+        (Some(pk), Some(ds)) => crate::fanout_kanban::merge_obligation_with_durable(
+            &ledger_snapshot, ds, repo_root, &repo_key, pk, &task.id,
         ),
+        _ => (crate::workflow_models::FanoutReviewObligation::default(), None),
     };
-    let fanout_obligation = crate::fanout_kanban::lookup_fanout_review_obligation(
-        repo_root, spec, opts.plan_path.as_deref(), &task.id,
-    )?;
     let effective_require_review = opts.require_review || fanout_obligation.latched;
     let mut trusted_worker_identity: Option<String> = None;
     let mut trusted_reviewer_identity: Option<String> = None;
     let independent_review_passed = if effective_require_review {
-        let (chain_ok, rev_entry) = crate::fanout_kanban::lookup_scoped_review_receipt(
-            repo_root, spec, &opts.review_receipt_command,
+        let (chain_ok, rev_entry) = crate::fanout_kanban::lookup_scoped_review_receipt_in_snapshot(
+            &ledger_snapshot, repo_root, spec, &opts.review_receipt_command,
             live_tree_digest.as_deref(), rev.git_head.as_deref(),
-            opts.plan_path.as_deref(), &task.id, fanout_obligation.latched,
+            &repo_key, opt_plan_key.as_deref(), &task.id, fanout_obligation.latched,
         );
         trusted_reviewer_identity = rev_entry.as_ref().and_then(|rec| {
             rec.meta.get("reviewer_identity").and_then(Value::as_str)
                 .map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
         });
-        let admitted_wid = lookup_latest_task_admit_worker_identity(
-            repo_root, spec, &task.id, opts.plan_path.as_deref(),
+        let admitted_wid = lookup_latest_task_admit_worker_identity_in_snapshot(
+            &ledger_snapshot, durable_state.as_ref(), repo_root, &task.id, opts.plan_path.as_deref(),
         );
         let cli_wid = opts.worker_identity.as_deref().map(str::trim).filter(|s| !s.is_empty());
         trusted_worker_identity = if fanout_obligation.latched {
@@ -452,9 +411,9 @@ pub fn evaluate_unit_convergence(
             admitted_wid.clone().or_else(|| fanout_obligation.worker_identity.clone())
         }
         .or_else(|| cli_wid.map(ToOwned::to_owned));
-        let sub_issues = crate::fanout_kanban::check_review_no_substitution(
+        let sub_issues = crate::fanout_kanban::check_review_no_substitution_with_gen(
             repo_root, &repo_key, opt_plan_key.as_deref(), &task.id,
-            &fanout_obligation, &opts.review_receipt_command,
+            &fanout_obligation, required_gen, &opts.review_receipt_command,
             rev_entry.as_ref(),
             admitted_wid.as_deref(), cli_wid, trusted_reviewer_identity.as_deref(),
         );

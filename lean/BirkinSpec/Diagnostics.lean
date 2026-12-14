@@ -532,8 +532,8 @@ private def evalVerifierGroupReasons (vg : VerifierGroup) : List String :=
   ++ (if decide (vg.workers.length < minWorkersPerVerifier) || decide (maxWorkersPerVerifier < vg.workers.length) then
         [s!"[FANOUT_VERIFIER_GROUP_SIZE] Verifier '{vg.verifierId}' covers {vg.workers.length} worker(s); expected 2..=4 workers per verifier."]
       else [])
-  ++ (if !fanoutIdsUnique (vg.workers.map (fun w => w.workerId)) || vg.workers.any (fun w => w.workerId == vg.verifierId) then
-        [s!"[FANOUT_VERIFIER_GROUP_IDS] Verifier '{vg.verifierId}' contains duplicate worker IDs or self-reference."]
+  ++ (if !fanoutIdsUnique (vg.workers.map (fun w => w.workerId)) || !fanoutIdsUnique (vg.workers.map effectiveWorkerCardId) || vg.workers.any (fun w => effectiveWorkerCardId w == vg.verifierId) then
+        [s!"[FANOUT_VERIFIER_GROUP_IDS] Verifier '{vg.verifierId}' contains duplicate worker/card IDs or Kanban card self-reference."]
       else [])
   ++ (vg.workers.filterMap fun w =>
         if workerLinkAdmitted vg w then none

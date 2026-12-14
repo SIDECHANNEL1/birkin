@@ -10,6 +10,7 @@
 
 use crate::hermes_context_guard::{render_hermes_context_guard_py, render_hermes_plugin_support_py};
 use crate::hermes_delegate_guard::render_hermes_delegate_guard_py;
+use crate::hermes_delegate_reconcile::render_hermes_delegate_reconcile_py;
 use crate::hermes_skill_router::render_hermes_skill_router_py;
 use crate::hermes_stagnation::render_hermes_stagnation_py;
 use serde_json::{json, Value};
@@ -31,6 +32,7 @@ pub fn render_hermes_plugin_init_py(birkin_bin: &str) -> String {
     let stagnation_py = render_hermes_stagnation_py();
     let context_guard_py = render_hermes_context_guard_py();
     let delegate_guard_py = render_hermes_delegate_guard_py();
+    let delegate_reconcile_py = render_hermes_delegate_reconcile_py();
     format!(
         r#""""Hermes Agent native plugin delegating guards, feedback, verification, context hygiene, and live-cadence defaults to Birkin."""
 
@@ -302,6 +304,8 @@ def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None,
 
 
 {delegate_guard_py}
+
+{delegate_reconcile_py}
 
 
 def on_session_end(session_id: str = "", **kwargs: Any) -> None:
