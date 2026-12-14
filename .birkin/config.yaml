@@ -53,9 +53,11 @@ architecture:
         - "src/cadence_contract.rs"
         - "src/config_utils.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_io.rs"
         - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
         - "src/fanout_state.rs"
+        - "src/fanout_state_lock.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
@@ -65,6 +67,7 @@ architecture:
         - "src/hermes_stagnation.rs"
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
+        - "src/lean_kernel_probe.rs"
         - "src/ledger.rs"
         - "src/loop_enforcement.rs"
         - "src/loop_github.rs"
@@ -91,6 +94,7 @@ architecture:
         - "src/model_sync.rs"
         - "src/drift.rs"
         - "src/falsify.rs"
+        - "src/fanout_cancel.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
         - "src/guides.rs"
@@ -142,6 +146,7 @@ architecture:
         - "src/workflow_ops_cli.rs"
         - "src/workflow_stage_cli.rs"
         - "src/workflow_unit_cli.rs"
+        - "src/workflow_unit_eval_cli.rs"
         - "src/lib.rs"
         - "src/main.rs"
       allowed_dependencies:
@@ -162,11 +167,14 @@ architecture:
         - "src/review_closure.rs"
         - "src/constants.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_cancel.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
+        - "src/fanout_io.rs"
         - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
         - "src/fanout_state.rs"
+        - "src/fanout_state_lock.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
@@ -189,6 +197,7 @@ architecture:
         - "src/imports_parser.rs"
         - "src/rust_ast_imports.rs"
         - "src/lean_kernel.rs"
+        - "src/lean_kernel_probe.rs"
         - "src/lean_certify.rs"
         - "src/loop_enforcement.rs"
         - "src/ops_contract.rs"
@@ -264,11 +273,14 @@ invariants:
         - "src/authority_contract.rs"
         - "src/autonomy_guard.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_cancel.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
+        - "src/fanout_io.rs"
         - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
         - "src/fanout_state.rs"
+        - "src/fanout_state_lock.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/sensors.rs"
@@ -291,6 +303,7 @@ invariants:
         - "src/prove_ui_audit.rs"
         - "src/prove_ui_slop.rs"
         - "src/lean_kernel.rs"
+        - "src/lean_kernel_probe.rs"
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
         - "src/plan_contract.rs"
@@ -393,6 +406,7 @@ proofs:
       modules: [BirkinSpec]
       bindings:
         - src/lean_kernel.rs
+        - src/lean_kernel_probe.rs
         - src/fanout_certificate.rs
         - src/fanout_contract.rs
         - tests/lean_oracle_diff.rs
@@ -612,6 +626,9 @@ proofs:
         - BirkinSpec.fanoutAdmitted_plan_no_receipt_bypass_false
         - BirkinSpec.fanoutAdmitted_plan_three_verified_ok
         - BirkinSpec.fanoutAdmitted_plan_verifier_card_matches_logical_task_ok
+        - BirkinSpec.fanoutAdmitted_plan_shared_card_within_group_false
+        - BirkinSpec.fanoutAdmitted_plan_shared_card_across_groups_false
+        - BirkinSpec.fanoutAdmitted_plan_multi_group_distinct_cards_ok
         - BirkinSpec.initialAdmissionProvesReview_always_false
         - BirkinSpec.evalFanout_admitted_eq
         - BirkinSpec.evalFanout_rejected_nonempty

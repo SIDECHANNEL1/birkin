@@ -387,4 +387,23 @@ fn failed_persistence_leaves_no_pass_receipt_worktree_admin_and_competing_writes
     let lp_c = ledger_c.join(format!("{}.jsonl", repo_slug(&repo_conc)));
     let entries_c = read_receipts_strict(&lp_c).unwrap();
     assert!(verify_chain(&entries_c).0);
+    // A10: Assert exact concurrent unit-admit and review-closure-verify receipts and their (repo, plan, task) binding.
+    let (exp_rk_c, exp_pk_c) = canonical_repo_plan_keys(&repo_conc, &plan_conc);
+    let adm_rec = entries_c.iter().find(|e| e.get("command").and_then(Value::as_str) == Some("unit-admit")).expect("unit-admit receipt");
+    assert_eq!(adm_rec.get("outcome").and_then(Value::as_str), Some("PASS"));
+    let adm_m = adm_rec.get("meta").and_then(Value::as_object).unwrap();
+    assert_eq!(adm_m.get("repo_key").and_then(Value::as_str), Some(exp_rk_c.as_str()));
+    assert_eq!(adm_m.get("plan_key").and_then(Value::as_str), Some(exp_pk_c.as_str()));
+    assert_eq!(adm_m.get("task").and_then(Value::as_str), Some("w3"));
+    assert_eq!(adm_m.get("admitted").and_then(Value::as_bool), Some(true));
+    assert_eq!(adm_m.get("require_review_on_evaluate").and_then(Value::as_bool), Some(true));
+    let rev_rec = entries_c.iter().find(|e| e.get("command").and_then(Value::as_str) == Some("review-closure-verify")).expect("review receipt");
+    assert_eq!(rev_rec.get("outcome").and_then(Value::as_str), Some("PASS"));
+    let rev_m = rev_rec.get("meta").and_then(Value::as_object).unwrap();
+    assert_eq!(rev_m.get("repo_key").and_then(Value::as_str), Some(exp_rk_c.as_str()));
+    assert_eq!(rev_m.get("plan_key").and_then(Value::as_str), Some(exp_pk_c.as_str()));
+    assert_eq!(rev_m.get("task").and_then(Value::as_str), Some("w1"));
+    assert_eq!(rev_m.get("closed").and_then(Value::as_bool), Some(true));
+    assert_eq!(rev_m.get("request_re_review").and_then(Value::as_bool), Some(false));
+    assert_eq!(rev_m.get("reviewer_identity").and_then(Value::as_str), Some("anthropic/model-verifier"));
 }

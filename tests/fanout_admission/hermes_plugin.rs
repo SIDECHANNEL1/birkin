@@ -25,9 +25,12 @@ fn hermes_plugin_reservations_races_controls_auth_and_redaction() {
     let script = tmp.path().join("verify_plugin.py");
     fs::write(
         &script,
-        r#"import json, subprocess, sys, threading, types
+        r#"import json, os, subprocess, sys, threading, types
 from pathlib import Path
 plugins_dir, real_birkin, outdated_birkin = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+# A4: Block any globally installed Hermes `tools` / `agent` packages before testing standalone 7-hook fallback.
+for _mod_name in ("tools", "tools.delegate_tool_registry", "agent", "agent.delegation_context"):
+    sys.modules[_mod_name] = None
 sys.path.insert(0, str(plugins_dir))
 import birkin as plugin
 
@@ -242,22 +245,29 @@ force_timeout = False
 for _ in range(4):
     rw = plugin._record_stagnation_and_maybe_rewind("delegate_task", {"action": bad_act, "goal": secret}, {"action": "block", "message": "denied"}, "p_stag", True)
 assert rw is not None and "action=invalid" in rw and secret not in rw and bad_act not in rw
+
+# A3: Real child/worker environments (HERMES_SUBAGENT=1, HERMES_KANBAN_TASK, delegation_context flags) still block spawns while permitting controls.
+for env_k, env_v in (("HERMES_SUBAGENT", "1"), ("HERMES_KANBAN_TASK", "card_child_1"), ("HERMES_DELEGATED_CHILD", "1")):
+    os.environ[env_k] = env_v
+    blk_child = assert_blk({"goal": "child_nested"}, "p_real_child", f"tc_ch_{env_k}")
+    assert "FANOUT_NESTED_DELEGATION_FORBIDDEN" in blk_child["message"]
+    assert pre({"action": "list"}, "p_real_child") is None
+    os.environ.pop(env_k, None)
+is_child_flag = True
+assert "FANOUT_NESTED_DELEGATION_FORBIDDEN" in assert_blk({"goal": "ctx_child"}, "p_ctx_child", "tc_cc")["message"]
+is_child_flag, kanban_flag = False, True
+assert "FANOUT_NESTED_DELEGATION_FORBIDDEN" in assert_blk({"goal": "ctx_kanban"}, "p_ctx_kb", "tc_ck")["message"]
+kanban_flag = False
 "#,
     )
     .unwrap();
 
-    let out = Command::new(find_python3_abs())
-        .env("HERMES_HOME", &hermes_home)
-        .env("BIRKIN_POLICY_PATH", &policy_path)
-        .env_remove("BIRKIN_KERNEL_BIN")
-        .args([
-            script.to_str().unwrap(),
-            plugins_dir.to_str().unwrap(),
-            birkin_bin().to_str().unwrap(),
-            outdated_cli.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(find_python3_abs());
+    cmd.env("HERMES_HOME", &hermes_home).env("BIRKIN_POLICY_PATH", &policy_path).env_remove("BIRKIN_KERNEL_BIN");
+    for k in ["HERMES_SUBAGENT", "HERMES_KANBAN_TASK", "HERMES_KANBAN_TASK_ID", "SIBYL_DB_TASK_ID", "HERMES_DELEGATED_CHILD", "HERMES_PARENT_SESSION_ID", "HERMES_ONESHOT", "BIRKIN_AGENT_ROLE", "PYTHONPATH"] {
+        cmd.env_remove(k);
+    }
+    let out = cmd.args([script.to_str().unwrap(), plugins_dir.to_str().unwrap(), birkin_bin().to_str().unwrap(), outdated_cli.to_str().unwrap()]).output().unwrap();
     assert!(
         out.status.success(),
         "plugin test failed:\n{}\n{}",
@@ -277,6 +287,8 @@ fn hermes_plugin_idless_partial_duplicate_bg_reconciliation_deferred_veto_and_st
         &script,
         r#"import json, sys, types
 from pathlib import Path
+for _mod_name in ("tools", "tools.delegate_tool_registry", "agent", "agent.delegation_context"):
+    sys.modules[_mod_name] = None
 sys.path.insert(0, str(Path(sys.argv[1])))
 import birkin as plugin
 
@@ -472,18 +484,89 @@ assert plugin._record_stagnation_and_maybe_rewind("delegate_task", g2, blk, "p_a
 rw = plugin._record_stagnation_and_maybe_rewind("delegate_task", g1, blk, "p_a5", True)
 assert rw is not None and "(action=spawn,units=1)" in rw
 assert "CONFIDENTIAL_GOAL_ALPHA_901" not in rw and "CONFIDENTIAL_GOAL_BETA_902" not in rw and "sha256" not in rw
+
+# N5: Measured case — A posts count=1 without IDs before any start; B reserves; A starts; B starts
+# and posts its ID; B stops -> 1 slot free; A stops -> 2 slots free. Plus early stops, reordered
+# results, and preserving a genuinely queued unseen slot.
+assert h_pre("delegate_task", one_a, session_id="p_n5", tool_call_id="tc_n5_A") is None
+h_post("delegate_task", one_a, json.dumps({"status": "dispatched", "mode": "background", "count": 1}), session_id="p_n5", tool_call_id="tc_n5_A")
+assert h_pre("delegate_task", one_b, session_id="p_n5", tool_call_id="tc_n5_B") is None
+h_start(parent_session_id="p_n5", child_session_id="cs_n5_A", child_subagent_id="sa_n5_A")
+h_start(parent_session_id="p_n5", child_session_id="cs_n5_B", child_subagent_id="sa_n5_B")
+h_post("delegate_task", one_b, json.dumps({"status": "dispatched", "mode": "background", "count": 1, "subagent_ids": ["sa_n5_B"]}), session_id="p_n5", tool_call_id="tc_n5_B")
+assert_blk_j(one_a, "p_n5", "tc_n5_full")
+h_stop(parent_session_id="p_n5", child_session_id="cs_n5_B")
+assert_blk_j(pair_j, "p_n5", "tc_n5_pair_still_one_busy")
+assert h_pre("delegate_task", one_a, session_id="p_n5", tool_call_id="tc_n5_probe1") is None
+h_post("delegate_task", one_a, json.dumps({"status": "completed", "results": [{"status": "completed", "summary": "ok"}]}), session_id="p_n5", tool_call_id="tc_n5_probe1", status="completed")
+h_stop(parent_session_id="p_n5", child_session_id="cs_n5_A")
+assert h_pre("delegate_task", pair_j, session_id="p_n5", tool_call_id="tc_n5_pair_ok") is None
+end_s("p_n5")
+
+# N5 early-stop + unseen queued slot: A posts count=1 without IDs, B reserves, A starts & stops BEFORE B posts its ID;
+# and when A never starts at all, A's queued unseen slot remains held after B stops!
+assert h_pre("delegate_task", one_a, session_id="p_n5_es", tool_call_id="tc_es_A") is None
+h_post("delegate_task", one_a, json.dumps({"status": "dispatched", "mode": "background", "count": 1}), session_id="p_n5_es", tool_call_id="tc_es_A")
+assert h_pre("delegate_task", one_b, session_id="p_n5_es", tool_call_id="tc_es_B") is None
+h_start(parent_session_id="p_n5_es", child_session_id="cs_es_A", child_subagent_id="sa_es_A")
+h_stop(parent_session_id="p_n5_es", child_session_id="cs_es_A")
+h_start(parent_session_id="p_n5_es", child_session_id="cs_es_B", child_subagent_id="sa_es_B")
+h_post("delegate_task", one_b, json.dumps({"status": "dispatched", "mode": "background", "count": 1, "subagent_ids": ["sa_es_B"]}), session_id="p_n5_es", tool_call_id="tc_es_B")
+h_stop(parent_session_id="p_n5_es", child_session_id="cs_es_B")
+assert h_pre("delegate_task", pair_j, session_id="p_n5_es", tool_call_id="tc_es_ok") is None
+end_s("p_n5_es")
+
+assert h_pre("delegate_task", one_a, session_id="p_n5_q", tool_call_id="tc_q_A") is None
+h_post("delegate_task", one_a, json.dumps({"status": "dispatched", "mode": "background", "count": 1}), session_id="p_n5_q", tool_call_id="tc_q_A")
+assert h_pre("delegate_task", one_b, session_id="p_n5_q", tool_call_id="tc_q_B") is None
+h_start(parent_session_id="p_n5_q", child_session_id="cs_q_B", child_subagent_id="sa_q_B")
+h_post("delegate_task", one_b, json.dumps({"status": "dispatched", "mode": "background", "count": 1, "subagent_ids": ["sa_q_B"]}), session_id="p_n5_q", tool_call_id="tc_q_B")
+h_stop(parent_session_id="p_n5_q", child_session_id="cs_q_B")
+assert_blk_j(pair_j, "p_n5_q", "tc_q_unseen_still_held")
+end_s("p_n5_q")
+
+# N6 & A5: A and B reserve 1 slot each; B starts and A receives a confirmed host veto; before B posts,
+# a 1-slot probe fails while ownership remains uncertain; B posts bg count=1 WITHOUT IDs and stops -> fresh pair succeeds!
+for reorder in (False, True):
+    sid = "p_n6_reord" if reorder else "p_n6_main"
+    assert h_pre("delegate_task", one_a, session_id=sid, tool_call_id="tc_n6_A") is None
+    assert h_pre("delegate_task", one_b, session_id=sid, tool_call_id="tc_n6_B") is None
+    h_start(parent_session_id=sid, child_session_id="cs_n6_B", child_subagent_id="sa_n6_B")
+    if not reorder:
+        h_post("delegate_task", one_a, json.dumps({"error": "downstream policy veto"}), session_id=sid, tool_call_id="tc_n6_A", status="blocked", error_type="plugin_block")
+        assert_blk_j(one_a, sid, "tc_n6_uncertain_probe")
+        h_post("delegate_task", one_b, json.dumps({"status": "dispatched", "mode": "background", "count": 1}), session_id=sid, tool_call_id="tc_n6_B")
+    else:
+        h_post("delegate_task", one_b, json.dumps({"status": "dispatched", "mode": "background", "count": 1}), session_id=sid, tool_call_id="tc_n6_B")
+        assert_blk_j(one_a, sid, "tc_n6_uncertain_probe_r")
+        h_post("delegate_task", one_a, json.dumps({"error": "downstream policy veto"}), session_id=sid, tool_call_id="tc_n6_A", status="blocked", error_type="plugin_block")
+    assert_blk_j(pair_j, sid, "tc_n6_b_still_live")
+    h_stop(parent_session_id=sid, child_session_id="cs_n6_B")
+    assert h_pre("delegate_task", pair_j, session_id=sid, tool_call_id="tc_n6_fresh_pair") is None
+    end_s(sid)
+
+# N7: Generic content-only tool calls with distinct arguments stay in distinct stagnation buckets
+# while keeping displays redacted and triggering on identical retries with zero raw content leakage.
+sec_c1, sec_c2 = "PRIVATE_NOTE_PAYLOAD_4411", "PRIVATE_NOTE_PAYLOAD_4422"
+assert plugin._record_stagnation_and_maybe_rewind("memory_note", {"content": sec_c1}, blk, "p_n7", True) is None
+assert plugin._record_stagnation_and_maybe_rewind("memory_note", {"content": sec_c2}, blk, "p_n7", True) is None
+rw_n7 = plugin._record_stagnation_and_maybe_rewind("memory_note", {"content": sec_c1}, blk, "p_n7", True)
+assert rw_n7 is not None and "on memory_note (memory_note)" in rw_n7
+assert sec_c1 not in rw_n7 and sec_c2 not in rw_n7
+assert plugin._record_stagnation_and_maybe_rewind("post_msg", {"kind": "alert", "message": sec_c1}, blk, "p_n7", True) is None
+assert plugin._record_stagnation_and_maybe_rewind("post_msg", {"kind": "alert", "message": sec_c2}, blk, "p_n7", True) is None
+rw_n7_meta = plugin._record_stagnation_and_maybe_rewind("post_msg", {"kind": "alert", "message": sec_c2}, blk, "p_n7", True)
+assert rw_n7_meta is not None and '{"kind": "alert"}' in rw_n7_meta and sec_c1 not in rw_n7_meta and sec_c2 not in rw_n7_meta
 "#,
     )
     .unwrap();
 
-    let out = Command::new(find_python3_abs())
-        .env("HERMES_HOME", &hermes_home)
-        .env("BIRKIN_POLICY_PATH", &policy_path)
-        .env_remove("BIRKIN_KERNEL_BIN")
-        .arg(script.to_str().unwrap())
-        .arg(plugins_dir.to_str().unwrap())
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(find_python3_abs());
+    cmd.env("HERMES_HOME", &hermes_home).env("BIRKIN_POLICY_PATH", &policy_path).env_remove("BIRKIN_KERNEL_BIN");
+    for k in ["HERMES_SUBAGENT", "HERMES_KANBAN_TASK", "HERMES_KANBAN_TASK_ID", "SIBYL_DB_TASK_ID", "HERMES_DELEGATED_CHILD", "HERMES_PARENT_SESSION_ID", "HERMES_ONESHOT", "BIRKIN_AGENT_ROLE", "PYTHONPATH"] {
+        cmd.env_remove(k);
+    }
+    let out = cmd.args([script.to_str().unwrap(), plugins_dir.to_str().unwrap()]).output().unwrap();
     assert!(
         out.status.success(),
         "R7/A5/A6 plugin test failed:\n{}\n{}",

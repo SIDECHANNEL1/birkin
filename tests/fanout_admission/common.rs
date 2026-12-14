@@ -158,8 +158,20 @@ pub fn run_birkin_with_policy(
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    cmd.env_remove(DELEGATE_RUNTIME_ENV);
-    cmd.env_remove("BIRKIN_KERNEL_BIN");
+    for k in [
+        DELEGATE_RUNTIME_ENV,
+        "BIRKIN_KERNEL_BIN",
+        "BIRKIN_AGENT_ROLE",
+        "HERMES_SUBAGENT",
+        "HERMES_KANBAN_TASK",
+        "HERMES_KANBAN_TASK_ID",
+        "SIBYL_DB_TASK_ID",
+        "HERMES_DELEGATED_CHILD",
+        "HERMES_PARENT_SESSION_ID",
+        "HERMES_ONESHOT",
+    ] {
+        cmd.env_remove(k);
+    }
     cmd.env("HERMES_HOME", hermes_home);
     cmd.env("BIRKIN_POLICY_PATH", policy_path);
     for (k, v) in extra_env {
@@ -224,19 +236,68 @@ pub fn init_hermetic_repo(root: &Path) {
 }
 
 #[cfg(unix)]
+pub fn sh_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', r"'\''"))
+}
+
+#[cfg(unix)]
 pub fn setup_fake_hermes_paths(tmp: &Path) -> (PathBuf, String, String) {
-    let py_abs = find_python3_abs();
+    setup_fake_hermes_paths_with_python(tmp, &find_python3_abs())
+}
+
+#[cfg(unix)]
+pub fn setup_fake_hermes_paths_with_python(
+    tmp: &Path,
+    py_abs: &Path,
+) -> (PathBuf, String, String) {
     let bin_dir = tmp.join("fake_bin");
     let safe_bin_dir = tmp.join("safe_bin");
     for d in [&bin_dir, &safe_bin_dir] {
         fs::create_dir_all(d).unwrap();
     }
+    let default_board = tmp.join("default_kanban_board.json");
+    if !default_board.exists() {
+        write_json(
+            &default_board,
+            &json!({
+                "card_fast": kanban_card("card_fast", "ready", Some("default"), Some("openai/model-worker"), &[], &[]),
+                "card_slow": {
+                    "_test_sleep_sec": 2.0,
+                    "task": {
+                        "id": "card_slow",
+                        "model_override": "openai/model-worker",
+                        "provider_override": null,
+                        "status": "ready",
+                        "assignee": "default",
+                        "description": "CARD_BODY_DO_NOT_LEAK"
+                    },
+                    "parents": [],
+                    "children": []
+                }
+            }),
+        );
+    }
+    let py_code = concat!(
+        "import json,os,sys,time; ",
+        "hr=os.environ.get('TEST_KANBAN_HOLD_READY_FILE',''); ",
+        "rf=os.environ.get('TEST_KANBAN_RELEASE_FILE',''); ",
+        "open(hr,'w').write('ready') if hr else None; ",
+        "t0=time.monotonic()\n",
+        "while rf and not os.path.exists(rf) and time.monotonic()-t0<4.0: time.sleep(0.01)\n",
+        "bf=os.environ.get('TEST_KANBAN_BOARD_FILE') or sys.argv[2]; ",
+        "d=json.load(open(bf)); c=d.get(sys.argv[1]); ",
+        "sl=float(os.environ.get('TEST_KANBAN_SLEEP_SEC') or (c.get('_test_sleep_sec',0) if isinstance(c,dict) else 0)); ",
+        "time.sleep(sl) if sl>0 else None; ",
+        "sys.exit(1) if not isinstance(c,dict) else print(json.dumps({k:v for k,v in c.items() if k!='_test_sleep_sec'}))"
+    );
     let fake_hermes = bin_dir.join("hermes");
     fs::write(
         &fake_hermes,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = \"kanban\" ] && [ \"$2\" = \"show\" ] && [ \"$4\" = \"--json\" ]; then\n  exec '{}' -c 'import json,os,sys,time; sl=float(os.environ.get(\"TEST_KANBAN_SLEEP_SEC\",\"0\")); time.sleep(sl) if sl>0 else None; d=json.load(open(os.environ[\"TEST_KANBAN_BOARD_FILE\"])); c=d.get(sys.argv[1]); sys.exit(1) if c is None else print(json.dumps(c))' \"$3\"\nfi\nexit 1\n",
-            py_abs.display()
+            "#!/bin/sh\nif [ \"$1\" = \"kanban\" ] && [ \"$2\" = \"show\" ] && [ \"$4\" = \"--json\" ]; then\n  exec {} -c {} \"$3\" {}\nfi\nexit 1\n",
+            sh_single_quote(&py_abs.to_string_lossy()),
+            sh_single_quote(py_code),
+            sh_single_quote(&default_board.to_string_lossy()),
         ),
     )
     .unwrap();

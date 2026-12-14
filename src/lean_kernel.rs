@@ -5,10 +5,15 @@
 //! `lean/BirkinSpec/`. Missing or malformed kernel responses fail closed with an error;
 //! there is no unproved Rust decision fallback.
 
-use crate::constants::home_dir;
+pub use crate::lean_kernel_probe::{
+    collect_trusted_kernel_candidates, diagnose_kernel_compatibility, resolve_kernel_bin,
+    select_compatible_kernel_from, select_compatible_kernel_from_with_timeout,
+    select_compatible_kernel_observed, KernelCompatibilityReport, KernelProbeAttempt,
+    KernelProbeOutcome, DEFAULT_KERNEL_PROBE_TIMEOUT,
+};
+use crate::lean_kernel_probe::{collect_kernel_candidates, is_executable_file};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -162,226 +167,6 @@ pub struct ScopeKernelVerdict {
     pub overlapping_writes: Vec<String>,
 }
 
-fn kernel_bin_name() -> &'static str {
-    if cfg!(windows) { "birkin-kernel.exe" } else { "birkin-kernel" }
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-    }
-    #[cfg(not(unix))]
-    { path.is_file() }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KernelCompatibilityReport {
-    pub selected_bin: PathBuf,
-    pub kernel_version: String,
-    pub contract_version: u64,
-    pub supported_ops: Vec<String>,
-}
-
-impl KernelCompatibilityReport {
-    fn supports_op(&self, required_op: Option<&str>) -> bool {
-        let Some(op) = required_op else { return true };
-        if !self.supported_ops.is_empty() {
-            return self.supported_ops.iter().any(|s| s == op);
-        }
-        // Legacy pre-manifest binaries do not implement newer operations like `fanout_admit`.
-        op != "fanout_admit"
-    }
-}
-
-type ProbeCacheKey = (PathBuf, u64, Option<std::time::SystemTime>);
-type ProbeCacheMap = std::collections::BTreeMap<ProbeCacheKey, Result<KernelCompatibilityReport, String>>;
-
-fn probe_cache() -> &'static Mutex<ProbeCacheMap> {
-    static CACHE: OnceLock<Mutex<ProbeCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
-}
-
-fn probe_kernel_info(bin: &Path) -> Result<KernelCompatibilityReport, String> {
-    if !is_executable_file(bin) {
-        return Err(format!("missing or non-executable binary {}", bin.display()));
-    }
-    let meta = std::fs::metadata(bin).ok();
-    let cache_key: ProbeCacheKey = (
-        std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf()),
-        meta.as_ref().map_or(0, |m| m.len()),
-        meta.and_then(|m| m.modified().ok()),
-    );
-    if let Some(cached) = probe_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key).cloned() {
-        return cached;
-    }
-    let run_probe = || -> Result<KernelCompatibilityReport, String> {
-        let mut sess = spawn_kernel_session(bin)?;
-        let raw_res = exchange_line(&mut sess, r#"{"op":"info"}"#);
-        drop(sess);
-        let raw = raw_res?;
-        let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("invalid info JSON from {}: {e}", bin.display()))?;
-        if parsed.get("ok").and_then(Value::as_bool) != Some(true)
-            || parsed.get("kernel").and_then(Value::as_str) != Some("birkin-kernel")
-        {
-            let err = parsed.get("error").and_then(Value::as_str).unwrap_or("unexpected handshake");
-            return Err(format!("kernel {} rejected info handshake ({err})", bin.display()));
-        }
-        let contract_version = parsed.get("contract_version").and_then(Value::as_u64)
-            .ok_or_else(|| format!("kernel {} response missing contract_version", bin.display()))?;
-        if contract_version != KERNEL_CONTRACT_VERSION {
-            return Err(format!(
-                "kernel {} contract_version mismatch (expected {KERNEL_CONTRACT_VERSION}, got {contract_version})",
-                bin.display()
-            ));
-        }
-        let kernel_version = parsed.get("kernel_version").and_then(Value::as_str).unwrap_or("unknown").to_string();
-        let supported_ops = match parsed.get("supported_ops") {
-            Some(Value::Array(arr)) => arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect(),
-            None => Vec::new(),
-            Some(_) => return Err(format!("kernel {} returned non-array supported_ops", bin.display())),
-        };
-        Ok(KernelCompatibilityReport {
-            selected_bin: bin.to_path_buf(), kernel_version, contract_version, supported_ops,
-        })
-    };
-    let result = run_probe();
-    probe_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, result.clone());
-    result
-}
-
-pub fn select_compatible_kernel_from(
-    explicit_override: Option<&Path>,
-    trusted_candidates: &[PathBuf],
-    fallback_candidates: &[PathBuf],
-    required_op: Option<&str>,
-) -> Result<KernelCompatibilityReport, String> {
-    let remediation = "Rebuild and install a matching kernel alongside `birkin` via `(cd lean && lake build) && cp lean/.lake/build/bin/birkin-kernel <install-bin-dir>/`.";
-    if let Some(path) = explicit_override {
-        if !is_executable_file(path) {
-            return Err(format!("BIRKIN_KERNEL_BIN points to missing or non-executable Lean kernel binary: {}", path.display()));
-        }
-        let rep = probe_kernel_info(path).map_err(|e| format!("Explicit Lean kernel {} is incompatible: {e}. {remediation}", path.display()))?;
-        if !rep.supports_op(required_op) {
-            return Err(format!(
-                "Explicit Lean kernel {} (version {}, contract_version {}) does not support operation '{}'. {remediation}",
-                path.display(), rep.kernel_version, rep.contract_version, required_op.unwrap_or("unknown")
-            ));
-        }
-        return Ok(rep);
-    }
-
-    let mut seen = std::collections::BTreeSet::new();
-    let existing_trusted: Vec<PathBuf> = trusted_candidates
-        .iter()
-        .filter(|p| is_executable_file(p) && seen.insert(std::fs::canonicalize(p).unwrap_or_else(|_| (*p).clone())))
-        .cloned()
-        .collect();
-    if !existing_trusted.is_empty() {
-        let mut rejected_notes = Vec::new();
-        for cand in &existing_trusted {
-            match probe_kernel_info(cand) {
-                Ok(rep) if rep.supports_op(required_op) => return Ok(rep),
-                Ok(rep) => rejected_notes.push(format!(
-                    "{} (version {}, contract_version {} lacks operation '{}')",
-                    cand.display(), rep.kernel_version, rep.contract_version, required_op.unwrap_or("unknown")
-                )),
-                Err(e) => rejected_notes.push(format!("{} ({e})", cand.display())),
-            }
-        }
-        return Err(format!(
-            "No compatible Lean 4 `birkin-kernel` found for operation '{}'; inspected: {}. {remediation}",
-            required_op.unwrap_or("info"),
-            rejected_notes.join("; ")
-        ));
-    }
-
-    if let Some(first_fb) = fallback_candidates.iter().find(|p| is_executable_file(p)) {
-        let rep = probe_kernel_info(first_fb)
-            .map_err(|e| format!("Selected fallback Lean kernel {} is incompatible: {e}. {remediation}", first_fb.display()))?;
-        if !rep.supports_op(required_op) {
-            return Err(format!(
-                "Selected fallback Lean kernel {} (version {}, contract_version {}) does not support operation '{}'. {remediation}",
-                first_fb.display(), rep.kernel_version, rep.contract_version, required_op.unwrap_or("unknown")
-            ));
-        }
-        return Ok(rep);
-    }
-
-    Err("Lean 4 decision kernel binary `birkin-kernel` not found. Build it with `cd lean && lake build` or set BIRKIN_KERNEL_BIN.".into())
-}
-
-fn cli_derived_build_kernel(exe_dir: &Path, kernel_name: &str) -> Option<PathBuf> {
-    let mut cur = Some(exe_dir);
-    for _ in 0..4 {
-        let dir = cur?;
-        if dir.file_name().and_then(|n| n.to_str()) == Some("target") {
-            return dir
-                .parent()
-                .map(|root| root.join("lean/.lake/build/bin").join(kernel_name));
-        }
-        cur = dir.parent();
-    }
-    None
-}
-
-/// Collect trusted kernel candidates strictly from the CLI sibling directory, a Cargo
-/// `target/` build tree enclosing the CLI binary, and the known Birkin source build —
-/// never from arbitrary working-directory (`cwd`) ancestors.
-pub fn collect_trusted_kernel_candidates(
-    exe_path: Option<&Path>,
-    known_source_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let name = kernel_bin_name();
-    let mut trusted = Vec::new();
-    if let Some(exe) = exe_path {
-        if let Some(dir) = exe.parent() {
-            trusted.push(dir.join(name));
-            if let Some(bk) = cli_derived_build_kernel(dir, name) {
-                trusted.push(bk);
-            }
-        }
-        if let Ok(canon) = std::fs::canonicalize(exe) {
-            if let Some(dir) = canon.parent() {
-                trusted.push(dir.join(name));
-                if let Some(bk) = cli_derived_build_kernel(dir, name) {
-                    trusted.push(bk);
-                }
-            }
-        }
-    }
-    if let Some(src_dir) = known_source_dir {
-        trusted.push(src_dir.join("lean/.lake/build/bin").join(name));
-    }
-    trusted
-}
-
-fn collect_kernel_candidates() -> (Option<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
-    let explicit = env::var("BIRKIN_KERNEL_BIN").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let name = kernel_bin_name();
-    let exe = env::current_exe().ok();
-    let trusted = collect_trusted_kernel_candidates(exe.as_deref(), Some(Path::new(env!("CARGO_MANIFEST_DIR"))));
-    let mut fallbacks = Vec::new();
-    if let Some(path_var) = env::var_os("PATH") {
-        fallbacks.extend(env::split_paths(&path_var).map(|dir| dir.join(name)));
-    }
-    let home = home_dir();
-    fallbacks.extend([home.join(".local/bin").join(name), home.join(".hermes/scripts").join(name)]);
-    (explicit, trusted, fallbacks)
-}
-
-pub fn diagnose_kernel_compatibility(required_op: &str) -> Result<KernelCompatibilityReport, String> {
-    let (explicit, trusted, fallbacks) = collect_kernel_candidates();
-    select_compatible_kernel_from(explicit.as_deref(), &trusted, &fallbacks, Some(required_op))
-}
-
-pub fn resolve_kernel_bin() -> Result<PathBuf, String> {
-    let (explicit, trusted, fallbacks) = collect_kernel_candidates();
-    select_compatible_kernel_from(explicit.as_deref(), &trusted, &fallbacks, None).map(|r| r.selected_bin)
-}
-
 struct KernelSession {
     bin: PathBuf,
     child: Child,
@@ -442,7 +227,10 @@ pub(crate) fn invoke_kernel_raw(payload: &Value) -> Result<(PathBuf, Value), Str
     let encoded = serde_json::to_string(payload).map_err(|e| format!("Failed encoding kernel request JSON: {e}"))?;
 
     let mut guard = kernel_session_slot().lock().unwrap_or_else(|e| e.into_inner());
-    if guard.as_ref().is_none_or(|sess| sess.bin != bin) {
+    if guard
+        .as_ref()
+        .is_none_or(|sess| sess.bin != bin || !is_executable_file(&sess.bin))
+    {
         *guard = Some(spawn_kernel_session(&bin)?);
     }
 

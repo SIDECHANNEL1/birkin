@@ -207,10 +207,37 @@ fn durable_obligations_survive_ledger_moves_sibling_admissions_and_reject_duplic
             &env_l1,
         )
     };
+    let count_l1_entries = || -> usize {
+        fs::read_dir(&ledger_1)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("jsonl"))
+            .map(|e| read_receipts(&e.path()).len())
+            .sum()
+    };
+    let l1_before_custom = count_l1_entries();
+    assert!(!ledger_3_file.exists());
     assert_eq!(
         eval_custom().status.code(),
         Some(1),
         "R8 telemetry.ledger_path move must preserve latched review obligation"
+    );
+    // A11: Custom telemetry.ledger_path receives the new unit-evaluate receipt entry while
+    // the prior BIRKIN_LEDGER_DIR ledger receives zero additions.
+    assert_eq!(
+        count_l1_entries(),
+        l1_before_custom,
+        "A11 prior BIRKIN_LEDGER_DIR ledger must not receive custom ledger_path entries"
+    );
+    let custom_entries = birkin::ledger::read_receipts_strict(&ledger_3_file).unwrap();
+    assert_eq!(custom_entries.len(), 1);
+    assert!(birkin::ledger::verify_chain(&custom_entries).0);
+    assert_eq!(custom_entries[0].get("command").and_then(|v| v.as_str()), Some("unit-evaluate"));
+    assert_eq!(
+        custom_entries[0].get("meta").and_then(|m| m.get("task")).and_then(|v| v.as_str()),
+        Some("w1")
     );
 
     // Recording a genuine post-admission review in moved ledger_2 with bare tagged model "verifier:v2" satisfies w1!

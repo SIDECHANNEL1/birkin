@@ -10,9 +10,10 @@ pub use crate::fanout_kanban::{
     identities_match_canonical, is_safe_kanban_card_id, lookup_fanout_review_obligation,
     lookup_scoped_review_receipt, merge_obligation_with_durable, ScopedReviewReceipt,
 };
+use crate::fanout_io::{ParsedKanbanCard, PersistenceIo, RealPersistenceIo};
 use crate::fanout_kanban::{
     compose_worker_identity, lookup_prior_admit_assignments, lookup_prior_admit_roles,
-    query_kanban_card, resolve_hermes_bin, resolve_identity_against_known_model, ParsedKanbanCard,
+    observe_kanban_card_with_io, resolve_hermes_bin, resolve_identity_against_known_model,
     PriorWorkerAssignment, KANBAN_TOTAL_BUDGET_SECS, MAX_KANBAN_LOOKUPS,
 };
 use crate::fanout_state::{is_readonly_role_str, terminal_plan_task_ids, DurableFanoutPlanState};
@@ -46,35 +47,24 @@ const SPOOFED_ARG_KEYS: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FanoutKernelVerdict {
-    pub verdict: KernelVerdict,
-    pub require_review_on_evaluate: bool,
-    pub initial_admission_proves_review: bool,
+    pub verdict: KernelVerdict, pub require_review_on_evaluate: bool, pub initial_admission_proves_review: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DelegateStructuralInput {
-    action: String,
-    is_control_action: bool,
-    payload_well_formed: bool,
-    has_spawn_payload: bool,
-    has_peer_dependency: bool,
-    candidate_count: usize,
+    action: String, is_control_action: bool, payload_well_formed: bool,
+    has_spawn_payload: bool, has_peer_dependency: bool, candidate_count: usize,
 }
 
 #[derive(Debug, Clone)]
 pub struct PlanFanoutOutcome {
-    pub kernel_request: KernelFanoutRequest,
-    pub kernel_verdict: FanoutKernelVerdict,
-    pub repo_key: String,
-    pub plan_key: String,
-    pub latched_from_prior_wave: bool,
-    pub wave_worker_identities: BTreeMap<String, String>,
-    pub wave_worker_runtimes: BTreeMap<String, String>,
-    pub wave_worker_models: BTreeMap<String, String>,
-    pub wave_verifier_ids: BTreeMap<String, String>,
-    pub wave_verifier_models: BTreeMap<String, String>,
-    pub observation_errors: Vec<String>,
+    pub kernel_request: KernelFanoutRequest, pub kernel_verdict: FanoutKernelVerdict,
+    pub repo_key: String, pub plan_key: String, pub latched_from_prior_wave: bool,
+    pub candidate_card: Option<ParsedKanbanCard>,
+    pub wave_worker_identities: BTreeMap<String, String>, pub wave_worker_runtimes: BTreeMap<String, String>,
+    pub wave_worker_models: BTreeMap<String, String>, pub wave_verifier_ids: BTreeMap<String, String>,
+    pub wave_verifier_models: BTreeMap<String, String>, pub observation_errors: Vec<String>,
 }
 
 pub fn eval_fanout(req: &KernelFanoutRequest) -> Result<FanoutKernelVerdict, String> {
@@ -204,38 +194,37 @@ pub fn evaluate_delegate_task_pre_tool(args: &Value, session_id: Option<&str>) -
     let pure_safe_control = well_formed && is_control && !has_spawn && !has_peer_dep && candidate_count == 0;
     match eval_fanout(&kreq) {
         Ok(fv) if fv.verdict.admitted => {
-            let mut auth = Map::new();
-            auth.insert("tool".into(), json!("delegate_task"));
-            auth.insert("contract".into(), json!("fanout_admit"));
-            auth.insert("kernel".into(), json!("birkin-kernel"));
-            auth.insert("kernel_version".into(), json!(fv.verdict.kernel_version));
-            auth.insert("contract_version".into(), json!(fv.verdict.contract_version));
-            auth.insert("candidate_count".into(), json!(candidate_count));
-            auth.insert("is_control_action".into(), json!(is_control));
-            auth.insert("initial_admission_proves_review".into(), json!(false));
+            let mut auth = Map::from_iter([
+                ("tool".into(), json!("delegate_task")), ("contract".into(), json!("fanout_admit")),
+                ("kernel".into(), json!("birkin-kernel")), ("kernel_version".into(), json!(fv.verdict.kernel_version)),
+                ("contract_version".into(), json!(fv.verdict.contract_version)), ("candidate_count".into(), json!(candidate_count)),
+                ("is_control_action".into(), json!(is_control)), ("initial_admission_proves_review".into(), json!(false)),
+            ]);
             if let Some(rid) = req_id { auth.insert("request_id".into(), json!(rid)); }
             PreToolDecision::allow_with_auth(auth)
         }
         Ok(fv) => PreToolDecision::block("PRETOOL_FANOUT_DENIED", format!("[birkin fanout] {}", fv.verdict.reasons.join("; "))),
-        Err(kerr) => {
-            if pure_safe_control {
-                let mut auth = Map::new();
-                auth.insert("tool".into(), json!("delegate_task"));
-                auth.insert("contract".into(), json!("fanout_admit"));
-                auth.insert("is_control_action".into(), json!(true));
-                auth.insert("initial_admission_proves_review".into(), json!(false));
-                if let Some(rid) = req_id { auth.insert("request_id".into(), json!(rid)); }
-                PreToolDecision::allow_with_auth(auth)
-            } else {
-                PreToolDecision::block("PRETOOL_FANOUT_KERNEL_UNAVAILABLE", format!("[birkin fanout] Fail-closed: {kerr}"))
-            }
+        Err(_) if pure_safe_control => {
+            let mut auth = Map::from_iter([
+                ("tool".into(), json!("delegate_task")), ("contract".into(), json!("fanout_admit")),
+                ("is_control_action".into(), json!(true)), ("initial_admission_proves_review".into(), json!(false)),
+            ]);
+            if let Some(rid) = req_id { auth.insert("request_id".into(), json!(rid)); }
+            PreToolDecision::allow_with_auth(auth)
         }
+        Err(kerr) => PreToolDecision::block("PRETOOL_FANOUT_KERNEL_UNAVAILABLE", format!("[birkin fanout] Fail-closed: {kerr}")),
     }
 }
 
 pub fn is_live_kanban_worker_status(status: &str) -> bool {
     let s = status.trim();
     s.eq_ignore_ascii_case("ready") || s.eq_ignore_ascii_case("running") || s.eq_ignore_ascii_case("in_progress")
+}
+
+pub struct PlanFanoutEvalInput<'a> {
+    pub repo_root: &'a Path, pub spec: &'a ProjectSpec, pub repo_key: &'a str, pub plan_key: &'a str,
+    pub plan: &'a PlanDocument, pub card_meta: &'a CardPlanMetadata,
+    pub durable_state: &'a DurableFanoutPlanState, pub snapshot: &'a VerifiedLedgerSnapshot,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -245,10 +234,20 @@ pub fn evaluate_plan_fanout_admission(
     snapshot: &VerifiedLedgerSnapshot, candidate_task_id: &str, role: AgentRole,
     candidate_model: Option<&str>, candidate_runtime: Option<&str>, no_receipt: bool,
 ) -> Result<PlanFanoutOutcome, String> {
+    let (rk, pk) = canonical_repo_plan_keys(repo_root, plan_path);
+    let ctx = PlanFanoutEvalInput { repo_root, spec, repo_key: &rk, plan_key: &pk, plan, card_meta, durable_state, snapshot };
+    evaluate_plan_fanout_admission_for_keys(&ctx, candidate_task_id, role, candidate_model, candidate_runtime, no_receipt, &RealPersistenceIo)
+}
+
+pub fn evaluate_plan_fanout_admission_for_keys(
+    ctx: &PlanFanoutEvalInput<'_>, candidate_task_id: &str, role: AgentRole,
+    candidate_model: Option<&str>, candidate_runtime: Option<&str>, no_receipt: bool, io: &dyn PersistenceIo,
+) -> Result<PlanFanoutOutcome, String> {
+    let PlanFanoutEvalInput { repo_root, spec, repo_key: repo_key_str, plan_key: plan_key_str, plan, card_meta, durable_state, snapshot } = *ctx;
     if !snapshot.chain_ok {
         return Err(format!("Receipt ledger hash chain is corrupt ({}); refusing unverifiable fan-out admission", snapshot.chain_errors.join("; ")));
     }
-    let (repo_key, plan_key) = canonical_repo_plan_keys(repo_root, plan_path);
+    let (repo_key, plan_key) = (repo_key_str.to_string(), plan_key_str.to_string());
     let prior_ledger_asgn = lookup_prior_admit_assignments(&snapshot.entries, repo_root, &repo_key, &plan_key);
     let prior_ledger_roles = lookup_prior_admit_roles(&snapshot.entries, repo_root, &repo_key, &plan_key);
     let prior_for_task = |tid: &str| -> (FanoutReviewObligation, PriorWorkerAssignment) {
@@ -296,27 +295,25 @@ pub fn evaluate_plan_fanout_admission(
     let is_mutating_role = matches!(role, AgentRole::Implement | AgentRole::Finalize);
     let terminal_ids = terminal_plan_task_ids(&plan.tasks);
     let status_by_id: BTreeMap<&str, &str> = plan.tasks.iter().map(|t| (t.id.as_str(), t.status.as_str())).collect();
-    for t in &plan.tasks {
-        if t.status != "in_progress" { continue; }
-        let is_cand_mut = t.id == candidate_task_id && is_mutating_role;
-        let has_mut_res = durable_state.reservations.contains_key(&t.id);
-        let known_role = durable_state.admitted_roles.get(&t.id).or_else(|| prior_ledger_roles.get(&t.id));
-        if !is_cand_mut && !has_mut_res && known_role.is_some_and(|r| is_readonly_role_str(r)) {
-            continue;
+    if is_mutating_role {
+        for t in &plan.tasks {
+            if t.status != "in_progress" { continue; }
+            let known_role = durable_state.admitted_roles.get(&t.id).or_else(|| prior_ledger_roles.get(&t.id));
+            if t.id != candidate_task_id && !durable_state.reservations.contains_key(&t.id) && known_role.is_some_and(|r| is_readonly_role_str(r)) { continue; }
+            if seen_ids.insert(t.id.clone()) {
+                if t.id != candidate_task_id { active_non_cand += 1; }
+                wave_task_ids.push(t.id.clone());
+            }
         }
-        if seen_ids.insert(t.id.clone()) {
-            if t.id != candidate_task_id { active_non_cand += 1; }
-            wave_task_ids.push(t.id.clone());
+        for res_tid in durable_state.reservations.keys() {
+            if !terminal_ids.contains(res_tid) && seen_ids.insert(res_tid.clone()) {
+                if res_tid != candidate_task_id { pending_non_cand += 1; }
+                wave_task_ids.push(res_tid.clone());
+            }
         }
-    }
-    for res_tid in durable_state.reservations.keys() {
-        if !terminal_ids.contains(res_tid) && seen_ids.insert(res_tid.clone()) {
-            if res_tid != candidate_task_id { pending_non_cand += 1; }
-            wave_task_ids.push(res_tid.clone());
+        if status_by_id.contains_key(candidate_task_id) && seen_ids.insert(candidate_task_id.to_string()) {
+            wave_task_ids.push(candidate_task_id.to_string());
         }
-    }
-    if is_mutating_role && status_by_id.contains_key(candidate_task_id) && seen_ids.insert(candidate_task_id.to_string()) {
-        wave_task_ids.push(candidate_task_id.to_string());
     }
 
     let no_receipt_bypass = no_receipt || !spec.telemetry.enabled;
@@ -358,36 +355,37 @@ pub fn evaluate_plan_fanout_admission(
     }
 
     if wave_task_ids.len() < 3 {
+        let mut candidate_card: Option<ParsedKanbanCard> = None;
         if existing_ob.latched && is_mutating_role {
             let cand_cid = card_meta.task_card_ids.get(candidate_task_id).cloned().unwrap_or_else(|| candidate_task_id.to_string());
             let deadline = Instant::now() + Duration::from_secs(KANBAN_TOTAL_BUDGET_SECS);
-            match resolve_hermes_bin() {
-                Ok(bin) => {
-                    match query_kanban_card(&cand_cid, &bin, repo_root, deadline) {
-                        Ok(wcard) => {
-                            if !wcard.has_assignee || !is_live_kanban_worker_status(&wcard.status) {
-                                payload_well_formed = false;
-                                observation_errors.push(format!("Latched worker card '{cand_cid}' is not assigned in a live Kanban state"));
-                            }
-                            if existing_ob.worker_model.as_ref().is_some_and(|lm| wcard.canonical_model.as_ref() != Some(lm)) {
-                                payload_well_formed = false;
-                                observation_errors.push(format!("Latched worker card '{cand_cid}' model_override changed from prior assignment"));
-                            }
+            let has_sim = io.simulated_kanban_card(&cand_cid).is_some();
+            let hermes_opt = if has_sim { None } else { resolve_hermes_bin().map(Some).unwrap_or_else(|e| { payload_well_formed = false; observation_errors.push(e); None }) };
+            if has_sim || hermes_opt.is_some() {
+                match observe_kanban_card_with_io(&cand_cid, hermes_opt.as_deref(), repo_root, deadline, io) {
+                    Ok(wcard) => {
+                        if !wcard.has_assignee || !is_live_kanban_worker_status(&wcard.status) {
+                            payload_well_formed = false;
+                            observation_errors.push(format!("Latched worker card '{cand_cid}' is not assigned in a live Kanban state"));
                         }
+                        if existing_ob.worker_model.as_ref().is_some_and(|lm| wcard.canonical_model.as_ref() != Some(lm)) {
+                            payload_well_formed = false;
+                            observation_errors.push(format!("Latched worker card '{cand_cid}' model_override changed from prior assignment"));
+                        }
+                        candidate_card = Some(wcard);
+                    }
+                    Err(e) => { payload_well_formed = false; observation_errors.push(e); }
+                }
+                if let (Some(vid), Some(lvm)) = (&existing_ob.assigned_verifier_id, &existing_ob.assigned_verifier_model) {
+                    match observe_kanban_card_with_io(vid, hermes_opt.as_deref(), repo_root, deadline, io) {
+                        Ok(vcard) if vcard.canonical_model.as_ref() != Some(lvm) => {
+                            payload_well_formed = false;
+                            observation_errors.push(format!("Latched verifier card '{vid}' model_override changed from '{lvm}'"));
+                        }
+                        Ok(_) => {}
                         Err(e) => { payload_well_formed = false; observation_errors.push(e); }
                     }
-                    if let (Some(vid), Some(lvm)) = (&existing_ob.assigned_verifier_id, &existing_ob.assigned_verifier_model) {
-                        match query_kanban_card(vid, &bin, repo_root, deadline) {
-                            Ok(vcard) if vcard.canonical_model.as_ref() != Some(lvm) => {
-                                payload_well_formed = false;
-                                observation_errors.push(format!("Latched verifier card '{vid}' model_override changed from '{lvm}'"));
-                            }
-                            Ok(_) => {}
-                            Err(e) => { payload_well_formed = false; observation_errors.push(e); }
-                        }
-                    }
                 }
-                Err(e) => { payload_well_formed = false; observation_errors.push(e); }
             }
             let eff_rt = cli_cand_runtime.clone().or(cand_prior_rt);
             if let Some(ref rt) = eff_rt { wave_worker_runtimes.insert(candidate_task_id.to_string(), rt.clone()); }
@@ -424,12 +422,13 @@ pub fn evaluate_plan_fanout_admission(
         }
         return Ok(PlanFanoutOutcome {
             kernel_request: kreq, kernel_verdict, repo_key, plan_key, latched_from_prior_wave: existing_ob.latched,
-            wave_worker_identities, wave_worker_runtimes, wave_worker_models, wave_verifier_ids, wave_verifier_models, observation_errors,
+            candidate_card, wave_worker_identities, wave_worker_runtimes, wave_worker_models, wave_verifier_ids, wave_verifier_models, observation_errors,
         });
     }
 
     let mut kanban_observed = true;
-    let hermes_bin = resolve_hermes_bin().map(Some).unwrap_or_else(|e| { kanban_observed = false; observation_errors.push(e); None });
+    let has_sim_board = io.simulated_kanban_card(candidate_task_id).is_some();
+    let hermes_bin = if has_sim_board { None } else { resolve_hermes_bin().map(Some).unwrap_or_else(|e| { kanban_observed = false; observation_errors.push(e); None }) };
     let (mut task_to_card_id, mut card_to_wave_task) = (BTreeMap::new(), BTreeMap::new());
     for t in &plan.tasks {
         task_to_card_id.insert(t.id.clone(), card_meta.task_card_ids.get(&t.id).cloned().unwrap_or_else(|| t.id.clone()));
@@ -454,11 +453,11 @@ pub fn evaluate_plan_fanout_admission(
 
     let deadline = Instant::now() + Duration::from_secs(KANBAN_TOTAL_BUDGET_SECS);
     let (mut lookups, mut worker_cards) = (0usize, BTreeMap::<String, ParsedKanbanCard>::new());
-    if let (true, true, Some(bin)) = (kanban_observed, payload_well_formed, &hermes_bin) {
+    if kanban_observed && payload_well_formed && (has_sim_board || hermes_bin.is_some()) {
         for wid in &wave_task_ids {
             lookups += 1;
             if lookups > MAX_KANBAN_LOOKUPS { kanban_observed = false; observation_errors.push("Kanban card lookup cap exceeded".into()); break; }
-            match query_kanban_card(&task_to_card_id[wid], bin, repo_root, deadline) {
+            match observe_kanban_card_with_io(&task_to_card_id[wid], hermes_bin.as_deref(), repo_root, deadline, io) {
                 Ok(card) => { worker_cards.insert(wid.clone(), card); }
                 Err(e) => { kanban_observed = false; observation_errors.push(e); }
             }
@@ -506,11 +505,11 @@ pub fn evaluate_plan_fanout_admission(
     }
 
     let (mut verifier_groups, mut verifier_models_by_vid) = (Vec::new(), BTreeMap::new());
-    if let (true, true, Some(bin)) = (kanban_observed, payload_well_formed, &hermes_bin) {
+    if kanban_observed && payload_well_formed && (has_sim_board || hermes_bin.is_some()) {
         for vid in &card_meta.verifier_cards {
             lookups += 1;
             if lookups > MAX_KANBAN_LOOKUPS { kanban_observed = false; observation_errors.push("Kanban verifier lookup cap exceeded".into()); break; }
-            match query_kanban_card(vid, bin, repo_root, deadline) {
+            match observe_kanban_card_with_io(vid, hermes_bin.as_deref(), repo_root, deadline, io) {
                 Ok(vcard) => {
                     if !vcard.has_assignee { observation_errors.push(format!("Verifier card '{vid}' is unassigned")); }
                     if vcard.canonical_model.is_none() { observation_errors.push(format!("Verifier card '{vid}' lacks a pinned model_override")); }
@@ -591,8 +590,9 @@ pub fn evaluate_plan_fanout_admission(
             }
         }
     }
+    let candidate_card = worker_cards.get(candidate_task_id).cloned();
     Ok(PlanFanoutOutcome {
         kernel_request: kreq, kernel_verdict, repo_key, plan_key, latched_from_prior_wave: existing_ob.latched,
-        wave_worker_identities, wave_worker_runtimes, wave_worker_models, wave_verifier_ids, wave_verifier_models, observation_errors,
+        candidate_card, wave_worker_identities, wave_worker_runtimes, wave_worker_models, wave_verifier_ids, wave_verifier_models, observation_errors,
     })
 }

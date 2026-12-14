@@ -67,14 +67,16 @@ fn add_err(errors: &mut Vec<String>, findings: &mut Vec<ProjectFinding>, rule: &
 #[derive(Debug, Clone, Default)]
 pub struct CardPlanMetadata {
     pub task_card_ids: BTreeMap<String, String>,
+    pub explicit_task_card_ids: BTreeMap<String, String>,
     pub verifier_cards: Vec<String>,
 }
 
-/// Single-parse card-aware plan loader for `birkin unit admit` (`R3`, `A7`, `A14`).
-pub fn load_plan_for_admit(path: &Path) -> Result<(PlanDocument, CardPlanMetadata), String> {
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("Failed reading plan {}: {e}", path.display()))?;
-    let val = crate::fanout_state::parse_json_no_duplicate_keys(&raw)
+/// Single-parse card-aware plan loader from pre-read text (`R3`, `A7`, `A14`, `N10`).
+pub fn parse_plan_for_admit_str(
+    raw: &str,
+    path: &Path,
+) -> Result<(PlanDocument, CardPlanMetadata), String> {
+    let val = crate::fanout_state::parse_json_no_duplicate_keys(raw)
         .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
     let Some(root_obj) = val.as_object() else {
         return Err("plan must be a JSON object".into());
@@ -114,14 +116,11 @@ pub fn load_plan_for_admit(path: &Path) -> Result<(PlanDocument, CardPlanMetadat
         }
     }
     let mut task_card_ids = BTreeMap::new();
+    let mut explicit_task_card_ids = BTreeMap::new();
     if let Some(tasks_arr) = root_obj.get("tasks").and_then(Value::as_array) {
         for item in tasks_arr {
-            let Some(tobj) = item.as_object() else {
-                continue;
-            };
-            let Some(tid) = tobj.get("id").and_then(Value::as_str) else {
-                continue;
-            };
+            let Some(tobj) = item.as_object() else { continue };
+            let Some(tid) = tobj.get("id").and_then(Value::as_str) else { continue };
             match tobj.get("kanban_card_id") {
                 None | Some(Value::Null) => {
                     task_card_ids.insert(tid.to_string(), tid.to_string());
@@ -134,6 +133,7 @@ pub fn load_plan_for_admit(path: &Path) -> Result<(PlanDocument, CardPlanMetadat
                         ));
                     }
                     task_card_ids.insert(tid.to_string(), cid.clone());
+                    explicit_task_card_ids.insert(tid.to_string(), cid.clone());
                 }
                 Some(_) => {
                     return Err(format!(
@@ -147,17 +147,23 @@ pub fn load_plan_for_admit(path: &Path) -> Result<(PlanDocument, CardPlanMetadat
     let doc: PlanDocument = serde_json::from_value(val)
         .map_err(|e| format!("Plan schema error in {}: {e}", path.display()))?;
     for t in &doc.tasks {
-        task_card_ids
-            .entry(t.id.clone())
-            .or_insert_with(|| t.id.clone());
+        task_card_ids.entry(t.id.clone()).or_insert_with(|| t.id.clone());
     }
     Ok((
         doc,
         CardPlanMetadata {
             task_card_ids,
+            explicit_task_card_ids,
             verifier_cards,
         },
     ))
+}
+
+/// Single-parse card-aware plan loader for `birkin unit admit` (`R3`, `A7`, `A14`).
+pub fn load_plan_for_admit(path: &Path) -> Result<(PlanDocument, CardPlanMetadata), String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed reading plan {}: {e}", path.display()))?;
+    parse_plan_for_admit_str(&raw, path)
 }
 
 pub fn load_plan_document_with_cards(
@@ -166,18 +172,22 @@ pub fn load_plan_document_with_cards(
     load_plan_for_admit(path).map(|(doc, meta)| (doc, meta.task_card_ids))
 }
 
-/// General plan loader for `birkin plan verify`, `unit verify-scope`, and `unit evaluate`,
-/// preserving pre-fanout behavior for unused board fields (`A7`).
-pub fn load_plan_document(path: &Path) -> Result<PlanDocument, String> {
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("Failed reading plan {}: {e}", path.display()))?;
-    let val: Value = serde_json::from_str(&raw)
+pub fn parse_plan_document_str(raw: &str, path: &Path) -> Result<PlanDocument, String> {
+    let val: Value = serde_json::from_str(raw)
         .map_err(|e| format!("Invalid JSON in {}: {e}", path.display()))?;
     if !val.is_object() {
         return Err("plan must be a JSON object".into());
     }
     serde_json::from_value(val)
         .map_err(|e| format!("Plan schema error in {}: {e}", path.display()))
+}
+
+/// General plan loader for `birkin plan verify`, `unit verify-scope`, and `unit evaluate`,
+/// preserving pre-fanout behavior for unused board fields (`A7`).
+pub fn load_plan_document(path: &Path) -> Result<PlanDocument, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed reading plan {}: {e}", path.display()))?;
+    parse_plan_document_str(&raw, path)
 }
 
 /// Extract normalized plan facts for Lean 4 kernel evaluation and Mode B certification.

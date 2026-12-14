@@ -356,6 +356,17 @@ pub fn lookup_latest_task_admit_worker_identity_in_snapshot(
     snapshot: &VerifiedLedgerSnapshot, durable: Option<&DurableFanoutPlanState>,
     repo_root: &Path, task_id: &str, plan_path: Option<&Path>,
 ) -> Option<String> {
+    let (exp_repo, exp_plan) = match plan_path {
+        Some(p) => { let (rk, pk) = canonical_repo_plan_keys(repo_root, p); (rk, Some(pk)) }
+        None => (canonical_repo_key(repo_root), None),
+    };
+    lookup_latest_task_admit_worker_identity_for_keys(snapshot, durable, repo_root, &exp_repo, exp_plan.as_deref(), task_id)
+}
+
+pub fn lookup_latest_task_admit_worker_identity_for_keys(
+    snapshot: &VerifiedLedgerSnapshot, durable: Option<&DurableFanoutPlanState>,
+    repo_root: &Path, exp_repo: &str, exp_plan: Option<&str>, task_id: &str,
+) -> Option<String> {
     if !snapshot.chain_ok { return None; }
     if let Some(d) = durable.filter(|d| !d.obligations.get(task_id).is_some_and(|o| o.latched)) {
         if d.reservations.contains_key(task_id) || d.prior_assignments.contains_key(task_id) {
@@ -363,10 +374,6 @@ pub fn lookup_latest_task_admit_worker_identity_in_snapshot(
                 .or_else(|| d.prior_assignments.get(task_id).and_then(|(w, _)| w.clone()));
         }
     }
-    let (exp_repo, exp_plan) = match plan_path {
-        Some(p) => { let (rk, pk) = canonical_repo_plan_keys(repo_root, p); (rk, Some(pk)) }
-        None => (canonical_repo_key(repo_root), None),
-    };
     let mut ro_fallback: Option<String> = None;
     for entry in snapshot.entries.iter().rev() {
         if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
@@ -377,11 +384,11 @@ pub fn lookup_latest_task_admit_worker_identity_in_snapshot(
         let Some(meta) = entry.get("meta").and_then(Value::as_object) else { continue };
         let entry_repo = meta.get("repo_key").and_then(Value::as_str).map(ToOwned::to_owned)
             .or_else(|| entry.get("repo").and_then(Value::as_str).map(|r| canonical_repo_key(Path::new(r))));
-        if entry_repo.as_deref() != Some(exp_repo.as_str()) { continue; }
-        if let Some(ref ep) = exp_plan {
+        if entry_repo.as_deref() != Some(exp_repo) { continue; }
+        if let Some(ep) = exp_plan {
             let rec_plan = meta.get("plan_key").and_then(Value::as_str).map(ToOwned::to_owned)
                 .or_else(|| meta.get("plan").and_then(Value::as_str).map(|s| canonical_repo_plan_keys(repo_root, Path::new(s)).1));
-            if rec_plan.as_deref() != Some(ep.as_str()) { continue; }
+            if rec_plan.as_deref() != Some(ep) { continue; }
         }
         let is_ro = meta.get("role").and_then(Value::as_str).is_some_and(is_readonly_role_str);
         if !is_ro {

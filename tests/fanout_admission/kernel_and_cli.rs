@@ -2,35 +2,67 @@ use crate::common::{
     find_python3_abs, run_birkin_with_policy, workspace_kernel_bin, write_test_policy,
 };
 use birkin::fanout_contract::DELEGATE_RUNTIME_ENV;
-use birkin::lean_kernel::{collect_trusted_kernel_candidates, select_compatible_kernel_from};
+use birkin::lean_kernel::{
+    collect_trusted_kernel_candidates, select_compatible_kernel_from,
+    select_compatible_kernel_observed, KernelProbeOutcome, DEFAULT_KERNEL_PROBE_TIMEOUT,
+};
 use serde_json::{json, Value};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
+
+#[cfg(unix)]
+fn sh_quote(raw: &str) -> String { format!("'{}'", raw.replace('\'', r"'\''")) }
+
+#[cfg(unix)]
+fn write_unix_executable_via_sh(path: &Path, body: &str) {
+    let st = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .arg(body)
+        .status()
+        .expect("materialize executable via /bin/sh");
+    assert!(st.success(), "failed materializing {}", path.display());
+    let md = fs::metadata(path).unwrap();
+    assert!(md.is_file() && (md.permissions().mode() & 0o111 != 0));
+}
 
 fn write_py_executable(dir: &Path, stem: &str, py_code: &str) -> std::path::PathBuf {
     let py = find_python3_abs();
     let script_py = dir.join(format!("{stem}.py"));
     fs::write(&script_py, py_code).unwrap();
-    if cfg!(windows) {
+    #[cfg(not(unix))]
+    {
         let cmd_path = dir.join(format!("{stem}.cmd"));
-        fs::write(
-            &cmd_path,
-            format!("@echo off\r\n\"{}\" \"{}\" %*\r\n", py.display(), script_py.display()),
-        )
-        .unwrap();
+        fs::write(&cmd_path, format!("@echo off\r\n\"{}\" \"{}\" %*\r\n", py.display(), script_py.display())).unwrap();
         cmd_path
-    } else {
+    }
+    #[cfg(unix)]
+    {
         let sh_path = dir.join(stem);
-        fs::write(
-            &sh_path,
-            format!("#!/bin/sh\nexec '{}' '{}' \"$@\"\n", py.display(), script_py.display()),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(&sh_path, fs::Permissions::from_mode(0o755)).unwrap();
+        let body = format!("#!/bin/sh\nexec {} {} \"$@\" || exit 127\n", sh_quote(&py.to_string_lossy()), sh_quote(&script_py.to_string_lossy()));
+        write_unix_executable_via_sh(&sh_path, &body);
+        sh_path
+    }
+}
+
+fn write_stalled_probe_executable(dir: &Path, stem: &str) -> std::path::PathBuf {
+    #[cfg(not(unix))]
+    {
+        let py = find_python3_abs();
+        let script_py = dir.join(format!("{stem}.py"));
+        fs::write(&script_py, "import sys\nsys.stdin.read()\n").unwrap();
+        let cmd_path = dir.join(format!("{stem}.cmd"));
+        fs::write(&cmd_path, format!("@echo off\r\n\"{}\" -S \"{}\" %*\r\n", py.display(), script_py.display())).unwrap();
+        cmd_path
+    }
+    #[cfg(unix)]
+    {
+        let sh_path = dir.join(stem);
+        write_unix_executable_via_sh(&sh_path, "#!/bin/sh\nwhile IFS= read -r _; do :; done\n");
         sh_path
     }
 }
@@ -66,52 +98,31 @@ else:
     let real_kernel = workspace_kernel_bin();
     assert!(real_kernel.is_file(), "workspace birkin-kernel must exist");
 
-    let stale_only_err = select_compatible_kernel_from(
-        None,
-        std::slice::from_ref(&stale_kernel),
-        &[],
-        Some("fanout_admit"),
-    )
-    .expect_err("stale sibling without matching build must fail closed");
+    let stale_only_err = select_compatible_kernel_from(None, std::slice::from_ref(&stale_kernel), &[], Some("fanout_admit"))
+        .expect_err("stale sibling without matching build must fail closed");
     assert!(
         stale_only_err.contains(stale_kernel.to_string_lossy().as_ref())
             && stale_only_err.contains("fanout_admit"),
         "expected path and op in diagnostic, got: {stale_only_err}"
     );
 
-    let selected = select_compatible_kernel_from(
-        None,
-        &[stale_kernel.clone(), real_kernel.clone()],
-        &[],
-        Some("fanout_admit"),
-    )
-    .expect("matching workspace kernel should be selected over stale sibling");
+    let selected = select_compatible_kernel_from(None, &[stale_kernel.clone(), real_kernel.clone()], &[], Some("fanout_admit"))
+        .expect("matching workspace kernel should be selected over stale sibling");
     assert_eq!(selected.selected_bin, real_kernel);
     assert!(selected.supported_ops.iter().any(|s| s == "fanout_admit"));
 
-    let override_err = select_compatible_kernel_from(
-        Some(&stale_kernel),
-        std::slice::from_ref(&real_kernel),
-        &[],
-        Some("fanout_admit"),
-    )
-    .expect_err("explicit stale BIRKIN_KERNEL_BIN must never fall back");
+    let override_err = select_compatible_kernel_from(Some(&stale_kernel), std::slice::from_ref(&real_kernel), &[], Some("fanout_admit"))
+        .expect_err("explicit stale BIRKIN_KERNEL_BIN must never fall back");
     assert!(override_err.contains(stale_kernel.to_string_lossy().as_ref()));
 
     let rt_ok = json!({
-        "session_id": "p_r1",
-        "active_count": 0,
-        "pending_count": 0,
-        "is_child_or_worker": false,
-        "runtime_state_observed": true,
-        "request_id": "req-r1"
+        "session_id": "p_r1", "active_count": 0, "pending_count": 0,
+        "is_child_or_worker": false, "runtime_state_observed": true, "request_id": "req-r1"
     })
     .to_string();
     let stale_str = stale_kernel.to_str().unwrap();
     let spawn_stale = run_birkin_with_policy(
-        tmp.path(),
-        &hermes_home,
-        &policy_path,
+        tmp.path(), &hermes_home, &policy_path,
         &["hook", "pre-tool", "--tool", "delegate_task", "--session-id", "p_r1", "--json-stdin"],
         Some(r#"{"goal":"unit one"}"#),
         &[("BIRKIN_KERNEL_BIN", stale_str), (DELEGATE_RUNTIME_ENV, rt_ok.as_str())],
@@ -122,9 +133,7 @@ else:
 
     for ctrl_act in ["list", "steer", "stop"] {
         let ctrl_out = run_birkin_with_policy(
-            tmp.path(),
-            &hermes_home,
-            &policy_path,
+            tmp.path(), &hermes_home, &policy_path,
             &["hook", "pre-tool", "--tool", "delegate_task", "--json-stdin"],
             Some(&json!({"action": ctrl_act}).to_string()),
             &[("BIRKIN_KERNEL_BIN", stale_str)],
@@ -149,25 +158,14 @@ for ln in sys.stdin:
 "#,
     );
     let second_kernel = write_py_executable(
-        tmp.path(),
-        "second-allowing-kernel",
-        &format!(
-            "from pathlib import Path\nPath(r'{}').write_text('called')\nimport sys\nsys.exit(1)\n",
-            marker.display()
-        ),
+        tmp.path(), "second-allowing-kernel",
+        &format!("from pathlib import Path\nPath(r'{}').write_text('called')\nimport sys\nsys.exit(1)\n", marker.display()),
     );
-    let sel_rej = select_compatible_kernel_from(
-        None,
-        &[rejecting_kernel.clone(), second_kernel],
-        &[],
-        Some("fanout_admit"),
-    )
-    .expect("rejecting kernel is protocol-compatible");
+    let sel_rej = select_compatible_kernel_from(None, &[rejecting_kernel.clone(), second_kernel], &[], Some("fanout_admit"))
+        .expect("rejecting kernel is protocol-compatible");
     assert_eq!(sel_rej.selected_bin, rejecting_kernel);
     let rej_cli = run_birkin_with_policy(
-        tmp.path(),
-        &hermes_home,
-        &policy_path,
+        tmp.path(), &hermes_home, &policy_path,
         &["hook", "pre-tool", "--tool", "delegate_task", "--session-id", "p_r1", "--json-stdin"],
         Some(r#"{"goal":"unit one"}"#),
         &[("BIRKIN_KERNEL_BIN", rejecting_kernel.to_str().unwrap()), (DELEGATE_RUNTIME_ENV, rt_ok.as_str())],
@@ -352,12 +350,8 @@ for ln in sys.stdin:
 "#,
     );
     let err_no_fb = select_compatible_kernel_from(
-        None,
-        std::slice::from_ref(&stale_sib),
-        std::slice::from_ref(&cwd_trap_script),
-        Some("fanout_admit"),
-    )
-    .expect_err("stale trusted sibling must never fall through to fallback or cwd candidates");
+        None, std::slice::from_ref(&stale_sib), std::slice::from_ref(&cwd_trap_script), Some("fanout_admit"),
+    ).expect_err("stale trusted sibling must never fall through to fallback or cwd candidates");
     assert!(err_no_fb.contains(stale_sib.to_string_lossy().as_ref()) && err_no_fb.contains("fanout_admit"));
     assert!(!cwd_trap_marker.exists() && !gp_trap_marker.exists());
 
@@ -368,18 +362,13 @@ for ln in sys.stdin:
         fs::set_permissions(&installed_stale_sib, fs::Permissions::from_mode(0o755)).unwrap();
         let cands_stale_only = collect_trusted_kernel_candidates(Some(&fake_installed_cli), Some(&empty_src));
         let err = select_compatible_kernel_from(
-            None,
-            &cands_stale_only,
-            std::slice::from_ref(&cwd_trap_script),
-            Some("fanout_admit"),
-        )
-        .expect_err("stale sibling without matching build must fail closed");
+            None, &cands_stale_only, std::slice::from_ref(&cwd_trap_script), Some("fanout_admit"),
+        ).expect_err("stale sibling without matching build must fail closed");
         assert!(err.contains(installed_stale_sib.to_string_lossy().as_ref()) && err.contains("fanout_admit"));
         assert!(!cwd_trap_marker.exists() && !gp_trap_marker.exists());
 
         let cands_with_known_src = collect_trusted_kernel_candidates(
-            Some(&fake_installed_cli),
-            Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
+            Some(&fake_installed_cli), Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
         );
         let sel_src = select_compatible_kernel_from(None, &cands_with_known_src, &[], Some("fanout_admit"))
             .expect("known source build must be selected after stale sibling");
@@ -390,62 +379,197 @@ for ln in sys.stdin:
     let rt_ok = json!({
         "session_id": "p_cwd", "active_count": 0, "pending_count": 0,
         "is_child_or_worker": false, "runtime_state_observed": true, "request_id": "req-cwd"
-    })
-    .to_string();
+    }).to_string();
     let e2e_out = run_birkin_with_policy(
-        &untrusted_repo,
-        &hermes_home,
-        &policy_path,
+        &untrusted_repo, &hermes_home, &policy_path,
         &["hook", "pre-tool", "--tool", "delegate_task", "--session-id", "p_cwd", "--json-stdin"],
-        Some(r#"{"goal":"safe unit"}"#),
-        &[(DELEGATE_RUNTIME_ENV, rt_ok.as_str())],
+        Some(r#"{"goal":"safe unit"}"#), &[(DELEGATE_RUNTIME_ENV, rt_ok.as_str())],
     );
     assert_eq!(e2e_out.status.code(), Some(0));
     assert!(!cwd_trap_marker.exists(), "must never probe arbitrary repo-directory kernel");
 
-    // 2. Short-lived capability probe sessions must be terminated and reaped (zero zombie accumulation).
-    let hung_pid_file = tmp.path().join("hung_probe.pid");
-    let eof_pid_file = tmp.path().join("eof_probe.pid");
+    // 2. Short-lived capability probe sessions must be terminated and reaped (zero zombie accumulation),
+    //    observed directly on the parent side via non-global `KernelProbeAttempt` without child file races.
     let hung_probe_kernel = write_py_executable(
-        tmp.path(),
-        "hung-probe-kernel",
-        &format!(
-            "import json, os, sys, time\nfrom pathlib import Path\nPath(r'{}').write_text(str(os.getpid()))\nln = sys.stdin.readline()\nif ln.strip():\n    print(json.dumps({{'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'supported_ops': ['info']}}), flush=True)\ntime.sleep(30)\n",
-            hung_pid_file.display()
-        ),
+        tmp.path(), "hung-probe-kernel",
+        "import json, sys, time\nln = sys.stdin.readline()\nif ln.strip():\n    print(json.dumps({'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'supported_ops': ['info']}), flush=True)\ntime.sleep(30)\n",
     );
     let eof_probe_kernel = write_py_executable(
-        tmp.path(),
-        "eof-probe-kernel",
-        &format!(
-            "import json, os, sys\nfrom pathlib import Path\nPath(r'{}').write_text(str(os.getpid()))\nfor ln in sys.stdin:\n    if ln.strip():\n        print(json.dumps({{'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'supported_ops': ['info', 'fanout_admit']}}), flush=True)\n",
-            eof_pid_file.display()
-        ),
+        tmp.path(), "eof-probe-kernel",
+        "import json, sys\nfor ln in sys.stdin:\n    if ln.strip():\n        print(json.dumps({'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'supported_ops': ['info', 'fanout_admit']}), flush=True)\n",
     );
-    let sel_reaped = select_compatible_kernel_from(
-        None,
-        &[hung_probe_kernel, eof_probe_kernel.clone()],
-        &[],
-        Some("fanout_admit"),
-    )
-    .expect("second probe kernel supports fanout_admit");
+    let mut reaped_attempts = Vec::new();
+    let sel_reaped = select_compatible_kernel_observed(
+        None, &[hung_probe_kernel.clone(), eof_probe_kernel.clone()], &[], Some("fanout_admit"), DEFAULT_KERNEL_PROBE_TIMEOUT, &mut reaped_attempts,
+    ).expect("second probe kernel supports fanout_admit");
     assert_eq!(sel_reaped.selected_bin, eof_probe_kernel);
-    let hung_pid: u32 = fs::read_to_string(&hung_pid_file).unwrap().trim().parse().unwrap();
-    let eof_pid: u32 = fs::read_to_string(&eof_pid_file).unwrap().trim().parse().unwrap();
+    assert_eq!(reaped_attempts.len(), 2, "expected both probe attempts, got {reaped_attempts:?}");
+    assert_eq!(reaped_attempts[0].candidate, hung_probe_kernel);
+    assert_eq!(reaped_attempts[0].outcome, KernelProbeOutcome::HandshakeCompleted);
+    assert!(reaped_attempts[0].reaped);
+    assert_eq!(reaped_attempts[1].candidate, eof_probe_kernel);
+    assert_eq!(reaped_attempts[1].outcome, KernelProbeOutcome::HandshakeCompleted);
+    assert!(reaped_attempts[1].reaped);
+    let hung_pid = reaped_attempts[0].spawned_pid.expect("hung probe spawned_pid");
+    let eof_pid = reaped_attempts[1].spawned_pid.expect("eof probe spawned_pid");
     assert!(hung_pid > 0 && eof_pid > 0);
+
+    // Distinguish skipped/non-executable and spawn-failed candidates from actual handshake timeouts.
+    let missing_cand = tmp.path().join("missing-kernel");
+    let mut skip_attempts = Vec::new();
+    let sel_after_skip = select_compatible_kernel_observed(
+        None, &[missing_cand.clone(), real_kernel.clone()], &[], Some("fanout_admit"), DEFAULT_KERNEL_PROBE_TIMEOUT, &mut skip_attempts,
+    ).expect("real kernel selected after missing candidate");
+    assert_eq!(sel_after_skip.selected_bin, real_kernel);
+    assert_eq!(skip_attempts[0].candidate, missing_cand);
+    assert_eq!(skip_attempts[0].outcome, KernelProbeOutcome::SkippedNonExecutable);
+    assert!(skip_attempts[0].spawned_pid.is_none() && !skip_attempts[0].reaped);
     #[cfg(unix)]
-    for pid in [hung_pid, eof_pid] {
-        let chk = std::process::Command::new(find_python3_abs())
-            .args([
-                "-c",
-                "import errno, os, sys\npid = int(sys.argv[1])\ntry:\n    os.kill(pid, 0)\n    sys.exit(1)\nexcept ProcessLookupError:\n    sys.exit(0)\nexcept PermissionError:\n    sys.exit(2)\n",
-                &pid.to_string(),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            chk.status.success(),
-            "probe subprocess PID {pid} was not reaped (still alive or zombie)"
+    {
+        let bad_interp = tmp.path().join("bad-interp-kernel");
+        write_unix_executable_via_sh(&bad_interp, "#!/nonexistent_birkin_probe_interp\n");
+        let mut bad_attempts = Vec::new();
+        let bad_err = select_compatible_kernel_observed(
+            Some(&bad_interp), std::slice::from_ref(&real_kernel), &[], Some("fanout_admit"), Duration::from_millis(120), &mut bad_attempts,
+        ).expect_err("broken interpreter spawn failure must surface");
+        assert_eq!(bad_attempts.len(), 1);
+        assert!(matches!(bad_attempts[0].outcome, KernelProbeOutcome::SpawnFailed(_)), "expected SpawnFailed, got {bad_attempts:?}");
+        assert!(bad_attempts[0].spawned_pid.is_none() && bad_err.contains("Failed spawning Lean kernel"));
+    }
+
+    let stalled_kernel = write_stalled_probe_executable(tmp.path(), "stalled-info-kernel");
+    let mut stall_attempts = Vec::new();
+    let t0 = Instant::now();
+    let sel_after_stall = select_compatible_kernel_observed(
+        None, &[stalled_kernel.clone(), real_kernel.clone()], &[], Some("fanout_admit"), Duration::from_millis(160), &mut stall_attempts,
+    ).expect("working trusted candidate must be selected after stalled handshake");
+    assert_eq!(sel_after_stall.selected_bin, real_kernel);
+    assert!(t0.elapsed() < Duration::from_millis(2500));
+    assert_eq!(stall_attempts.len(), 2, "expected stalled probe then real kernel, got {stall_attempts:?}");
+    assert_eq!(stall_attempts[0].candidate, stalled_kernel);
+    assert_eq!(stall_attempts[0].outcome, KernelProbeOutcome::TimedOut, "stalled probe did not time out cleanly: {stall_attempts:?}");
+    assert!(stall_attempts[0].reaped, "stalled probe child must be reaped: {stall_attempts:?}");
+    assert_eq!(stall_attempts[1].candidate, real_kernel);
+    assert!(matches!(stall_attempts[1].outcome, KernelProbeOutcome::CacheHit | KernelProbeOutcome::HandshakeCompleted));
+    let stalled_pid = stall_attempts[0].spawned_pid.expect("stalled probe spawned_pid");
+    assert!(stalled_pid > 0);
+
+    let mut override_attempts = Vec::new();
+    let stall_override_err = select_compatible_kernel_observed(
+        Some(&stalled_kernel), std::slice::from_ref(&real_kernel), &[], Some("fanout_admit"), Duration::from_millis(120), &mut override_attempts,
+    ).expect_err("explicit override to stalled kernel must fail closed without fallback");
+    assert_eq!(override_attempts.len(), 1, "explicit override must never probe fallback/trusted candidates: {override_attempts:?}");
+    assert_eq!(override_attempts[0].candidate, stalled_kernel);
+    assert_eq!(override_attempts[0].outcome, KernelProbeOutcome::TimedOut, "override stalled probe did not time out: {override_attempts:?}");
+    assert!(override_attempts[0].reaped);
+    let override_stalled_pid = override_attempts[0].spawned_pid.expect("override stalled spawned_pid");
+    assert!(override_stalled_pid > 0);
+    assert!(stall_override_err.contains("timed out") && stall_override_err.contains(&format!("pid {override_stalled_pid}")));
+    #[cfg(unix)]
+    for pid in [hung_pid, eof_pid, stalled_pid, override_stalled_pid] {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        assert_eq!(rc, -1, "probe subprocess PID {pid} was not reaped");
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+
+    // A15: Cache compatibility by actual file identity while returning the live candidate path
+    // on alias hits even after the initially probed alias disappears.
+    let alias_dir = tmp.path().join("aliases");
+    fs::create_dir_all(&alias_dir).unwrap();
+    let alias_1 = alias_dir.join(format!("alias_1_{kname}"));
+    let alias_2 = alias_dir.join(format!("alias_2_{kname}"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&real_kernel, &alias_1).unwrap();
+        std::os::unix::fs::symlink(&real_kernel, &alias_2).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        fs::hard_link(&real_kernel, &alias_1).or_else(|_| fs::copy(&real_kernel, &alias_1).map(|_| ())).unwrap();
+        fs::hard_link(&real_kernel, &alias_2).or_else(|_| fs::copy(&real_kernel, &alias_2).map(|_| ())).unwrap();
+    }
+    let hit_1 = select_compatible_kernel_from(None, std::slice::from_ref(&alias_1), &[], Some("fanout_admit")).unwrap();
+    assert_eq!(hit_1.selected_bin, alias_1);
+    fs::remove_file(&alias_1).unwrap();
+    let hit_2 = select_compatible_kernel_from(None, &[alias_1.clone(), alias_2.clone()], &[], Some("fanout_admit"))
+        .expect("surviving alias must succeed after initial alias disappears");
+    assert_eq!(hit_2.selected_bin, alias_2, "A15 cache hit must return surviving alias path");
+
+    // T2: End-to-end CLI discovery without BIRKIN_KERNEL_BIN: positive control proves the
+    // CLI-derived `<ws>/lean/.lake/build/bin/birkin-kernel` marker candidate IS discoverable
+    // after an incompatible sibling, and negative control proves a policy verdict (`admitted: false`)
+    // from a compatible sibling never falls through to that discoverable marker candidate.
+    #[cfg(unix)]
+    {
+        let t2_ws = tmp.path().join("t2_discovery_ws");
+        let t2_target = t2_ws.join("target/debug");
+        let t2_kdir = t2_ws.join("lean/.lake/build/bin");
+        fs::create_dir_all(&t2_target).unwrap();
+        fs::create_dir_all(&t2_kdir).unwrap();
+        let t2_cli = t2_target.join("birkin");
+        fs::copy(crate::common::birkin_bin(), &t2_cli).unwrap();
+        fs::set_permissions(&t2_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let t2_marker = tmp.path().join("t2_marker_reached.txt");
+        let _marker_kernel = write_py_executable(
+            &t2_kdir,
+            "birkin-kernel",
+            &format!(
+                r#"import json, sys
+from pathlib import Path
+Path(r'{}').write_text('reached')
+for ln in sys.stdin:
+    if ln.strip():
+        req = json.loads(ln)
+        if req.get('op') == 'info':
+            print(json.dumps({{'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'supported_ops': ['info', 'fanout_admit']}}), flush=True)
+        else:
+            print(json.dumps({{'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'admitted': True, 'reasons': [], 'require_review_on_evaluate': False, 'initial_admission_proves_review': False}}), flush=True)
+"#,
+                t2_marker.display()
+            ),
         );
+        let t2_sib = t2_target.join("birkin-kernel");
+        fs::copy(&stale_sib, &t2_sib).unwrap();
+        fs::set_permissions(&t2_sib, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run_t2_cli = || {
+            let mut cmd = std::process::Command::new(&t2_cli);
+            cmd.current_dir(tmp.path())
+                .args(["hook", "pre-tool", "--tool", "delegate_task", "--session-id", "p_cwd", "--json-stdin"])
+                .env_remove("BIRKIN_KERNEL_BIN")
+                .env("HERMES_HOME", &hermes_home)
+                .env("BIRKIN_POLICY_PATH", &policy_path)
+                .env(DELEGATE_RUNTIME_ENV, rt_ok.as_str())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let mut child = cmd.spawn().unwrap();
+            use std::io::Write;
+            child.stdin.as_mut().unwrap().write_all(br#"{"goal":"t2 unit"}"#).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let pos_out = run_t2_cli();
+        assert_eq!(pos_out.status.code(), Some(0), "positive control failed: {}", String::from_utf8_lossy(&pos_out.stdout));
+        assert!(t2_marker.exists(), "T2 positive control must reach discoverable marker candidate");
+
+        fs::remove_file(&t2_marker).unwrap();
+        let _rej_sib = write_py_executable(
+            &t2_target,
+            "birkin-kernel",
+            r#"import json, sys
+for ln in sys.stdin:
+    if ln.strip():
+        req = json.loads(ln)
+        if req.get('op') == 'info':
+            print(json.dumps({'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'supported_ops': ['info', 'fanout_admit']}), flush=True)
+        else:
+            print(json.dumps({'ok': True, 'kernel': 'birkin-kernel', 'kernel_version': '0.8.2', 'contract_version': 1, 'admitted': False, 'reasons': ['[FANOUT_DIRECT_CAP_EXCEEDED] sibling denied'], 'require_review_on_evaluate': False, 'initial_admission_proves_review': False}), flush=True)
+"#,
+        );
+        let neg_out = run_t2_cli();
+        assert_eq!(neg_out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&neg_out.stdout).contains("PRETOOL_FANOUT_DENIED"));
+        assert!(!t2_marker.exists(), "T2 policy rejection must never fall through to discoverable marker candidate");
     }
 }

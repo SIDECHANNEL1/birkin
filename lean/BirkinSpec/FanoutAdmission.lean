@@ -342,6 +342,93 @@ theorem fanoutAdmitted_plan_verifier_card_matches_logical_task_ok :
     fanoutAdmitted sampleCardNamespaceDistinctWave = true := by
   decide
 
+def sampleSharedCardWithinGroupGroup : VerifierGroup :=
+  { verifierId := "t_v1"
+  , cardObserved := true
+  , statusPending := true
+  , verifierModel := "model-verifier"
+  , verifierRuntime := ""
+  , workers :=
+      [ { workerId := "t_w1", workerCardId := "card_shared", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+      , { workerId := "t_w2", workerCardId := "card_shared", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+      , { workerId := "t_w3", workerCardId := "card_w3", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+      ]
+  }
+
+def sampleSharedCardWithinGroupWave : FanoutRequest :=
+  { sampleVerifiedThreeWorkerWave with
+    verifierGroups := [sampleSharedCardWithinGroupGroup]
+  }
+
+theorem fanoutAdmitted_plan_shared_card_within_group_false :
+    (verifierGroupAdmitted sampleSharedCardWithinGroupGroup == false
+     && planVerifierCoverageExact sampleSharedCardWithinGroupWave.waveWorkerIds sampleSharedCardWithinGroupWave.verifierGroups == false
+     && fanoutAdmitted sampleSharedCardWithinGroupWave == false) = true := by
+  decide
+
+def sampleSharedCardAcrossGroupsWave : FanoutRequest :=
+  { sampleVerifiedThreeWorkerWave with
+    waveWorkerIds := ["t_w1", "t_w2", "t_w3", "t_w4"]
+    verifierGroups :=
+      [ { verifierId := "t_v1"
+        , cardObserved := true
+        , statusPending := true
+        , verifierModel := "model-verifier-1"
+        , verifierRuntime := ""
+        , workers :=
+            [ { workerId := "t_w1", workerCardId := "card_shared", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            , { workerId := "t_w2", workerCardId := "card_w2", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            ]
+        }
+      , { verifierId := "t_v2"
+        , cardObserved := true
+        , statusPending := true
+        , verifierModel := "model-verifier-2"
+        , verifierRuntime := ""
+        , workers :=
+            [ { workerId := "t_w3", workerCardId := "card_shared", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            , { workerId := "t_w4", workerCardId := "card_w4", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            ]
+        } ]
+  }
+
+theorem fanoutAdmitted_plan_shared_card_across_groups_false :
+    (sampleSharedCardAcrossGroupsWave.verifierGroups.all verifierGroupAdmitted == true
+     && planVerifierCoverageExact sampleSharedCardAcrossGroupsWave.waveWorkerIds sampleSharedCardAcrossGroupsWave.verifierGroups == false
+     && fanoutAdmitted sampleSharedCardAcrossGroupsWave == false) = true := by
+  decide
+
+def sampleMultiGroupDistinctCardsWave : FanoutRequest :=
+  { sampleSharedCardAcrossGroupsWave with
+    verifierGroups :=
+      [ { verifierId := "t_v1"
+        , cardObserved := true
+        , statusPending := true
+        , verifierModel := "model-verifier-1"
+        , verifierRuntime := ""
+        , workers :=
+            [ { workerId := "t_w1", workerCardId := "card_w1", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            , { workerId := "t_w2", workerCardId := "card_w2", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            ]
+        }
+      , { verifierId := "t_v2"
+        , cardObserved := true
+        , statusPending := true
+        , verifierModel := "model-verifier-2"
+        , verifierRuntime := ""
+        , workers :=
+            [ { workerId := "t_w3", workerCardId := "card_w3", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            , { workerId := "t_w4", workerCardId := "card_w4", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" }
+            ]
+        } ]
+  }
+
+theorem fanoutAdmitted_plan_multi_group_distinct_cards_ok :
+    (sampleMultiGroupDistinctCardsWave.verifierGroups.all verifierGroupAdmitted == true
+     && planVerifierCoverageExact sampleMultiGroupDistinctCardsWave.waveWorkerIds sampleMultiGroupDistinctCardsWave.verifierGroups == true
+     && fanoutAdmitted sampleMultiGroupDistinctCardsWave == true) = true := by
+  decide
+
 theorem initialAdmissionProvesReview_always_false (req : FanoutRequest)
     (_h : fanoutAdmitted req = true) :
     initialAdmissionProvesReview req = false :=

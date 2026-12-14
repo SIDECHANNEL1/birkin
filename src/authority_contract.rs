@@ -44,7 +44,10 @@ pub fn build_authority_kernel_request(
     let mut forbidden_model = false;
     for pattern in policy_denylist.iter().chain(&req.forbidden_model_patterns) {
         let model = identity(&req.model).ok_or("Model identity required by denylist")?;
-        if fnmatch_ci(model, pattern) {
+        let canon = crate::fanout_kanban::canonicalize_model_slug(Some(model));
+        if fnmatch_ci(model, pattern)
+            || canon.as_deref().is_some_and(|cm| fnmatch_ci(cm, pattern))
+        {
             forbidden_model = true;
             break;
         }

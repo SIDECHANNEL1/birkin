@@ -93,6 +93,76 @@ fn kernel_fanout_admit_and_certify_positive_and_negative_matrix() {
     assert!(!eval_fanout(&card_ns_collision).unwrap().verdict.admitted);
     assert!(!certify_fanout(&card_ns_collision, None).unwrap().certified);
 
+    // A2: Distinct logical worker IDs sharing one Kanban card ID within a group (fails both local
+    // verifierGroupAdmitted and global planVerifierCoverageExact) vs across groups (passes local
+    // verifierGroupAdmitted per group, fails global planVerifierCoverageExact), plus positive
+    // multi-group distinct cards in both Mode A and Mode B (--certify).
+    let shared_card_within_group = KernelFanoutRequest {
+        verifier_groups: vec![KernelVerifierGroup {
+            verifier_id: "v1".into(),
+            card_observed: true,
+            status_pending: true,
+            verifier_model: "model-verifier".into(),
+            verifier_runtime: String::new(),
+            workers: vec![
+                worker_link_card("w1", "card_shared", "model-worker", "", true, true),
+                worker_link_card("w2", "card_shared", "model-worker", "", true, true),
+                worker_link_card("w3", "card_w3", "model-worker", "", true, true),
+            ],
+        }],
+        ..plan_three.clone()
+    };
+    let v_within = eval_fanout(&shared_card_within_group).unwrap();
+    assert!(!v_within.verdict.admitted);
+    assert!(v_within.verdict.reasons.iter().any(|r| r.contains("[FANOUT_VERIFIER_GROUP_IDS]")));
+    assert!(v_within.verdict.reasons.iter().any(|r| r.contains("[FANOUT_VERIFIER_COVERAGE_INVALID]")));
+    assert!(!certify_fanout(&shared_card_within_group, None).unwrap().certified);
+
+    let shared_card_across_groups = KernelFanoutRequest {
+        wave_worker_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into()],
+        verifier_groups: vec![
+            KernelVerifierGroup {
+                verifier_id: "v1".into(),
+                card_observed: true,
+                status_pending: true,
+                verifier_model: "model-v1".into(),
+                verifier_runtime: String::new(),
+                workers: vec![
+                    worker_link_card("w1", "card_shared", "model-worker", "", true, true),
+                    worker_link_card("w2", "card_w2", "model-worker", "", true, true),
+                ],
+            },
+            KernelVerifierGroup {
+                verifier_id: "v2".into(),
+                card_observed: true,
+                status_pending: true,
+                verifier_model: "model-v2".into(),
+                verifier_runtime: String::new(),
+                workers: vec![
+                    worker_link_card("w3", "card_shared", "model-worker", "", true, true),
+                    worker_link_card("w4", "card_w4", "model-worker", "", true, true),
+                ],
+            },
+        ],
+        ..plan_three.clone()
+    };
+    let v_across = eval_fanout(&shared_card_across_groups).unwrap();
+    assert!(!v_across.verdict.admitted);
+    assert!(
+        !v_across.verdict.reasons.iter().any(|r| r.contains("[FANOUT_VERIFIER_GROUP_IDS]")),
+        "each group locally has unique cards; got {:?}",
+        v_across.verdict.reasons
+    );
+    assert!(v_across.verdict.reasons.iter().any(|r| r.contains("[FANOUT_VERIFIER_COVERAGE_INVALID]")));
+    assert!(!certify_fanout(&shared_card_across_groups, None).unwrap().certified);
+
+    let mut multi_group_distinct_cards = shared_card_across_groups.clone();
+    multi_group_distinct_cards.verifier_groups[0].workers[0].worker_card_id = "card_w1".into();
+    multi_group_distinct_cards.verifier_groups[1].workers[0].worker_card_id = "card_w3".into();
+    let v_multi_ok = eval_fanout(&multi_group_distinct_cards).unwrap();
+    assert!(v_multi_ok.verdict.admitted && v_multi_ok.require_review_on_evaluate);
+    assert!(certify_fanout(&multi_group_distinct_cards, None).unwrap().certified);
+
     let plan_six = KernelFanoutRequest {
         wave_worker_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into(), "w5".into(), "w6".into()],
         verifier_groups: vec![
@@ -263,6 +333,61 @@ fn path_key_normalization_tagged_model_matching_and_strict_duplicate_keys() {
         Some(&rev_rec), Some("provider/verifier:v2"), None, Some("verifier:v2"),
     );
     assert!(!self_issues.is_empty(), "self-review with bare tagged model must fail");
+
+    // N2: Latched worker model "v2" and assigned verifier "judge:v2" must accept exact tagged
+    // reviewer "judge:v2" (and provider/runtime-qualified forms), while rejecting same-model,
+    // wrong-tag, and runtime-prefixed self-reviews across both latched and unlatched paths.
+    for w_id in ["v2", "openai/v2", "hermes:v2"] {
+        let ob_n2 = FanoutReviewObligation {
+            latched: true,
+            admit_entry_index: Some(1),
+            worker_identity: Some(w_id.into()),
+            worker_model: Some("v2".into()),
+            assigned_verifier_id: Some("v_group1".into()),
+            assigned_verifier_model: Some("judge:v2".into()),
+            conflict_error: None,
+        };
+        for ok_rev in ["judge:v2", "provider/judge:v2", "hermes:judge:v2", "hermes:provider/judge:v2"] {
+            let issues = check_review_no_substitution(
+                tmp.path(), "rk", Some("pk"), "w1", &ob_n2, "review-closure-verify",
+                Some(&rev_rec), Some(w_id), None, Some(ok_rev),
+            );
+            assert!(issues.is_empty(), "N2 expected {ok_rev} to pass for worker {w_id}, got {issues:?}");
+        }
+        for bad_rev in ["v2", "openai/v2", "hermes:v2", "codex:v2", "judge:v1", "provider/judge:v1", "hermes:judge:v1"] {
+            let issues = check_review_no_substitution(
+                tmp.path(), "rk", Some("pk"), "w1", &ob_n2, "review-closure-verify",
+                Some(&rev_rec), Some(w_id), None, Some(bad_rev),
+            );
+            assert!(!issues.is_empty(), "N2 expected {bad_rev} to fail for worker {w_id}");
+        }
+    }
+    for rt_masked_self in ["hermes:verifier:v2", "codex:provider/verifier:v2"] {
+        let issues = check_review_no_substitution(
+            tmp.path(), "rk", Some("pk"), "w1", &self_ob, "review-closure-verify",
+            Some(&rev_rec), Some("verifier:v2"), None, Some(rt_masked_self),
+        );
+        assert!(!issues.is_empty(), "N2 latched runtime prefix must never mask self-review: {rt_masked_self}");
+    }
+    let unlatched = FanoutReviewObligation::default();
+    for (w_raw, r_raw) in [
+        ("worker:v1", "hermes:worker:v1"),
+        ("provider/worker:v1", "hermes:worker:v1"),
+        ("hermes:worker:v1", "worker:v1"),
+        ("v2", "hermes:v2"),
+        ("hermes:worker:v1", "hermes:worker:v1"),
+    ] {
+        let issues = check_review_no_substitution(
+            tmp.path(), "rk", Some("pk"), "w1", &unlatched, "review-closure-verify",
+            Some(&rev_rec), Some(w_raw), None, Some(r_raw),
+        );
+        assert!(!issues.is_empty(), "N2 unlatched runtime prefix must never mask self-review: {w_raw} vs {r_raw}");
+    }
+    let distinct_rt_ok = check_review_no_substitution(
+        tmp.path(), "rk", Some("pk"), "w1", &unlatched, "review-closure-verify",
+        Some(&rev_rec), Some("codex:worker:v1"), None, Some("hermes:worker:v1"),
+    );
+    assert!(distinct_rt_ok.is_empty(), "unlatched distinct explicit runtimes must pass: {distinct_rt_ok:?}");
 
     assert!(parse_json_no_duplicate_keys(r#"{"a":1,"b":[{"x":true}]}"#).is_ok());
     for dup in [

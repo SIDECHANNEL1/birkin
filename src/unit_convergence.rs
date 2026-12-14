@@ -8,7 +8,8 @@
 //! exclusive lock, detects unauthorized check-set changes, and delegates all admission and
 //! next-action verdicts to the Lean 4 decision kernel (`BirkinSpec.UnitConvergence`).
 
-use crate::fanout_state::{canonical_repo_key, canonical_repo_plan_keys, FanoutPlanLock};
+use crate::fanout_io::AcquiredCanonicalPlan;
+use crate::fanout_state::{canonical_repo_key, FanoutPlanLock};
 use crate::lean_certify::{lean_bool, run_and_audit_certificate, CertificationOutcome};
 use crate::lean_kernel::{invoke_kernel_raw, parse_verdict, KernelVerdict};
 use crate::ledger::{default_unit_history_path, git_revision_state, VerifiedLedgerSnapshot};
@@ -27,7 +28,7 @@ pub use crate::unit_runner::PendingHistoryCommit;
 use crate::unit_runner::{
     compare_claimed_check, compute_check_set_sha256, compute_failure_signature,
     find_unstaged_or_untracked_paths, load_attempt_history, lookup_latest_receipt_in_snapshot,
-    lookup_latest_task_admit_worker_identity_in_snapshot, normalize_rel_path,
+    lookup_latest_task_admit_worker_identity_for_keys, normalize_rel_path,
     run_shell_check_with_timeout, HistoryLockGuard,
 };
 use crate::workflow_models::{ActiveUnitRecord, PlanTaskSpec};
@@ -152,7 +153,11 @@ pub fn evaluate_unit_convergence(
         .as_deref()
         .is_some_and(|live| !live.is_empty() && live == handoff.claimed_tree_digest.trim());
 
-    let full_git_changed = collect_git_changed_paths(repo_root, false)?;
+    let pre_acquired_plan = match opts.plan_path.as_deref() {
+        Some(p) => Some(AcquiredCanonicalPlan::capture_optional_existing(repo_root, p)?),
+        None => None,
+    };
+    let mut full_git_changed = collect_git_changed_paths(repo_root, false)?;
     let mut scope_candidates: BTreeSet<String> = full_git_changed.iter().cloned().collect();
     for p in &opts.explicit_paths {
         scope_candidates.insert(p.clone());
@@ -262,11 +267,8 @@ pub fn evaluate_unit_convergence(
         }
     }
 
-    let (repo_key, opt_plan_key) = match opts.plan_path.as_deref() {
-        Some(p) => {
-            let (rk, pk) = canonical_repo_plan_keys(repo_root, p);
-            (rk, Some(pk))
-        }
+    let (repo_key, opt_plan_key) = match &pre_acquired_plan {
+        Some(acq) => (acq.repo_key.clone(), Some(acq.plan_key.clone())),
         None => (canonical_repo_key(repo_root), None),
     };
     let (durable_state, ledger_snapshot) = {
@@ -274,6 +276,9 @@ pub fn evaluate_unit_convergence(
             Some(pk) => Some(FanoutPlanLock::acquire(repo_root, &repo_key, pk)?),
             None => None,
         };
+        if let (Some(acq), Some(raw_p)) = (&pre_acquired_plan, opts.plan_path.as_deref()) {
+            acq.verify_unchanged_and_read(repo_root, raw_p, false)?;
+        }
         let ds = match &opt_lock {
             Some(lk) => Some(lk.load_state()?),
             None => None,
@@ -281,6 +286,22 @@ pub fn evaluate_unit_convergence(
         let snap = VerifiedLedgerSnapshot::capture_strict(repo_root, spec)?;
         (ds, snap)
     };
+    // N11: Recheck live tree digest AFTER acquiring FanoutPlanLock and capturing the evidence
+    // snapshot so check replays performed before waiting on the lock can never be attributed to
+    // a working tree mutated during lock contention.
+    let post_snap_rev = git_revision_state(repo_root, None);
+    if live_tree_digest.is_none()
+        || post_snap_rev.tree_digest != live_tree_digest
+        || post_snap_rev.git_head != rev.git_head
+    {
+        post_replay_tree_digest = post_snap_rev.tree_digest;
+        evidence_bound_to_tree = false;
+        checks_replayed_by_orchestrator = false;
+        full_git_changed = collect_git_changed_paths(repo_root, false)?;
+        scope_findings.push(
+            "[UNIT_POST_SNAPSHOT_TREE_MUTATED] Working tree changed while acquiring plan/ledger evidence snapshot; pre-lock check evidence is invalidated for the current tree.".to_string(),
+        );
+    }
 
     if !budget_exhausted && definitions_disclosed && !opts.replay {
         let mut all_backed = true;
@@ -401,8 +422,8 @@ pub fn evaluate_unit_convergence(
             rec.meta.get("reviewer_identity").and_then(Value::as_str)
                 .map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
         });
-        let admitted_wid = lookup_latest_task_admit_worker_identity_in_snapshot(
-            &ledger_snapshot, durable_state.as_ref(), repo_root, &task.id, opts.plan_path.as_deref(),
+        let admitted_wid = lookup_latest_task_admit_worker_identity_for_keys(
+            &ledger_snapshot, durable_state.as_ref(), repo_root, &repo_key, opt_plan_key.as_deref(), &task.id,
         );
         let cli_wid = opts.worker_identity.as_deref().map(str::trim).filter(|s| !s.is_empty());
         trusted_worker_identity = if fanout_obligation.latched {

@@ -1,11 +1,12 @@
 //! Workflow-contract CLI subcommands: plan, unit, stage, sawyer, and review-closure.
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
+use crate::fanout_io::{AcquiredCanonicalPlan, PersistenceIo, RealPersistenceIo};
 use crate::fanout_state::{canonical_repo_key, parse_json_no_duplicate_keys, FanoutPlanLock};
 use crate::lean_certify::{
     attach_attestation, certify_obligation, CertObligation, CertificationOutcome,
 };
-use crate::ledger::append_receipt_durable;
+use crate::ledger::{append_receipt_durable_with_io, DurableReceiptRequest};
 use crate::plan_contract::{
     build_plan_kernel_request, load_plan_document, validate_plan_document,
 };
@@ -19,8 +20,8 @@ use crate::workflow_models::{ActiveUnitRecord, ReviewStateDocument, REVIEW_CLOSU
 use crate::workflow_ops_cli::{handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction, CutoverAction, DeliveryAction};
 use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
 pub use crate::workflow_unit_cli::{
-    handle_unit_admit, handle_unit_cancel, handle_unit_evaluate, UnitAdmitArgs, UnitCancelArgs,
-    UnitEvaluateArgs,
+    handle_unit_admit, handle_unit_admit_with_io, handle_unit_cancel, handle_unit_cancel_with_io,
+    handle_unit_evaluate, UnitAdmitArgs, UnitCancelArgs, UnitEvaluateArgs,
 };
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
@@ -206,45 +207,33 @@ pub(crate) fn format_findings(findings: &[ProjectFinding]) -> Vec<String> {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_workflow_receipt(
-    repo_root: &Path,
-    spec: &ProjectSpec,
-    command: &str,
-    surface: &str,
-    no_receipt: bool,
-    exit_code: i32,
-    dur_ms: u128,
-    findings: &[ProjectFinding],
-    files: &[String],
-    meta: Map<String, Value>,
+    repo_root: &Path, spec: &ProjectSpec, command: &str, surface: &str, no_receipt: bool,
+    exit_code: i32, dur_ms: u128, findings: &[ProjectFinding], files: &[String], meta: Map<String, Value>,
 ) -> (Option<String>, Option<String>) {
-    record_workflow_receipt_opts(
+    record_workflow_receipt_with_io(
         repo_root, spec, command, surface, no_receipt, exit_code, dur_ms, findings, files, meta,
-        false,
+        false, &RealPersistenceIo,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn record_workflow_receipt_opts(
-    repo_root: &Path,
-    spec: &ProjectSpec,
-    command: &str,
-    surface: &str,
-    no_receipt: bool,
-    exit_code: i32,
-    dur_ms: u128,
-    findings: &[ProjectFinding],
-    files: &[String],
-    meta: Map<String, Value>,
-    sync_durable: bool,
+pub(crate) fn record_workflow_receipt_with_io(
+    repo_root: &Path, spec: &ProjectSpec, command: &str, surface: &str, no_receipt: bool,
+    exit_code: i32, dur_ms: u128, findings: &[ProjectFinding], files: &[String], meta: Map<String, Value>,
+    sync_durable: bool, io: &dyn PersistenceIo,
 ) -> (Option<String>, Option<String>) {
     if !spec.telemetry.enabled || no_receipt {
         return (None, None);
     }
     let fvals: Vec<Value> = findings.iter().filter_map(|f| serde_json::to_value(f).ok()).collect();
     let outcome = if exit_code == EXIT_PASS { "PASS" } else { "FAIL" };
-    match append_receipt_durable(
-        repo_root, spec, command, surface, outcome, exit_code, dur_ms, &fvals, files, meta,
+    match append_receipt_durable_with_io(
+        DurableReceiptRequest {
+            repo_root, spec, command, surface, outcome, exit_code, duration_ms: dur_ms,
+            findings: &fvals, files, meta,
+        },
         sync_durable,
+        io,
     ) {
         Ok(entry) => (entry.get("receipt_sha256").and_then(Value::as_str).map(str::to_owned), None),
         Err(err) => {
@@ -434,11 +423,15 @@ fn handle_unit_verify_scope(args: UnitVerifyScopeArgs) -> i32 {
 }
 
 fn handle_review_closure_verify(
-    state_path: &Path,
-    cli_reviewer: Option<&str>,
-    cli_plan: Option<&Path>,
-    cli_task: Option<&str>,
-    common: &WorkflowRepoArgs,
+    state_path: &Path, cli_reviewer: Option<&str>, cli_plan: Option<&Path>,
+    cli_task: Option<&str>, common: &WorkflowRepoArgs,
+) -> i32 {
+    handle_review_closure_verify_with_io(state_path, cli_reviewer, cli_plan, cli_task, common, &RealPersistenceIo)
+}
+
+pub fn handle_review_closure_verify_with_io(
+    state_path: &Path, cli_reviewer: Option<&str>, cli_plan: Option<&Path>,
+    cli_task: Option<&str>, common: &WorkflowRepoArgs, io: &dyn PersistenceIo,
 ) -> i32 {
     let t0 = Instant::now();
     let (repo_root, spec, _) = match load_workflow_repo(&common.repo, common.spec.as_deref()) {
@@ -464,66 +457,62 @@ fn handle_review_closure_verify(
             _ => Err(format!("Field '{key}' in {} must be a non-empty string", state_path.display())),
         }
     };
-    let json_plan = match parse_opt_str("plan") {
-        Ok(v) => v,
-        Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
-    };
-    let json_task_a = match parse_opt_str("task") {
-        Ok(v) => v,
-        Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
-    };
-    let json_task_b = match parse_opt_str("task_id") {
-        Ok(v) => v,
-        Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
-    };
-    if let (Some(a), Some(b)) = (&json_task_a, &json_task_b) {
-        if a != b {
-            return emit_tool_error("review-closure-verify", "Conflicting 'task' and 'task_id' in review state JSON", common.as_json);
-        }
+    let json_plan = match parse_opt_str("plan") { Ok(v) => v, Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json) };
+    let json_task_a = match parse_opt_str("task") { Ok(v) => v, Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json) };
+    let json_task_b = match parse_opt_str("task_id") { Ok(v) => v, Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json) };
+    if matches!((&json_task_a, &json_task_b), (Some(a), Some(b)) if a != b) {
+        return emit_tool_error("review-closure-verify", "Conflicting 'task' and 'task_id' in review state JSON", common.as_json);
     }
     let json_task = json_task_a.or(json_task_b);
     let cli_task_clean = cli_task.map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
-    if let (Some(ct), Some(jt)) = (&cli_task_clean, &json_task) {
-        if ct != jt {
-            return emit_tool_error("review-closure-verify", "CLI --task contradicts review state JSON 'task'", common.as_json);
-        }
+    if matches!((&cli_task_clean, &json_task), (Some(ct), Some(jt)) if ct != jt) {
+        return emit_tool_error("review-closure-verify", "CLI --task contradicts review state JSON 'task'", common.as_json);
     }
     let repo_key = canonical_repo_key(&repo_root);
-    let cli_plan_key = cli_plan.map(|p| (p.to_string_lossy().into_owned(), crate::fanout_kanban::canonical_repo_plan_keys(&repo_root, p).1));
-    let json_plan_key = json_plan.map(|p| {
-        let pk = crate::fanout_kanban::canonical_repo_plan_keys(&repo_root, Path::new(&p)).1;
-        (p, pk)
-    });
-    if let (Some((_, cpk)), Some((_, jpk))) = (&cli_plan_key, &json_plan_key) {
-        if cpk != jpk {
+    let cli_acq = match cli_plan {
+        Some(p) => match AcquiredCanonicalPlan::capture_optional_existing(&repo_root, p) {
+            Ok(a) => Some((p.to_path_buf(), a)),
+            Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
+        },
+        None => None,
+    };
+    let json_acq = match json_plan.as_deref() {
+        Some(p) => match AcquiredCanonicalPlan::capture_optional_existing(&repo_root, Path::new(p)) {
+            Ok(a) => Some((PathBuf::from(p), a)),
+            Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
+        },
+        None => None,
+    };
+    if let (Some((_, ca)), Some((_, ja))) = (&cli_acq, &json_acq) {
+        if ca.plan_key != ja.plan_key {
             return emit_tool_error("review-closure-verify", "CLI --plan contradicts review state JSON 'plan'", common.as_json);
         }
     }
-    let eff_plan = cli_plan_key.or(json_plan_key);
+    let eff_plan = cli_acq.as_ref().or(json_acq.as_ref()).map(|(_, a)| a.clone());
     let eff_task = cli_task_clean.or(json_task);
     let cli_rev_clean = cli_reviewer.map(str::trim).filter(|s| !s.is_empty());
     let json_rev_clean = doc.reviewer_identity.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let (Some(cr), Some(jr)) = (cli_rev_clean, json_rev_clean) {
         if !crate::fanout_kanban::identities_match_canonical(cr, jr) {
-            return emit_tool_error(
-                "review-closure-verify",
-                &format!("CLI --reviewer-identity '{cr}' contradicts review state JSON 'reviewer_identity' '{jr}'"),
-                common.as_json,
-            );
+            return emit_tool_error("review-closure-verify", &format!("CLI --reviewer-identity '{cr}' contradicts review state JSON 'reviewer_identity' '{jr}'"), common.as_json);
         }
     }
     let eff_reviewer = cli_rev_clean.or(json_rev_clean);
+    let is_scoped = eff_plan.is_some() && eff_task.is_some();
     let mut stamped_gen: Option<u64> = None;
     let mut opt_plan_lock: Option<FanoutPlanLock> = None;
-    if let (Some((_, ref plan_key)), Some(ref tid)) = (&eff_plan, &eff_task) {
-        let lk = match FanoutPlanLock::acquire(&repo_root, &repo_key, plan_key) {
+    if let (Some(ref acq), Some(ref tid)) = (&eff_plan, &eff_task) {
+        let lk = match FanoutPlanLock::acquire(&repo_root, &repo_key, &acq.plan_key) {
             Ok(l) => l,
             Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
         };
-        match lk.load_state() {
-            Ok(ds) => {
-                stamped_gen = ds.obligations.get(tid).filter(|o| o.latched && o.admission_gen > 0).map(|o| o.admission_gen);
+        for (raw_p, captured) in cli_acq.iter().chain(json_acq.iter()) {
+            if let Err(e) = captured.verify_unchanged_and_read(&repo_root, raw_p, false) {
+                return emit_tool_error("review-closure-verify", &e, common.as_json);
             }
+        }
+        match lk.load_state() {
+            Ok(ds) => stamped_gen = ds.obligations.get(tid).filter(|o| o.latched && o.admission_gen > 0).map(|o| o.admission_gen),
             Err(e) => return emit_tool_error("review-closure-verify", &e, common.as_json),
         }
         opt_plan_lock = Some(lk);
@@ -548,21 +537,15 @@ fn handle_review_closure_verify(
     let mut meta = Map::new();
     meta.insert("state_file".into(), json!(state_str));
     meta.insert("repo_key".into(), json!(repo_key));
-    if let Some((plan_raw, plan_key)) = eff_plan {
-        meta.insert("plan".into(), json!(plan_raw));
-        meta.insert("plan_key".into(), json!(plan_key));
+    if let Some(acq) = eff_plan {
+        meta.insert("plan".into(), json!(acq.canonical_plan_display));
+        meta.insert("plan_key".into(), json!(acq.plan_key));
     }
-    if let Some(tid) = eff_task {
-        meta.insert("task".into(), json!(tid));
-    }
-    if let Some(adm_gen) = stamped_gen {
-        meta.insert("fanout_admission_gen".into(), json!(adm_gen));
-    }
+    if let Some(tid) = eff_task { meta.insert("task".into(), json!(tid)); }
+    if let Some(adm_gen) = stamped_gen { meta.insert("fanout_admission_gen".into(), json!(adm_gen)); }
     meta.insert("item_count".into(), json!(doc.canonical_review_items.len()));
     meta.insert("request_re_review".into(), json!(doc.request_re_review));
-    if let Some(id) = eff_reviewer {
-        meta.insert("reviewer_identity".into(), json!(id));
-    }
+    if let Some(id) = eff_reviewer { meta.insert("reviewer_identity".into(), json!(id)); }
     meta.insert("closed".into(), json!(closed));
     let mut report = json!({
         "command": REVIEW_CLOSURE_RECEIPT_COMMAND, "project": spec.project.name, "repo": repo_root.to_string_lossy(),
@@ -572,14 +555,22 @@ fn handle_review_closure_verify(
         "findings": findings, "contract_enabled": spec.workflow.contract_enabled("review_closure"),
     });
     attach_attestation(&mut meta, &mut report, cert.as_ref());
-    let (receipt_sha, receipt_error) = record_workflow_receipt_opts(
+    let sync_durable = closed && is_scoped;
+    let (receipt_sha, receipt_error) = record_workflow_receipt_with_io(
         &repo_root, &spec, REVIEW_CLOSURE_RECEIPT_COMMAND, &common.surface, common.no_receipt,
-        exit_code, dur_ms, &findings, std::slice::from_ref(&state_str), meta, stamped_gen.is_some(),
+        exit_code, dur_ms, &findings, std::slice::from_ref(&state_str), meta, sync_durable, io,
     );
-    drop(opt_plan_lock);
-    if closed && stamped_gen.is_some() && spec.telemetry.enabled && !common.no_receipt && (receipt_sha.is_none() || receipt_error.is_some()) {
-        return emit_tool_error("review-closure-verify", receipt_error.as_deref().unwrap_or("Failed persisting durable review receipt"), common.as_json);
+    if sync_durable && spec.telemetry.enabled && !common.no_receipt && (receipt_sha.is_none() || receipt_error.is_some()) {
+        let err_msg = receipt_error.as_deref().unwrap_or("Failed persisting durable review receipt");
+        if err_msg.contains("rollback uncertain") {
+            if let Some(ref lk) = opt_plan_lock {
+                lk.mark_rollback_uncertain(err_msg);
+            }
+        }
+        drop(opt_plan_lock);
+        return emit_tool_error("review-closure-verify", err_msg, common.as_json);
     }
+    drop(opt_plan_lock);
     report["receipt_sha256"] = json!(receipt_sha);
     report["receipt_error"] = json!(receipt_error);
     let mut lines = vec![format!(

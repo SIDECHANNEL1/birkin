@@ -1,9 +1,11 @@
 //! Live Hermes Kanban card observation (`hermes kanban show <ID> --json`) and durable
 //! `(repo, plan, task)` review-obligation verification for 3+ worker fan-out (Layer 2 `utils`).
 
+pub use crate::fanout_io::ParsedKanbanCard;
 pub use crate::fanout_state::{
     canonical_repo_key, canonical_repo_plan_keys, normalize_host_path_key,
 };
+use crate::fanout_io::PersistenceIo;
 use crate::fanout_state::{
     is_mutating_role_str, is_readonly_role_str, DurableFanoutPlanState, FanoutPlanLock,
 };
@@ -32,12 +34,6 @@ const NON_REVIEW_RECEIPT_COMMANDS: &[&str] = &[
 const UNPINNED_SLUGS: &[&str] = &[
     "default", "inherit", "none", "null", "unknown", "auto", "unassigned",
 ];
-
-#[derive(Debug, Clone)]
-pub struct ParsedKanbanCard {
-    pub id: String, pub status: String, pub has_assignee: bool,
-    pub canonical_model: Option<String>, pub parents: BTreeSet<String>, pub children: BTreeSet<String>,
-}
 
 pub fn is_safe_kanban_card_id(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -150,10 +146,7 @@ pub fn parse_kanban_show_value(expected_id: &str, val: &Value) -> Result<ParsedK
     };
     let has_assignee = match task_obj.get("assignee") {
         None | Some(Value::Null) => false,
-        Some(Value::String(s)) => {
-            let low = s.trim().to_ascii_lowercase();
-            !low.is_empty() && !matches!(low.as_str(), "none" | "null" | "unassigned")
-        }
+        Some(Value::String(s)) => !matches!(s.trim().to_ascii_lowercase().as_str(), "" | "none" | "null" | "unassigned"),
         Some(_) => return Err(format!("Kanban card '{expected_id}' has non-string assignee")),
     };
     let parse_links = |key: &str| -> Result<BTreeSet<String>, String> {
@@ -166,11 +159,20 @@ pub fn parse_kanban_show_value(expected_id: &str, val: &Value) -> Result<ParsedK
         }
         Ok(set)
     };
+    let canonical_model = canonicalize_model_slug(model_raw);
+    let raw_pinned_model = canonical_model.as_ref().and_then(|_| model_raw.map(|s| s.trim().to_string()));
     Ok(ParsedKanbanCard {
-        id: expected_id.to_string(), status, has_assignee,
-        canonical_model: canonicalize_model_slug(model_raw),
+        id: expected_id.to_string(), status, has_assignee, raw_pinned_model, canonical_model,
         parents: parse_links("parents")?, children: parse_links("children")?,
     })
+}
+
+pub fn observe_kanban_card_with_io(
+    card_id: &str, hermes_bin: Option<&Path>, cwd: &Path, deadline: Instant, io: &dyn PersistenceIo,
+) -> Result<ParsedKanbanCard, String> {
+    if let Some(sim) = io.simulated_kanban_card(card_id) { return sim; }
+    let bin = hermes_bin.ok_or_else(|| "Executable Hermes CLI binary `hermes` not found in PATH".to_string())?;
+    query_kanban_card(card_id, bin, cwd, deadline)
 }
 
 pub fn query_kanban_card(card_id: &str, hermes_bin: &Path, cwd: &Path, deadline: Instant) -> Result<ParsedKanbanCard, String> {
@@ -449,22 +451,17 @@ pub fn lookup_scoped_review_receipt_in_snapshot(
             || entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str())
             || entry.get("tree_digest").and_then(Value::as_str) != Some(td)
             || expected_git_head.is_some_and(|gh| entry.get("git_head").and_then(Value::as_str) != Some(gh))
-        {
-            continue;
-        }
+        { continue; }
         let meta = entry.get("meta").and_then(Value::as_object).cloned().unwrap_or_default();
         if entry_repo_key(entry, Some(&meta)).as_deref() != Some(repo_key) { continue; }
-        let rec_plan = meta_plan_key(&meta, repo_root);
-        let rec_task = meta.get("task").and_then(Value::as_str);
-        let task_mismatch = rec_task.is_some_and(|rt| rt != task_id);
-        let plan_mismatch = matches!((opt_plan_key, rec_plan.as_deref()), (Some(ep), Some(rp)) if ep != rp);
-        let missing_scope = require_explicit_scope && (rec_task.is_none() || (opt_plan_key.is_some() && rec_plan.is_none()));
+        let (rec_plan, rec_task) = (meta_plan_key(&meta, repo_root), meta.get("task").and_then(Value::as_str));
+        let mismatch = rec_task.is_some_and(|rt| rt != task_id)
+            || matches!((opt_plan_key, rec_plan.as_deref()), (Some(ep), Some(rp)) if ep != rp)
+            || (require_explicit_scope && (rec_task.is_none() || (opt_plan_key.is_some() && rec_plan.is_none())));
         let passed = entry.get("exit_code").and_then(Value::as_i64) == Some(0)
             && entry.get("outcome").and_then(Value::as_str) == Some("PASS");
-        if task_mismatch || plan_mismatch || missing_scope {
-            if passed && fallback_unmatched.is_none() {
-                fallback_unmatched = Some(ScopedReviewReceipt { entry_index: idx, meta });
-            }
+        if mismatch {
+            if passed && fallback_unmatched.is_none() { fallback_unmatched = Some(ScopedReviewReceipt { entry_index: idx, meta }); }
             continue;
         }
         return (true, passed.then_some(ScopedReviewReceipt { entry_index: idx, meta }));
@@ -478,14 +475,11 @@ pub fn lookup_scoped_review_receipt(
     expected_git_head: Option<&str>, plan_path: Option<&Path>, task_id: &str, require_explicit_scope: bool,
 ) -> (bool, Option<ScopedReviewReceipt>) {
     let snapshot = VerifiedLedgerSnapshot::capture(repo_root, spec);
-    let (repo_key, opt_plan_key) = match plan_path {
-        Some(p) => { let (rk, pk) = canonical_repo_plan_keys(repo_root, p); (rk, Some(pk)) }
-        None => (canonical_repo_key(repo_root), None),
-    };
-    lookup_scoped_review_receipt_in_snapshot(
-        &snapshot, repo_root, spec, command, expected_tree_digest, expected_git_head,
-        &repo_key, opt_plan_key.as_deref(), task_id, require_explicit_scope,
-    )
+    let (repo_key, opt_plan_key) = plan_path.map_or_else(
+        || (canonical_repo_key(repo_root), None),
+        |p| { let (rk, pk) = canonical_repo_plan_keys(repo_root, p); (rk, Some(pk)) },
+    );
+    lookup_scoped_review_receipt_in_snapshot(&snapshot, repo_root, spec, command, expected_tree_digest, expected_git_head, &repo_key, opt_plan_key.as_deref(), task_id, require_explicit_scope)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -494,10 +488,7 @@ pub fn check_review_no_substitution(
     obligation: &FanoutReviewObligation, review_receipt_cmd: &str, review_entry: Option<&ScopedReviewReceipt>,
     admitted_worker_id: Option<&str>, cli_worker_id: Option<&str>, reviewer_id: Option<&str>,
 ) -> Vec<String> {
-    check_review_no_substitution_with_gen(
-        repo_root, expected_repo_key, expected_plan_key, expected_task_id, obligation,
-        None, review_receipt_cmd, review_entry, admitted_worker_id, cli_worker_id, reviewer_id,
-    )
+    check_review_no_substitution_with_gen(repo_root, expected_repo_key, expected_plan_key, expected_task_id, obligation, None, review_receipt_cmd, review_entry, admitted_worker_id, cli_worker_id, reviewer_id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -566,29 +557,36 @@ pub fn check_review_no_substitution_with_gen(
         }
     }
     if let Some(rev) = reviewer_id.map(str::trim).filter(|s| !s.is_empty()) {
-        let (rev_rt, rev_mod) = resolve_identity_against_known_model(rev, obligation.assigned_verifier_model.as_deref());
+        let auth_w_opt = authoritative_wid.or(cli_worker_id.map(str::trim).filter(|s| !s.is_empty()));
         if obligation.latched {
+            let (_, rev_mod) = resolve_identity_against_known_model(rev, obligation.assigned_verifier_model.as_deref());
             match (&obligation.assigned_verifier_model, &rev_mod) {
                 (Some(expected_vm), Some(rm)) if expected_vm != rm => issues.push(format!("reviewer canonical model '{rm}' does not match assigned Kanban verifier model '{expected_vm}'")),
                 (Some(_), None) => issues.push(format!("reviewer identity '{rev}' does not specify a pinned canonical model slug")),
                 (None, _) => issues.push("latched fan-out obligation is missing assigned Kanban verifier model".into()),
                 _ => {}
             }
-        }
-        if let Some(auth_w) = authoritative_wid.or(cli_worker_id.map(str::trim).filter(|s| !s.is_empty())) {
+            if let Some(auth_w) = auth_w_opt {
+                let w_mod = obligation.worker_model.clone().or_else(|| resolve_identity_against_known_model(auth_w, None).1);
+                let w_bare = canonicalize_model_slug(Some(auth_w));
+                if identities_match_canonical(auth_w, rev) {
+                    issues.push(format!("reviewer identity '{rev}' is identical to worker identity '{auth_w}'"));
+                } else if rev_mod.as_ref().is_some_and(|rm| w_mod.as_ref() == Some(rm) || (obligation.worker_model.is_none() && w_bare.as_ref() == Some(rm))) {
+                    issues.push(format!("reviewer identity '{rev}' shares canonical model with worker '{auth_w}'"));
+                }
+            }
+        } else if let Some(auth_w) = auth_w_opt {
             if identities_match_canonical(auth_w, rev) {
                 issues.push(format!("reviewer identity '{rev}' is identical to worker identity '{auth_w}'"));
             } else {
-                let (w_rt, w_mod_parsed) = resolve_identity_against_known_model(auth_w, obligation.worker_model.as_deref());
-                let w_mod = w_mod_parsed.or_else(|| obligation.worker_model.clone());
-                let (rev_rt_vs_w, rev_mod_vs_w) = resolve_identity_against_known_model(rev, w_mod.as_deref());
-                let shares_model = w_mod.as_ref().is_some_and(|wm| rev_mod_vs_w.as_ref() == Some(wm) || rev_mod.as_ref() == Some(wm));
-                if shares_model {
-                    let eff_rev_rt = if rev_mod_vs_w == w_mod { &rev_rt_vs_w } else { &rev_rt };
-                    let distinct_rt = !obligation.latched && matches!((&w_rt, eff_rev_rt), (Some(a), Some(b)) if a != b);
-                    if !distinct_rt {
-                        issues.push(format!("reviewer identity '{rev}' shares canonical model with worker '{auth_w}'"));
-                    }
+                let (w_bare, rev_bare) = (canonicalize_model_slug(Some(auth_w)), canonicalize_model_slug(Some(rev)));
+                let masked_self = matches!((&w_bare, split_runtime_prefixed_candidate(rev)), (Some(wb), Some((_, rm))) if *wb == rm)
+                    || matches!((&rev_bare, split_runtime_prefixed_candidate(auth_w)), (Some(rb), Some((_, wm))) if *rb == wm);
+                let (w_rt, w_mod_p) = resolve_identity_against_known_model(auth_w, obligation.worker_model.as_deref());
+                let w_mod = obligation.worker_model.clone().or(w_mod_p);
+                let (rev_rt, rev_mod) = resolve_identity_against_known_model(rev, w_mod.as_deref());
+                if masked_self || (w_mod.as_ref().is_some_and(|wm| rev_mod.as_ref() == Some(wm)) && !matches!((&w_rt, &rev_rt), (Some(a), Some(b)) if a != b)) {
+                    issues.push(format!("reviewer identity '{rev}' shares canonical model with worker '{auth_w}'"));
                 }
             }
         }

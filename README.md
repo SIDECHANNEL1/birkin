@@ -7,7 +7,7 @@ Birkin checks a coding agent's changes against the rules of your Git repository.
 
 ## Try it on Birkin itself
 
-With Git and a Rust toolchain including Cargo, run the following in a terminal. Static repository checks run without Lean, while workflow contracts and fan-out admission use the matching `birkin-kernel` binary built from `lean/` and installed alongside `birkin`.
+With Git, a Rust toolchain including Cargo, and the Lean 4 toolchain including Lake pinned in [lean/lean-toolchain](lean/lean-toolchain) (`leanprover/lean4:v4.36.0`), run the following in a terminal. Static repository checks run without Lean, while workflow contracts and fan-out admission use the matching `birkin-kernel` binary built from `lean/` and installed alongside `birkin`.
 
 ```sh
 git clone https://github.com/SIDECHANNEL1/birkin.git
@@ -92,7 +92,7 @@ Direct Hermes `delegate_task` hooks and plan-based `birkin unit admit` share the
 
 Plan-based `birkin unit admit` runs in the CLI, serializes active and pending mutating reservations across processes per repository and canonical plan under `.git/birkin/fanout/`, and observes the Kanban board independently of whether the Hermes plugin is loaded. Only `birkin unit admit` inspects the board, so raw Hermes dispatcher runs that do not call `birkin unit admit` remain outside that board check. Card-aware plans may set an optional string `kanban_card_id` on each entry in `tasks` to map a logical task ID to a distinct Kanban card ID, and waves of three or more active or reserved workers must declare a top-level `verifier_cards` array of designated Kanban verifier card IDs in `plan.json`. Ordinary undesignated child cards never count as verifiers, while every designated verifier card must exist on `hermes kanban show <ID> --json` in `todo` or `ready` state with an assignee, a pinned `model_override` slug (`assignee` is a profile rather than a runtime), and bidirectional links covering two to four wave workers.
 
-Initial admission checks pre-spawn state only and never proves review. Every member in a wave of three or more workers latches durable repo-scoped review state that survives `telemetry.ledger_path` and `BIRKIN_LEDGER_DIR` changes. If an admitted worker is aborted before starting, `birkin unit cancel` releases its pending concurrency slot when given the current `--reservation-id` while preserving any latched review obligation.
+Initial admission checks pre-spawn state only and never proves review. Every member in a wave of three or more workers latches durable repo-scoped review state that survives `telemetry.ledger_path` and `BIRKIN_LEDGER_DIR` changes. Admission binds each reservation's Kanban card provenance for both explicit `kanban_card_id` mappings and task IDs that name a board card, preserves prior board provenance across retries, and treats older reservations lacking provenance conservatively by querying the card before permitting cancellation. If an admitted worker is aborted before starting, `birkin unit cancel` releases its pending concurrency slot when given the current `--reservation-id` only if the original bound card remains `todo` or `ready` with an unchanged pinned model (or if an unmapped local small-plan task was admitted without Hermes and remains unmapped), rejecting card remapping and failed or running board queries while preserving any latched review obligation.
 
 ```sh
 birkin unit cancel --plan plan.json --task w3 --reservation-id res-a1b2c3d4-000003

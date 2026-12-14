@@ -190,10 +190,21 @@ def _normalize_stagnation_target(tool_name: str, args: Any) -> tuple[str, str]:
                 stable = _WS_RE.sub(" ", val.strip())
                 return (stable, _escape_single_line(stable, 120))
         sanitized = {k: v for k, v in parsed.items() if str(k) not in _REDACTED_STAGNATION_KEYS}
+        priv_digest = ""
+        if len(sanitized) != len(parsed):
+            try:
+                priv_digest = ":" + hashlib.sha256(
+                    json.dumps(parsed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="replace")
+                ).hexdigest()[:16]
+            except Exception:
+                priv_digest = ":unhashable"
         if sanitized:
             compact = json.dumps(sanitized, sort_keys=True, ensure_ascii=False)
-            stable = _WS_RE.sub(" ", compact)
-            return (stable, _escape_single_line(stable, 120))
+            disp = _escape_single_line(_WS_RE.sub(" ", compact), 120)
+            return (disp + priv_digest, disp)
+        if priv_digest:
+            disp = _escape_single_line(tool_name or "tool", 120)
+            return (f"{tool_name or 'tool'}{priv_digest}", disp)
     return (tool_name or "tool", _escape_single_line(tool_name or "tool", 120))
 
 

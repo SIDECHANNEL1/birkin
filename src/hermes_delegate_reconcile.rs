@@ -19,7 +19,8 @@ def _reconcile_and_count_locked(pstate: dict[str, Any], live_registry_ids: set[s
                 pstate["committed_bg_ids"].add(sa)
 
     for sa in live_registry_ids:
-        pstate["registry_observed"].add(sa)
+        if not pstate["in_flight"] or sa in (pstate["committed_bg_ids"] | pstate["preexisting_started"]):
+            pstate["registry_observed"].add(sa)
     for pool_key in ("committed_bg_ids", "preexisting_started"):
         for sa in list(pstate[pool_key]):
             if sa in pstate["registry_observed"] and sa not in live_registry_ids:
@@ -56,8 +57,14 @@ def _revisit_deferred_vetoes_locked(pstate: dict[str, Any]) -> None:
     if not pstate["in_flight"]:
         for leftover in live_unclaimed:
             pstate["hook_started_uncommitted"].discard(leftover)
+            if int(pstate["unclaimed_bg_debt"]) > 0:
+                pstate["unclaimed_bg_debt"] = int(pstate["unclaimed_bg_debt"]) - 1
             if leftover not in (pstate["stopped_ids"] | pstate["committed_bg_ids"] | pstate["registry_observed"]):
                 pstate["committed_bg_ids"].add(leftover)
+        for done_id in done_unclaimed:
+            pstate["unclaimed_finished_starts"].discard(done_id)
+            if int(pstate["unclaimed_bg_debt"]) > 0:
+                pstate["unclaimed_bg_debt"] = int(pstate["unclaimed_bg_debt"]) - 1
         pstate["hook_started_uncommitted"].clear()
         pstate["unclaimed_finished_starts"].clear()
         pstate["deferred_vetoes"].clear()
@@ -143,7 +150,7 @@ def _item_has_terminal_sync_evidence(item: Mapping[str, Any]) -> bool:
 def _promote_unclaimed_or_hold_locked(pstate: dict[str, Any], shortfall: int, is_bg_dispatch: bool) -> None:
     if shortfall <= 0:
         return
-    other_slots = sum(int(v["slots"]) for v in pstate["in_flight"].values()) + sum(int(v) for v in pstate["deferred_vetoes"].values())
+    other_slots = sum(int(v["slots"]) for v in pstate["in_flight"].values())
     live_unclaimed = [x for x in sorted(pstate["hook_started_uncommitted"]) if x not in pstate["stopped_ids"]]
     done_unclaimed = sorted(pstate["unclaimed_finished_starts"]) if is_bg_dispatch else []
     promotable = max(0, len(live_unclaimed) + len(done_unclaimed) - other_slots)
