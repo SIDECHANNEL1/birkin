@@ -508,3 +508,83 @@ pub struct CutoverDocument {
     #[serde(default)]
     pub edge_auth_redirect_only: Option<bool>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelFanoutWorkerLink {
+    pub worker_id: String,
+    #[serde(default)]
+    pub worker_card_id: String,
+    pub card_observed: bool,
+    pub status_live: bool,
+    pub linked_parent: bool,
+    pub worker_model: String,
+    pub worker_runtime: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelVerifierGroup {
+    pub verifier_id: String,
+    pub card_observed: bool,
+    pub status_pending: bool,
+    pub verifier_model: String,
+    pub verifier_runtime: String,
+    pub workers: Vec<KernelFanoutWorkerLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelFanoutRequest {
+    pub surface: String,
+    pub payload_well_formed: bool,
+    pub is_control_action: bool,
+    pub has_spawn_payload: bool,
+    pub has_peer_dependency: bool,
+    pub runtime_state_observed: bool,
+    pub is_child_or_worker: bool,
+    pub active_count: usize,
+    pub pending_count: usize,
+    pub candidate_count: usize,
+    pub no_receipt_bypass: bool,
+    pub kanban_observed: bool,
+    pub wave_worker_ids: Vec<String>,
+    pub verifier_groups: Vec<KernelVerifierGroup>,
+    /// Per-request direct-delegation cap. `None` (owner default) admits unlimited
+    /// concurrent spawns; `Some(n)` bounds `active + pending + candidate` by `n`.
+    #[serde(default)]
+    pub direct_delegation_limit: Option<u32>,
+    /// Optional upward override of the per-verifier worker floor. `None` keeps the
+    /// kernel floor (2); values below it are clamped up by the kernel.
+    #[serde(default)]
+    pub plan_verifier_threshold: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegateRuntimeEnvelope {
+    pub session_id: String,
+    pub active_count: usize,
+    pub pending_count: usize,
+    pub is_child_or_worker: bool,
+    #[serde(default)]
+    pub runtime_state_observed: Option<bool>,
+    #[serde(default)]
+    pub structural_input: bool,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// Absent or `null` means the owner default: unlimited direct delegation.
+    #[serde(default)]
+    pub direct_delegation_limit: Option<u32>,
+    /// Absent or `null` keeps the kernel per-verifier worker floor.
+    #[serde(default)]
+    pub plan_verifier_threshold: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FanoutReviewObligation {
+    pub latched: bool,
+    pub admit_entry_index: Option<usize>,
+    pub worker_identity: Option<String>,
+    pub worker_model: Option<String>,
+    pub assigned_verifier_id: Option<String>,
+    pub assigned_verifier_model: Option<String>,
+    pub conflict_error: Option<String>,
+}

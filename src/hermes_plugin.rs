@@ -9,6 +9,8 @@
 //!   so long silent tool chains are gently prompted to report progress before the final bulk reply.
 
 use crate::hermes_context_guard::{render_hermes_context_guard_py, render_hermes_plugin_support_py};
+use crate::hermes_delegate_guard::render_hermes_delegate_guard_py;
+use crate::hermes_delegate_reconcile::render_hermes_delegate_reconcile_py;
 use crate::hermes_skill_router::render_hermes_skill_router_py;
 use crate::hermes_stagnation::render_hermes_stagnation_py;
 use serde_json::{json, Value};
@@ -19,7 +21,7 @@ pub fn render_hermes_plugin_yaml() -> String {
     concat!(
         "name: birkin\nversion: \"",
         env!("CARGO_PKG_VERSION"),
-        "\"\ndescription: \"Real-time Birkin pre-tool guards, post-edit feedback, pre-verify completion gates, fleet skill routing, context hygiene guards, and live-cadence progress defaults.\"\nauthor: hauntedfail\nkind: standalone\nprovides_hooks:\n  - pre_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - transform_tool_result\n  - pre_verify\n  - on_interim_message\n  - on_session_end\n"
+        "\"\ndescription: \"Real-time Birkin pre-tool guards, post-edit feedback, pre-verify completion gates, fleet skill routing, context hygiene guards, fan-out admission, and live-cadence progress defaults.\"\nauthor: hauntedfail\nkind: standalone\nprovides_hooks:\n  - pre_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - subagent_start\n  - subagent_stop\n  - transform_tool_result\n  - pre_verify\n  - on_interim_message\n  - on_session_end\n"
     )
     .to_string()
 }
@@ -29,6 +31,8 @@ pub fn render_hermes_plugin_init_py(birkin_bin: &str) -> String {
     let support_py = render_hermes_plugin_support_py();
     let stagnation_py = render_hermes_stagnation_py();
     let context_guard_py = render_hermes_context_guard_py();
+    let delegate_guard_py = render_hermes_delegate_guard_py();
+    let delegate_reconcile_py = render_hermes_delegate_reconcile_py();
     format!(
         r#""""Hermes Agent native plugin delegating guards, feedback, verification, context hygiene, and live-cadence defaults to Birkin."""
 
@@ -277,8 +281,12 @@ def on_pre_llm_call(session_id: str = "", user_message: Any = None, conversation
 
 
 def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None, session_id: str = "", **kwargs: Any) -> None:
-    """Track platform, orchestration delegation markers, and skills loaded via skill_view in the session."""
+    """Track platform, delegate_task reservations, orchestration markers, and skills loaded via skill_view."""
     _remember_session_platform(session_id, str(kwargs.get("platform") or ""))
+    try:
+        _handle_delegate_post_tool_call(tool_name=tool_name, args=args, result=result, session_id=session_id, **kwargs)
+    except Exception:
+        pass
     if tool_name in _ORCHESTRATION_TOOLS:
         _record_orchestration_marker(session_id, tool_name, result)
     if _SKILL_ROUTER is None:
@@ -295,10 +303,16 @@ def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None,
 {context_guard_py}
 
 
+{delegate_guard_py}
+
+{delegate_reconcile_py}
+
+
 def on_session_end(session_id: str = "", **kwargs: Any) -> None:
-    """Evict per-session cadence, context-drain, orchestration-marker, stagnation, and skill-routing state."""
+    """Evict per-session cadence, delegate reservations, context-drain, orchestration-marker, stagnation, and skill-routing state."""
     if not session_id:
         return
+    _clear_delegate_session_state(session_id)
     _clear_orchestration_marker(session_id)
     _clear_stagnation_state(session_id)
     _clear_context_drain_state(session_id)
@@ -315,7 +329,9 @@ def on_session_end(session_id: str = "", **kwargs: Any) -> None:
 
 
 def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> dict[str, str] | None:
-    """Run in-process context-poison guard, skill gate, and Birkin CLI safety guards."""
+    """Run in-process context-poison guard, delegate_task fan-out reservation gate, skill gate, and Birkin CLI safety guards."""
+    if (tool_name or "").strip() == "delegate_task":
+        return _handle_delegate_pre_tool_call(args, **kwargs)
     poison_block = _check_context_poison_write(tool_name, args)
     if poison_block:
         return poison_block
@@ -335,12 +351,8 @@ def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> di
     birkin_bin = _resolve_bin()
     if not birkin_bin:
         return None
-    state_dir = str(Path(os.environ.get("TMPDIR") or Path.home() / ".hermes/cache/scratch"))
     try:
-        cmd = [birkin_bin, "hook", "pre-tool", "--tool", tool_name, "--json-stdin", "--state-dir", state_dir]
-        if session_id:
-            cmd.extend(["--session-id", session_id])
-        proc = subprocess.run(cmd, input=json.dumps(parsed, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False, env=_birkin_subprocess_env())
+        proc = _invoke_birkin_pre_tool_cli(birkin_bin, tool_name, parsed, session_id=session_id)
         if proc.returncode == 0:
             return None
         out = (proc.stdout or proc.stderr or "").strip()
@@ -504,6 +516,12 @@ def register(ctx: Any) -> None:
     ctx.register_hook("pre_llm_call", on_pre_llm_call)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
     ctx.register_hook("post_tool_call", on_post_tool_call)
+    if _host_delegation_runtime_available():
+        try:
+            ctx.register_hook("subagent_start", on_subagent_start)
+            ctx.register_hook("subagent_stop", on_subagent_stop)
+        except Exception:
+            pass
     ctx.register_hook("transform_tool_result", transform_tool_result)
     ctx.register_hook("pre_verify", on_pre_verify)
     ctx.register_hook("on_interim_message", on_interim_message)

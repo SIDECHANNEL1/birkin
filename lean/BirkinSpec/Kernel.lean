@@ -14,6 +14,28 @@ namespace BirkinSpec.Kernel
 
 def kernelVersion : String := "0.8.2"
 def contractVersion : Nat := 1
+def supportedOps : List String :=
+  [ "info", "plan_valid", "plan_dispatch", "scope_admit", "authority_admit"
+  , "stage_admit", "review_closure", "blocker_admit", "cutover_admit"
+  , "delivery_admit", "typography_admit", "loop_admit"
+  , "unit_convergence_admit", "fanout_admit"
+  ]
+
+private def optStr (obj : JVal) (key : String) (defaultVal : String := "") : Except String String :=
+  match obj.getField? key with
+  | none | some .null => .ok defaultVal
+  | some v =>
+    match v.asStr? with
+    | some s => .ok s
+    | none => .error s!"field '{key}' must be a string"
+
+private def optNat (obj : JVal) (key : String) : Except String (Option Nat) :=
+  match obj.getField? key with
+  | none | some .null => .ok none
+  | some v =>
+    match v.asNat? with
+    | some n => .ok (some n)
+    | none => .error s!"field '{key}' must be a non-negative integer or null"
 
 private def reqField (obj : JVal) (key : String) : Except String JVal :=
   match obj.getField? key with
@@ -149,6 +171,36 @@ private def decodeDeliveryAction : String → Except String DeliveryAction
   | "complete" => .ok .complete
   | other      => .error s!"invalid delivery action '{other}'"
 
+private def decodeFanoutSurface : String → Except String FanoutSurface
+  | "direct_delegate" => .ok .directDelegate
+  | "structured_plan" => .ok .structuredPlan
+  | other             => .error s!"invalid fanout surface '{other}'"
+
+private def decodeFanoutWorkerLink (v : JVal) : Except String FanoutWorkerLink := do
+  let workerId ← reqStr v "worker_id"
+  let rawCardId ← optStr v "worker_card_id" ""
+  pure {
+    workerId,
+    workerCardId := if rawCardId.isEmpty then workerId else rawCardId,
+    cardObserved := ← reqBool v "card_observed",
+    statusLive := ← reqBool v "status_live",
+    linkedParent := ← reqBool v "linked_parent",
+    workerModel := ← reqStr v "worker_model",
+    workerRuntime := ← reqStr v "worker_runtime"
+  }
+
+private def decodeVerifierGroup (v : JVal) : Except String VerifierGroup := do
+  let wVals ← reqArr v "workers"
+  let workers ← wVals.mapM decodeFanoutWorkerLink
+  pure {
+    verifierId := ← reqStr v "verifier_id",
+    cardObserved := ← reqBool v "card_observed",
+    statusPending := ← reqBool v "status_pending",
+    verifierModel := ← reqStr v "verifier_model",
+    verifierRuntime := ← reqStr v "verifier_runtime",
+    workers
+  }
+
 private def verdictJson (verdict : Verdict) (extra : List (String × JVal) := []) : JVal :=
   .obj ([
     ("ok", .bool true),
@@ -167,7 +219,8 @@ def handleRequest (req : JVal) : Except String JVal := do
       ("ok", .bool true),
       ("kernel", .str "birkin-kernel"),
       ("kernel_version", .str kernelVersion),
-      ("contract_version", .nat contractVersion)
+      ("contract_version", .nat contractVersion),
+      ("supported_ops", .arr (supportedOps.map JVal.str))
     ])
   | "plan_valid" =>
     let taskVals ← reqArr req "tasks"
@@ -346,6 +399,32 @@ def handleRequest (req : JVal) : Except String JVal := do
     pure (verdictJson (evalUnitConvergence ev) [
       ("next_action", .str (unitNextActionWire (unitNextAction ev))),
       ("stalled", .bool (unitStalled ev))
+    ])
+  | "fanout_admit" =>
+    let surface ← decodeFanoutSurface (← reqStr req "surface")
+    let vgVals ← reqArr req "verifier_groups"
+    let verifierGroups ← vgVals.mapM decodeVerifierGroup
+    let freq : FanoutRequest := {
+      surface,
+      payloadWellFormed := ← reqBool req "payload_well_formed",
+      isControlAction := ← reqBool req "is_control_action",
+      hasSpawnPayload := ← reqBool req "has_spawn_payload",
+      hasPeerDependency := ← reqBool req "has_peer_dependency",
+      runtimeStateObserved := ← reqBool req "runtime_state_observed",
+      isChildOrWorker := ← reqBool req "is_child_or_worker",
+      activeCount := ← reqNat req "active_count",
+      pendingCount := ← reqNat req "pending_count",
+      candidateCount := ← reqNat req "candidate_count",
+      noReceiptBypass := ← reqBool req "no_receipt_bypass",
+      kanbanObserved := ← reqBool req "kanban_observed",
+      waveWorkerIds := ← reqStrList req "wave_worker_ids",
+      verifierGroups,
+      directFanoutLimit := ← optNat req "direct_delegation_limit",
+      planVerifierThreshold := ← optNat req "plan_verifier_threshold"
+    }
+    pure (verdictJson (evalFanout freq) [
+      ("require_review_on_evaluate", .bool (fanoutRequiresReview freq)),
+      ("initial_admission_proves_review", .bool (initialAdmissionProvesReview freq))
     ])
   | other =>
     .error s!"unknown kernel operation '{other}'"

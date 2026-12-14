@@ -53,13 +53,21 @@ architecture:
         - "src/cadence_contract.rs"
         - "src/config_utils.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_io.rs"
+        - "src/fanout_journal.rs"
+        - "src/fanout_kanban.rs"
+        - "src/fanout_state.rs"
+        - "src/fanout_state_lock.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
+        - "src/hermes_delegate_guard.rs"
+        - "src/hermes_delegate_reconcile.rs"
         - "src/hermes_plugin.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
+        - "src/lean_kernel_probe.rs"
         - "src/ledger.rs"
         - "src/loop_enforcement.rs"
         - "src/loop_github.rs"
@@ -86,6 +94,10 @@ architecture:
         - "src/model_sync.rs"
         - "src/drift.rs"
         - "src/falsify.rs"
+        - "src/fanout_cancel.rs"
+        - "src/fanout_certificate.rs"
+        - "src/fanout_contract.rs"
+        - "src/fanout_delegate_gate.rs"
         - "src/guides.rs"
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
@@ -135,6 +147,7 @@ architecture:
         - "src/workflow_ops_cli.rs"
         - "src/workflow_stage_cli.rs"
         - "src/workflow_unit_cli.rs"
+        - "src/workflow_unit_eval_cli.rs"
         - "src/lib.rs"
         - "src/main.rs"
       allowed_dependencies:
@@ -155,8 +168,19 @@ architecture:
         - "src/review_closure.rs"
         - "src/constants.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_cancel.rs"
+        - "src/fanout_certificate.rs"
+        - "src/fanout_contract.rs"
+        - "src/fanout_delegate_gate.rs"
+        - "src/fanout_io.rs"
+        - "src/fanout_journal.rs"
+        - "src/fanout_kanban.rs"
+        - "src/fanout_state.rs"
+        - "src/fanout_state_lock.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
+        - "src/hermes_delegate_guard.rs"
+        - "src/hermes_delegate_reconcile.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -175,6 +199,7 @@ architecture:
         - "src/imports_parser.rs"
         - "src/rust_ast_imports.rs"
         - "src/lean_kernel.rs"
+        - "src/lean_kernel_probe.rs"
         - "src/lean_certify.rs"
         - "src/loop_enforcement.rs"
         - "src/ops_contract.rs"
@@ -250,11 +275,22 @@ invariants:
         - "src/authority_contract.rs"
         - "src/autonomy_guard.rs"
         - "src/context_hygiene.rs"
+        - "src/fanout_cancel.rs"
+        - "src/fanout_certificate.rs"
+        - "src/fanout_contract.rs"
+        - "src/fanout_delegate_gate.rs"
+        - "src/fanout_io.rs"
+        - "src/fanout_journal.rs"
+        - "src/fanout_kanban.rs"
+        - "src/fanout_state.rs"
+        - "src/fanout_state_lock.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
         - "src/hermes_context_guard.rs"
+        - "src/hermes_delegate_guard.rs"
+        - "src/hermes_delegate_reconcile.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -270,6 +306,7 @@ invariants:
         - "src/prove_ui_audit.rs"
         - "src/prove_ui_slop.rs"
         - "src/lean_kernel.rs"
+        - "src/lean_kernel_probe.rs"
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
         - "src/plan_contract.rs"
@@ -339,6 +376,12 @@ telemetry:
   thrash_window_minutes: 30
   stale_rule_min_runs: 20
 
+# Owner-configurable fan-out limits. `null` is the owner default: unlimited
+# direct delegation and the kernel per-verifier worker floor (2).
+fanout:
+  direct_delegation_limit: null
+  plan_verifier_threshold: null
+
 proofs:
   timeout_seconds: 120
   require_zero_sorry: true
@@ -372,7 +415,12 @@ proofs:
       modules: [BirkinSpec]
       bindings:
         - src/lean_kernel.rs
+        - src/lean_kernel_probe.rs
+        - src/fanout_certificate.rs
+        - src/fanout_contract.rs
         - tests/lean_oracle_diff.rs
+        - tests/fanout_admission.rs
+        - tests/fanout_admission/kernel_matrix.rs
       theorems:
         - BirkinSpec.ExitCode.combineAll_eq_pass_iff
         - BirkinSpec.birkin_six_layer_dag_acyclic
@@ -570,6 +618,38 @@ proofs:
         - BirkinSpec.contextRuntimeConfigAdmitted_aux_unseparated_false
         - BirkinSpec.contextRuntimeConfigAdmitted_poison_guard_missing_false
         - BirkinSpec.contextRuntimeConfigAdmitted_sound
+        - BirkinSpec.fanoutAdmitted_malformed_false
+        - BirkinSpec.fanoutAdmitted_direct_control_ok
+        - BirkinSpec.fanoutAdmitted_direct_control_with_spawn_false
+        - BirkinSpec.fanoutAdmitted_direct_peer_dep_false
+        - BirkinSpec.fanoutAdmitted_direct_child_spawn_false
+        - BirkinSpec.fanoutAdmitted_direct_unobserved_runtime_false
+        - BirkinSpec.fanoutAdmitted_direct_exceeds_limit_false
+        - BirkinSpec.fanoutAdmitted_direct_within_limit_ok
+        - BirkinSpec.fanoutAdmitted_direct_unlimited_ok
+        - BirkinSpec.fanoutAdmitted_direct_unlimited_wide_ok
+        - BirkinSpec.fanoutAdmitted_direct_finite_limit_two_rejects_wide
+        - BirkinSpec.fanoutAdmitted_direct_finite_limit_twelve_admits_wide
+        - BirkinSpec.verifierGroupAdmitted_below_floor_false
+        - BirkinSpec.verifierGroupAdmitted_threshold_override_below_false
+        - BirkinSpec.effectiveMinWorkersPerVerifier_ge_floor
+        - BirkinSpec.effectiveMinWorkersPerVerifier_override
+        - BirkinSpec.verifierGroupAdmitted_too_many_workers_false
+        - BirkinSpec.verifierGroupAdmitted_unpinned_model_false
+        - BirkinSpec.verifierGroupAdmitted_unindependent_worker_false
+        - BirkinSpec.fanoutAdmitted_plan_below_three_ok
+        - BirkinSpec.fanoutAdmitted_plan_three_without_kanban_false
+        - BirkinSpec.fanoutAdmitted_plan_no_receipt_bypass_false
+        - BirkinSpec.fanoutAdmitted_plan_three_verified_ok
+        - BirkinSpec.fanoutAdmitted_plan_raised_threshold_false
+        - BirkinSpec.fanoutAdmitted_plan_threshold_below_floor_clamped_false
+        - BirkinSpec.fanoutAdmitted_plan_verifier_card_matches_logical_task_ok
+        - BirkinSpec.fanoutAdmitted_plan_shared_card_within_group_false
+        - BirkinSpec.fanoutAdmitted_plan_shared_card_across_groups_false
+        - BirkinSpec.fanoutAdmitted_plan_multi_group_distinct_cards_ok
+        - BirkinSpec.initialAdmissionProvesReview_always_false
+        - BirkinSpec.evalFanout_admitted_eq
+        - BirkinSpec.evalFanout_rejected_nonempty
 
 workflow:
   enabled_contracts:

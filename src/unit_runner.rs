@@ -2,9 +2,10 @@
 //! check-set fingerprinting, and verified pinned ledger receipt lookups for `birkin unit evaluate`.
 
 use crate::config_utils::sha256_hex;
-use crate::ledger::{
-    canonical_spec_sha256, read_receipts, resolve_ledger_path, verify_chain,
+use crate::fanout_state::{
+    canonical_repo_key, canonical_repo_plan_keys, is_readonly_role_str, DurableFanoutPlanState,
 };
+use crate::ledger::{canonical_spec_sha256, VerifiedLedgerSnapshot};
 use crate::project_models::ProjectSpec;
 use crate::unit_models::{
     AttemptRecord, CheckDefinition, ReplayedCheckResult, WorkerClaimedCheck,
@@ -287,43 +288,29 @@ pub struct MatchedLedgerReceipt {
     pub meta: Map<String, Value>,
 }
 
-/// Look up the latest verified ledger receipt pinned to an exact `(tree_digest, git_head, spec_sha256)`.
-/// Stops at the MOST RECENT matching receipt so a newer FAIL is never bypassed by an older PASS.
-pub fn lookup_latest_receipt_for_pinned_state(
-    repo_root: &Path,
+pub fn lookup_latest_receipt_in_snapshot(
+    snapshot: &VerifiedLedgerSnapshot,
     spec: &ProjectSpec,
     command: &str,
     expected_tree_digest: Option<&str>,
     expected_git_head: Option<&str>,
     require_pass: bool,
 ) -> (bool, Option<MatchedLedgerReceipt>) {
-    let ledger_path = resolve_ledger_path(repo_root, spec);
-    let entries = read_receipts(&ledger_path);
-    let (chain_ok, _) = verify_chain(&entries);
-    if !chain_ok {
+    if !snapshot.chain_ok {
         return (false, None);
     }
     let Some(td) = expected_tree_digest else {
         return (true, None);
     };
     let spec_sha = canonical_spec_sha256(spec);
-    for entry in entries.iter().rev() {
-        if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
+    for entry in snapshot.entries.iter().rev() {
+        if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+            || entry.get("command").and_then(Value::as_str) != Some(command)
+            || entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str())
+            || entry.get("tree_digest").and_then(Value::as_str) != Some(td)
+            || expected_git_head.is_some_and(|gh| entry.get("git_head").and_then(Value::as_str) != Some(gh))
+        {
             continue;
-        }
-        if entry.get("command").and_then(Value::as_str) != Some(command) {
-            continue;
-        }
-        if entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str()) {
-            continue;
-        }
-        if entry.get("tree_digest").and_then(Value::as_str) != Some(td) {
-            continue;
-        }
-        if let Some(gh) = expected_git_head {
-            if entry.get("git_head").and_then(Value::as_str) != Some(gh) {
-                continue;
-            }
         }
         let Some(exit_code) = entry.get("exit_code").and_then(Value::as_i64) else {
             return (true, None);
@@ -331,24 +318,12 @@ pub fn lookup_latest_receipt_for_pinned_state(
         let Some(outcome) = entry.get("outcome").and_then(Value::as_str) else {
             return (true, None);
         };
-        // Latest receipt for this exact tree governs; never skip a newer FAIL to find an older PASS.
         if require_pass && (exit_code != 0 || outcome != "PASS") {
             return (true, None);
         }
-        let receipt_sha256 = entry
-            .get("receipt_sha256")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let duration_ms = entry
-            .get("duration_ms")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let meta = entry
-            .get("meta")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let receipt_sha256 = entry.get("receipt_sha256").and_then(Value::as_str).unwrap_or_default().to_string();
+        let duration_ms = entry.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
+        let meta = entry.get("meta").and_then(Value::as_object).cloned().unwrap_or_default();
         return (
             true,
             Some(MatchedLedgerReceipt {
@@ -364,63 +339,84 @@ pub fn lookup_latest_receipt_for_pinned_state(
     (true, None)
 }
 
-/// Look up the trusted worker identity from the MOST RECENT passing `unit-admit` receipt
-/// matching `(plan_path, task_id)`. Stops at the latest admission (never falls back to stale ones).
+/// Look up the latest verified ledger receipt pinned to an exact `(tree_digest, git_head, spec_sha256)`.
+pub fn lookup_latest_receipt_for_pinned_state(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    command: &str,
+    expected_tree_digest: Option<&str>,
+    expected_git_head: Option<&str>,
+    require_pass: bool,
+) -> (bool, Option<MatchedLedgerReceipt>) {
+    let snapshot = VerifiedLedgerSnapshot::capture(repo_root, spec);
+    lookup_latest_receipt_in_snapshot(&snapshot, spec, command, expected_tree_digest, expected_git_head, require_pass)
+}
+
+pub fn lookup_latest_task_admit_worker_identity_in_snapshot(
+    snapshot: &VerifiedLedgerSnapshot, durable: Option<&DurableFanoutPlanState>,
+    repo_root: &Path, task_id: &str, plan_path: Option<&Path>,
+) -> Option<String> {
+    let (exp_repo, exp_plan) = match plan_path {
+        Some(p) => { let (rk, pk) = canonical_repo_plan_keys(repo_root, p); (rk, Some(pk)) }
+        None => (canonical_repo_key(repo_root), None),
+    };
+    lookup_latest_task_admit_worker_identity_for_keys(snapshot, durable, repo_root, &exp_repo, exp_plan.as_deref(), task_id)
+}
+
+pub fn lookup_latest_task_admit_worker_identity_for_keys(
+    snapshot: &VerifiedLedgerSnapshot, durable: Option<&DurableFanoutPlanState>,
+    repo_root: &Path, exp_repo: &str, exp_plan: Option<&str>, task_id: &str,
+) -> Option<String> {
+    if !snapshot.chain_ok { return None; }
+    if let Some(d) = durable.filter(|d| !d.obligations.get(task_id).is_some_and(|o| o.latched)) {
+        if d.reservations.contains_key(task_id) || d.prior_assignments.contains_key(task_id) {
+            return d.reservations.get(task_id).and_then(|r| r.worker_identity.clone())
+                .or_else(|| d.prior_assignments.get(task_id).and_then(|(w, _)| w.clone()));
+        }
+    }
+    let mut ro_fallback: Option<String> = None;
+    for entry in snapshot.entries.iter().rev() {
+        if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+            || entry.get("command").and_then(Value::as_str) != Some("unit-admit")
+            || entry.get("exit_code").and_then(Value::as_i64) != Some(0)
+            || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
+        { continue; }
+        let Some(meta) = entry.get("meta").and_then(Value::as_object) else { continue };
+        let entry_repo = meta.get("repo_key").and_then(Value::as_str).map(ToOwned::to_owned)
+            .or_else(|| entry.get("repo").and_then(Value::as_str).map(|r| canonical_repo_key(Path::new(r))));
+        if entry_repo.as_deref() != Some(exp_repo) { continue; }
+        if let Some(ep) = exp_plan {
+            let rec_plan = meta.get("plan_key").and_then(Value::as_str).map(ToOwned::to_owned)
+                .or_else(|| meta.get("plan").and_then(Value::as_str).map(|s| canonical_repo_plan_keys(repo_root, Path::new(s)).1));
+            if rec_plan.as_deref() != Some(ep) { continue; }
+        }
+        let is_ro = meta.get("role").and_then(Value::as_str).is_some_and(is_readonly_role_str);
+        if !is_ro {
+            if let Some(wid) = meta.get("wave_worker_identities").and_then(Value::as_object)
+                .and_then(|m| m.get(task_id)).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            { return Some(wid.to_string()); }
+        }
+        if meta.get("task").and_then(Value::as_str) == Some(task_id) {
+            let found = meta.get("worker_identity").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+            if !is_ro { return found; }
+            if ro_fallback.is_none() { ro_fallback = found; }
+        }
+    }
+    durable.and_then(|d| {
+        d.obligations.get(task_id).and_then(|o| o.worker_identity.clone())
+            .or_else(|| d.prior_assignments.get(task_id).and_then(|(w, _)| w.clone()))
+    }).or(ro_fallback)
+}
+
+/// Look up the trusted worker identity from the MOST RECENT passing `unit-admit` receipt.
 pub fn lookup_latest_task_admit_worker_identity(
     repo_root: &Path,
     spec: &ProjectSpec,
     task_id: &str,
     plan_path: Option<&Path>,
 ) -> Option<String> {
-    let ledger_path = resolve_ledger_path(repo_root, spec);
-    let entries = read_receipts(&ledger_path);
-    let (chain_ok, _) = verify_chain(&entries);
-    if !chain_ok {
-        return None;
-    }
-    let expected_plan = plan_path.map(|p| {
-        fs::canonicalize(p)
-            .unwrap_or_else(|_| p.to_path_buf())
-            .to_string_lossy()
-            .into_owned()
-    });
-    for entry in entries.iter().rev() {
-        if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        if entry.get("command").and_then(Value::as_str) != Some("unit-admit") {
-            continue;
-        }
-        if entry.get("exit_code").and_then(Value::as_i64) != Some(0)
-            || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
-        {
-            continue;
-        }
-        let Some(meta) = entry.get("meta").and_then(Value::as_object) else {
-            continue;
-        };
-        if meta.get("task").and_then(Value::as_str) != Some(task_id) {
-            continue;
-        }
-        if let Some(ref exp_plan) = expected_plan {
-            let rec_plan = meta.get("plan").and_then(Value::as_str).map(|s| {
-                fs::canonicalize(s)
-                    .unwrap_or_else(|_| PathBuf::from(s))
-                    .to_string_lossy()
-                    .into_owned()
-            });
-            if rec_plan.as_deref() != Some(exp_plan.as_str()) {
-                continue;
-            }
-        }
-        return meta
-            .get("worker_identity")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-    }
-    None
+    let snapshot = VerifiedLedgerSnapshot::capture(repo_root, spec);
+    lookup_latest_task_admit_worker_identity_in_snapshot(&snapshot, None, repo_root, task_id, plan_path)
 }
 
 /// Detect whether the working tree has ANY unstaged tracked modification (including

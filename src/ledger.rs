@@ -2,15 +2,16 @@
 
 use crate::config_utils::{canonicalize_json, sha256_hex};
 use crate::constants::home_dir;
+use crate::fanout_io::{create_exclusive_temp_file, PersistenceIo, RealPersistenceIo};
 use crate::project_models::ProjectSpec;
 use chrono::Utc;
 use regex::Regex;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
-use sha2::{Digest, Sha256};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -32,20 +33,11 @@ pub fn default_unit_history_path(repo_root: &Path) -> PathBuf {
 
 pub fn repo_slug(repo_root: &Path) -> String {
     let resolved = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let resolved_str = resolved.to_string_lossy();
-    let short_hash = &sha256_hex(resolved_str.as_bytes())[..10];
-    let raw_name = resolved
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("repo");
-    let re = Regex::new(r"[^A-Za-z0-9._-]+").unwrap();
-    let safe = re.replace_all(raw_name, "-");
+    let short_hash = &sha256_hex(resolved.to_string_lossy().as_bytes())[..10];
+    let raw_name = resolved.file_name().and_then(|s| s.to_str()).unwrap_or("repo");
+    let safe = Regex::new(r"[^A-Za-z0-9._-]+").unwrap().replace_all(raw_name, "-");
     let safe_trimmed = safe.trim_matches('-');
-    let name = if safe_trimmed.is_empty() {
-        "repo"
-    } else {
-        safe_trimmed
-    };
+    let name = if safe_trimmed.is_empty() { "repo" } else { safe_trimmed };
     format!("{name}-{short_hash}")
 }
 
@@ -155,24 +147,12 @@ fn snapshot(root: &Path, ignore: Option<&str>) -> io::Result<GitRevisionState> {
 fn relative_ignore(repo_root: &Path, ledger_path: &Path) -> Option<String> {
     let root = fs::canonicalize(repo_root).ok()?;
     let lp = fs::canonicalize(ledger_path).unwrap_or_else(|_| ledger_path.to_path_buf());
-    let rel = lp.strip_prefix(&root).ok()?;
-    Some(
-        rel.components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+    Some(lp.strip_prefix(&root).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
 pub fn receipt_hash(entry: &Map<String, Value>) -> String {
-    let mut copy = Map::new();
-    for (k, v) in entry {
-        if k != "receipt_sha256" {
-            copy.insert(k.clone(), v.clone());
-        }
-    }
-    let canon = canonicalize_json(&Value::Object(copy), false);
-    let payload = serde_json::to_string(&canon).unwrap_or_default();
+    let copy: Map<String, Value> = entry.iter().filter(|(k, _)| k.as_str() != "receipt_sha256").map(|(k, v)| (k.clone(), v.clone())).collect();
+    let payload = serde_json::to_string(&canonicalize_json(&Value::Object(copy), false)).unwrap_or_default();
     sha256_hex(payload.as_bytes())
 }
 
@@ -189,6 +169,74 @@ pub fn read_receipts(ledger_path: &Path) -> Vec<Map<String, Value>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(_) => vec![Map::from_iter([("_corrupt".into(), Value::Bool(true))])],
     }
+}
+
+fn write_and_sync_ledger(lp: &Path, fh: &mut fs::File, buf: &[u8], sync_durable: bool, io: &dyn PersistenceIo) -> Result<(), String> {
+    io.write_bytes(lp, fh, buf).map_err(|e| format!("Failed writing ledger {}: {e}", lp.display()))?;
+    if sync_durable {
+        io.sync_file(lp, fh).map_err(|e| format!("Failed syncing ledger {}: {e}", lp.display()))?;
+        if let Some(parent) = lp.parent() { io.sync_dir(parent)?; }
+    }
+    Ok(())
+}
+
+fn rollback_ledger_tail(lp: &Path, fh: &fs::File, orig_len: u64, sync_durable: bool, io: &dyn PersistenceIo) -> Result<(), String> {
+    let cur_len = fh.metadata().map_err(|e| format!("stat ledger {} during rollback failed: {e}", lp.display()))?.len();
+    if cur_len > orig_len {
+        io.truncate_file(lp, fh, orig_len).map_err(|e| format!("truncate ledger {} to {orig_len} failed: {e}", lp.display()))?;
+    }
+    io.sync_file(lp, fh).map_err(|e| format!("sync ledger {} after rollback failed: {e}", lp.display()))?;
+    if sync_durable {
+        if let Some(parent) = lp.parent() { io.sync_dir(parent)?; }
+    }
+    Ok(())
+}
+fn check_ledger_ancestors(ledger_path: &Path) -> Result<(), String> {
+    if fs::metadata(ledger_path).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("Receipt ledger path {} is a directory", ledger_path.display()));
+    }
+    let mut cur = ledger_path.parent();
+    while let Some(anc) = cur {
+        if anc.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(md) = fs::metadata(anc) {
+            if !md.is_dir() {
+                return Err(format!("Receipt ledger parent {} is not a directory", anc.display()));
+            }
+            break;
+        }
+        cur = anc.parent();
+    }
+    Ok(())
+}
+
+/// Fail-closed receipt reader propagating I/O, locking, duplicate-key, and JSON errors.
+pub fn read_receipts_strict(ledger_path: &Path) -> Result<Vec<Map<String, Value>>, String> {
+    check_ledger_ancestors(ledger_path)?;
+    let mut file = match fs::File::open(ledger_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Failed opening receipt ledger {}: {e}", ledger_path.display())),
+    };
+    file.lock_shared()
+        .map_err(|e| format!("Failed locking receipt ledger {}: {e}", ledger_path.display()))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| format!("Failed reading receipt ledger {}: {e}", ledger_path.display()))?;
+    let mut entries = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match crate::fanout_journal::parse_json_no_duplicate_keys(line) {
+            Ok(Value::Object(map)) => entries.push(map),
+            Ok(_) => return Err(format!("Receipt ledger {} line {} is not a JSON object", ledger_path.display(), idx + 1)),
+            Err(e) => return Err(format!("Receipt ledger {} line {} corrupt JSON: {e}", ledger_path.display(), idx + 1)),
+        }
+    }
+    Ok(entries)
 }
 
 fn parse_receipts(text: &str) -> Vec<Map<String, Value>> {
@@ -219,31 +267,91 @@ pub fn verify_chain(entries: &[Map<String, Value>]) -> (bool, Vec<String>) {
             errors.push(format!("Line {}: corrupt JSON entry", idx + 1));
             continue;
         }
-        let got_prev = entry
-            .get("prev_receipt_sha256")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let got_prev = entry.get("prev_receipt_sha256").and_then(Value::as_str).unwrap_or("");
         if got_prev != prev_hash {
             let exp_short: String = prev_hash.chars().take(12).collect();
             let got_short: String = got_prev.chars().take(12).collect();
-            errors.push(format!(
-                "Line {}: prev_receipt_sha256 mismatch (expected {}, got {})",
-                idx + 1,
-                exp_short,
-                got_short
-            ));
+            errors.push(format!("Line {}: prev_receipt_sha256 mismatch (expected {}, got {})", idx + 1, exp_short, got_short));
         }
         let expected_hash = receipt_hash(entry);
-        let actual_hash = entry
-            .get("receipt_sha256")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let actual_hash = entry.get("receipt_sha256").and_then(Value::as_str).unwrap_or("");
         if actual_hash != expected_hash {
             errors.push(format!("Line {}: receipt_sha256 tampered or invalid", idx + 1));
         }
         prev_hash = actual_hash.to_string();
     }
     (errors.is_empty(), errors)
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifiedLedgerSnapshot {
+    pub ledger_path: PathBuf,
+    pub entries: Vec<Map<String, Value>>,
+    pub chain_ok: bool,
+    pub chain_errors: Vec<String>,
+}
+
+impl VerifiedLedgerSnapshot {
+    pub fn capture(repo_root: &Path, spec: &ProjectSpec) -> Self {
+        let ledger_path = resolve_ledger_path(repo_root, spec);
+        let entries = read_receipts(&ledger_path);
+        let (chain_ok, chain_errors) = verify_chain(&entries);
+        Self { ledger_path, entries, chain_ok, chain_errors }
+    }
+
+    /// Strict fail-closed ledger snapshot propagating I/O, parse, and hash-chain errors.
+    pub fn capture_strict(repo_root: &Path, spec: &ProjectSpec) -> Result<Self, String> {
+        let ledger_path = resolve_ledger_path(repo_root, spec);
+        let entries = read_receipts_strict(&ledger_path)?;
+        let (chain_ok, chain_errors) = verify_chain(&entries);
+        if !chain_ok {
+            return Err(format!(
+                "Receipt ledger {} hash chain is corrupt ({})",
+                ledger_path.display(),
+                chain_errors.join("; ")
+            ));
+        }
+        Ok(Self { ledger_path, entries, chain_ok: true, chain_errors: Vec::new() })
+    }
+}
+
+/// Preflight working-tree snapshot and receipt ledger writability using an exclusive probe (`A9`).
+pub fn preflight_ledger_writable(repo_root: &Path, spec: &ProjectSpec) -> Result<(), String> {
+    let ledger_path = resolve_ledger_path(repo_root, spec);
+    check_ledger_ancestors(&ledger_path)?;
+    if let Some(parent) = ledger_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating ledger dir {}: {e}", parent.display()))?;
+        let (owned, mut fh) = create_exclusive_temp_file(parent, ".ledger-preflight")
+            .map_err(|e| format!("Receipt ledger dir {} is not writable: {e}", parent.display()))?;
+        fh.write_all(b"")
+            .map_err(|e| format!("Receipt ledger dir {} is not writable: {e}", parent.display()))?;
+        drop(fh);
+        owned.cleanup_now();
+    }
+    if ledger_path.exists() {
+        OpenOptions::new()
+            .read(true).write(true).truncate(false)
+            .open(&ledger_path)
+            .map_err(|e| format!("Failed opening ledger {} for append: {e}", ledger_path.display()))?;
+    }
+    let ignore_rel = relative_ignore(repo_root, &ledger_path);
+    snapshot(repo_root, ignore_rel.as_deref())
+        .map(|_| ())
+        .map_err(|e| format!("Cannot snapshot working tree: {e}"))
+}
+
+pub struct DurableReceiptRequest<'a> {
+    pub repo_root: &'a Path,
+    pub spec: &'a ProjectSpec,
+    pub command: &'a str,
+    pub surface: &'a str,
+    pub outcome: &'a str,
+    pub exit_code: i32,
+    pub duration_ms: u128,
+    pub findings: &'a [Value],
+    pub files: &'a [String],
+    pub meta: Map<String, Value>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -259,18 +367,64 @@ pub fn append_receipt(
     files: &[String],
     meta: Map<String, Value>,
 ) -> Result<Map<String, Value>, String> {
+    append_receipt_durable_with_io(
+        DurableReceiptRequest {
+            repo_root, spec, command, surface, outcome, exit_code, duration_ms, findings, files, meta,
+        },
+        false,
+        &RealPersistenceIo,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn append_receipt_durable(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    command: &str,
+    surface: &str,
+    outcome: &str,
+    exit_code: i32,
+    duration_ms: u128,
+    findings: &[Value],
+    files: &[String],
+    meta: Map<String, Value>,
+    sync_durable: bool,
+) -> Result<Map<String, Value>, String> {
+    append_receipt_durable_with_io(
+        DurableReceiptRequest {
+            repo_root, spec, command, surface, outcome, exit_code, duration_ms, findings, files, meta,
+        },
+        sync_durable,
+        &RealPersistenceIo,
+    )
+}
+
+pub fn append_receipt_durable_with_io(
+    req: DurableReceiptRequest<'_>,
+    sync_durable: bool,
+    io: &dyn PersistenceIo,
+) -> Result<Map<String, Value>, String> {
+    let DurableReceiptRequest {
+        repo_root, spec, command, surface, outcome, exit_code, duration_ms, findings, files, meta,
+    } = req;
     let ledger_path = resolve_ledger_path(repo_root, spec);
+    check_ledger_ancestors(&ledger_path)?;
     if let Some(parent) = ledger_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed creating ledger dir {}: {e}", parent.display()))?;
     }
 
-    let mut fh = OpenOptions::new().create(true).read(true).append(true).open(&ledger_path)
+    let mut fh = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&ledger_path)
         .map_err(|e| format!("Failed opening ledger {}: {e}", ledger_path.display()))?;
     fh.lock().map_err(|e| format!("Failed locking ledger: {e}"))?;
+    let orig_len = fh.metadata().map_err(|e| format!("Failed inspecting ledger: {e}"))?.len();
+    fh.seek(SeekFrom::Start(0)).map_err(|e| format!("Failed seeking ledger: {e}"))?;
     let mut text = String::new();
     fh.read_to_string(&mut text).map_err(|e| format!("Failed reading ledger: {e}"))?;
     let existing = parse_receipts(&text);
+    if sync_durable && existing.iter().any(|e| e.get("_corrupt").and_then(Value::as_bool) == Some(true)) {
+        return Err(format!("Receipt ledger {} contains corrupt JSON entry", ledger_path.display()));
+    }
     let prev_hash = match existing.last() {
         Some(entry) => entry.get("receipt_sha256").and_then(Value::as_str).ok_or("Invalid receipt at end of ledger")?,
         None => "GENESIS",
@@ -282,11 +436,7 @@ pub fn append_receipt(
     let mut affected_files: Vec<String> = Vec::new();
     let mut error_count = 0usize;
     for item in findings {
-        let rule = item
-            .get("rule")
-            .and_then(Value::as_str)
-            .unwrap_or("UNKNOWN")
-            .to_string();
+        let rule = item.get("rule").and_then(Value::as_str).unwrap_or("UNKNOWN").to_string();
         *rule_counts.entry(rule).or_insert(0) += 1;
         if item.get("severity").and_then(Value::as_str) == Some("error") {
             error_count += 1;
@@ -331,21 +481,26 @@ pub fn append_receipt(
     let canon_entry = canonicalize_json(&Value::Object(entry.clone()), false);
     let serialized = serde_json::to_string(&canon_entry)
         .map_err(|e| format!("Failed serializing receipt: {e}"))?;
-
+    let mut buf = String::with_capacity(serialized.len() + 2);
     if !text.is_empty() && !text.ends_with('\n') {
-        fh.write_all(b"\n").map_err(|e| format!("Failed terminating receipt: {e}"))?;
+        buf.push('\n');
     }
-    writeln!(fh, "{serialized}")
-        .map_err(|e| format!("Failed writing ledger {}: {e}", ledger_path.display()))?;
+    buf.push_str(&serialized);
+    buf.push('\n');
+
+    fh.seek(SeekFrom::Start(orig_len)).map_err(|e| format!("Failed seeking ledger: {e}"))?;
+    if let Err(err) = write_and_sync_ledger(&ledger_path, &mut fh, buf.as_bytes(), sync_durable, io) {
+        if let Err(rb_err) = rollback_ledger_tail(&ledger_path, &fh, orig_len, sync_durable, io) {
+            return Err(format!("{err}; ledger rollback uncertain ({rb_err})"));
+        }
+        return Err(err);
+    }
 
     Ok(entry)
 }
 
 pub fn verify_receipts_for_current_state(
-    repo_root: &Path,
-    spec: &ProjectSpec,
-    required_commands: &[String],
-    require_clean: bool,
+    repo_root: &Path, spec: &ProjectSpec, required_commands: &[String], require_clean: bool,
 ) -> Value {
     let ledger_path = resolve_ledger_path(repo_root, spec);
     let entries = read_receipts(&ledger_path);
@@ -353,146 +508,75 @@ pub fn verify_receipts_for_current_state(
     let ignore_rel = relative_ignore(repo_root, &ledger_path);
     let rev = git_revision_state(repo_root, ignore_rel.as_deref());
     let spec_sha = canonical_spec_sha256(spec);
-
     if rev.tree_digest.is_none() || (require_clean && rev.git_dirty) {
+        let reason = if rev.tree_digest.is_none() { "Cannot snapshot working tree" } else { "Working tree is dirty while --require-clean is set" };
         return json!({
-            "status": "FAIL",
-            "reason": if rev.tree_digest.is_none() { "Cannot snapshot working tree" } else { "Working tree is dirty while --require-clean is set" },
-            "chain_ok": chain_ok,
-            "chain_errors": chain_errors,
-            "ledger_path": ledger_path.to_string_lossy(),
-            "git_head": rev.git_head,
-            "git_dirty": rev.git_dirty,
-            "tree_digest": rev.tree_digest,
-            "spec_sha256": spec_sha,
-            "matched": {},
-            "missing": required_commands,
+            "status": "FAIL", "reason": reason, "chain_ok": chain_ok, "chain_errors": chain_errors,
+            "ledger_path": ledger_path.to_string_lossy(), "git_head": rev.git_head,
+            "git_dirty": rev.git_dirty, "tree_digest": rev.tree_digest, "spec_sha256": spec_sha,
+            "matched": {}, "missing": required_commands,
         });
     }
-
-    let mut matched = Map::new();
-    let mut missing = Vec::new();
-
+    let (mut matched, mut missing) = (Map::new(), Vec::new());
     for req in required_commands {
-        let mut found: Option<Value> = None;
-        for entry in entries.iter().rev() {
-            if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
-                continue;
-            }
-            if entry.get("command").and_then(Value::as_str) != Some(req.as_str()) {
-                continue;
-            }
-            if entry.get("exit_code").and_then(Value::as_i64) != Some(0)
-                || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
-            {
-                continue;
-            }
-            if entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str()) {
-                continue;
-            }
-            if let Some(ref td) = rev.tree_digest {
-                if entry.get("tree_digest").and_then(Value::as_str) != Some(td.as_str()) {
-                    continue;
-                }
-            }
-            if let Some(ref gh) = rev.git_head {
-                if entry.get("git_head").and_then(Value::as_str) != Some(gh.as_str()) {
-                    continue;
-                }
-            }
-            found = Some(json!({
-                "recorded_at": entry.get("recorded_at"),
-                "surface": entry.get("surface"),
-                "receipt_sha256": entry.get("receipt_sha256"),
-                "duration_ms": entry.get("duration_ms"),
-            }));
-            break;
-        }
+        let found = entries.iter().rev().find_map(|entry| {
+            let ok_entry = !entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+                && entry.get("command").and_then(Value::as_str) == Some(req.as_str())
+                && entry.get("exit_code").and_then(Value::as_i64) == Some(0)
+                && entry.get("outcome").and_then(Value::as_str) == Some("PASS")
+                && entry.get("spec_sha256").and_then(Value::as_str) == Some(spec_sha.as_str())
+                && rev.tree_digest.as_deref().is_none_or(|td| entry.get("tree_digest").and_then(Value::as_str) == Some(td))
+                && rev.git_head.as_deref().is_none_or(|gh| entry.get("git_head").and_then(Value::as_str) == Some(gh));
+            ok_entry.then(|| json!({
+                "recorded_at": entry.get("recorded_at"), "surface": entry.get("surface"),
+                "receipt_sha256": entry.get("receipt_sha256"), "duration_ms": entry.get("duration_ms"),
+            }))
+        });
         match found {
-            Some(v) => {
-                matched.insert(req.clone(), v);
-            }
+            Some(v) => { matched.insert(req.clone(), v); }
             None => missing.push(req.clone()),
         }
     }
-
     let ok = chain_ok && missing.is_empty() && !required_commands.is_empty();
     json!({
-        "status": if ok { "PASS" } else { "FAIL" },
-        "chain_ok": chain_ok,
-        "chain_errors": chain_errors,
-        "ledger_path": ledger_path.to_string_lossy(),
-        "git_head": rev.git_head,
-        "git_dirty": rev.git_dirty,
-        "tree_digest": rev.tree_digest,
-        "spec_sha256": spec_sha,
-        "matched": matched,
-        "missing": missing,
+        "status": if ok { "PASS" } else { "FAIL" }, "chain_ok": chain_ok, "chain_errors": chain_errors,
+        "ledger_path": ledger_path.to_string_lossy(), "git_head": rev.git_head, "git_dirty": rev.git_dirty,
+        "tree_digest": rev.tree_digest, "spec_sha256": spec_sha, "matched": matched, "missing": missing,
     })
 }
 
 /// Verify passing clean-tree receipts bound to a specific Git commit SHA.
 pub fn verify_receipts_for_commit_sha(
-    repo_root: &Path,
-    spec: &ProjectSpec,
-    required_commands: &[String],
-    commit_sha: &str,
+    repo_root: &Path, spec: &ProjectSpec, required_commands: &[String], commit_sha: &str,
 ) -> Value {
     let ledger_path = resolve_ledger_path(repo_root, spec);
     let entries = read_receipts(&ledger_path);
     let (chain_ok, chain_errors) = verify_chain(&entries);
     let spec_sha = canonical_spec_sha256(spec);
-    let mut matched = Map::new();
-    let mut missing = Vec::new();
-
+    let (mut matched, mut missing) = (Map::new(), Vec::new());
     for req in required_commands {
-        let mut found: Option<Value> = None;
-        for entry in entries.iter().rev() {
-            if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
-                continue;
-            }
-            if entry.get("command").and_then(Value::as_str) != Some(req.as_str()) {
-                continue;
-            }
-            if entry.get("exit_code").and_then(Value::as_i64) != Some(0)
-                || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
-            {
-                continue;
-            }
-            if entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str()) {
-                continue;
-            }
-            if entry.get("git_dirty").and_then(Value::as_bool) != Some(false) {
-                continue;
-            }
-            if entry.get("git_head").and_then(Value::as_str) != Some(commit_sha) {
-                continue;
-            }
-            found = Some(json!({
-                "recorded_at": entry.get("recorded_at"),
-                "surface": entry.get("surface"),
-                "receipt_sha256": entry.get("receipt_sha256"),
-                "duration_ms": entry.get("duration_ms"),
-            }));
-            break;
-        }
+        let found = entries.iter().rev().find_map(|entry| {
+            let ok_entry = !entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+                && entry.get("command").and_then(Value::as_str) == Some(req.as_str())
+                && entry.get("exit_code").and_then(Value::as_i64) == Some(0)
+                && entry.get("outcome").and_then(Value::as_str) == Some("PASS")
+                && entry.get("spec_sha256").and_then(Value::as_str) == Some(spec_sha.as_str())
+                && entry.get("git_dirty").and_then(Value::as_bool) == Some(false)
+                && entry.get("git_head").and_then(Value::as_str) == Some(commit_sha);
+            ok_entry.then(|| json!({
+                "recorded_at": entry.get("recorded_at"), "surface": entry.get("surface"),
+                "receipt_sha256": entry.get("receipt_sha256"), "duration_ms": entry.get("duration_ms"),
+            }))
+        });
         match found {
-            Some(v) => {
-                matched.insert(req.clone(), v);
-            }
+            Some(v) => { matched.insert(req.clone(), v); }
             None => missing.push(req.clone()),
         }
     }
-
     let ok = chain_ok && missing.is_empty() && !required_commands.is_empty();
     json!({
-        "status": if ok { "PASS" } else { "FAIL" },
-        "chain_ok": chain_ok,
-        "chain_errors": chain_errors,
-        "ledger_path": ledger_path.to_string_lossy(),
-        "git_head": commit_sha,
-        "spec_sha256": spec_sha,
-        "matched": matched,
-        "missing": missing,
+        "status": if ok { "PASS" } else { "FAIL" }, "chain_ok": chain_ok, "chain_errors": chain_errors,
+        "ledger_path": ledger_path.to_string_lossy(), "git_head": commit_sha, "spec_sha256": spec_sha,
+        "matched": matched, "missing": missing,
     })
 }

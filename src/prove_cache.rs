@@ -60,19 +60,26 @@ pub fn run_timed_process(
     timeout_secs: u64,
     extra_env: &[(&str, &str)],
 ) -> ProcResult {
+    run_timed_process_duration(
+        program, args, cwd, stdin_payload, Duration::from_secs(timeout_secs.max(1)), extra_env,
+    )
+}
+
+pub fn run_timed_process_duration(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    stdin_payload: Option<&str>,
+    limit: Duration,
+    extra_env: &[(&str, &str)],
+) -> ProcResult {
+    if limit.is_zero() {
+        return ProcResult::TimedOut { stdout: String::new(), stderr: String::new() };
+    }
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    if stdin_payload.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
+    cmd.args(args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in extra_env { cmd.env(k, v); }
+    cmd.stdin(if stdin_payload.is_some() { Stdio::piped() } else { Stdio::null() });
     #[cfg(unix)]
     cmd.process_group(0);
 
@@ -105,11 +112,9 @@ pub fn run_timed_process(
         rx
     });
 
-    let limit = Duration::from_secs(timeout_secs.max(1));
     let started = Instant::now();
-    let mut timed_out = false;
-    let mut code = 1;
-    let mut ok = false;
+    let (mut timed_out, mut code, mut ok) = (false, 1, false);
+    let poll_step = Duration::from_millis(10).min(limit);
 
     loop {
         match child.try_wait() {
@@ -124,7 +129,7 @@ pub fn run_timed_process(
                     kill_process_tree(&mut child);
                     break;
                 }
-                thread::sleep(Duration::from_millis(15));
+                thread::sleep(poll_step.min(limit.saturating_sub(started.elapsed())));
             }
             Err(_) => {
                 kill_process_tree(&mut child);
@@ -135,31 +140,18 @@ pub fn run_timed_process(
 
     let mut collect_stream = |rx: Option<mpsc::Receiver<Vec<u8>>>| -> String {
         let Some(rx) = rx else { return String::new() };
-        let wait = if timed_out {
-            Duration::from_millis(100)
-        } else {
-            limit.saturating_sub(started.elapsed())
-        };
+        let wait = if timed_out { Duration::from_millis(100) } else { limit.saturating_sub(started.elapsed()) };
         match rx.recv_timeout(wait) {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !timed_out {
-                    timed_out = true;
-                    kill_process_tree(&mut child);
-                }
+                if !timed_out { timed_out = true; kill_process_tree(&mut child); }
                 String::new()
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => String::new(),
         }
     };
-    let stdout = collect_stream(out_rx);
-    let stderr = collect_stream(err_rx);
-
-    if timed_out {
-        ProcResult::TimedOut { stdout, stderr }
-    } else {
-        ProcResult::Finished { code, ok, stdout, stderr }
-    }
+    let (stdout, stderr) = (collect_stream(out_rx), collect_stream(err_rx));
+    if timed_out { ProcResult::TimedOut { stdout, stderr } } else { ProcResult::Finished { code, ok, stdout, stderr } }
 }
 
 type LeanVersionCache = Mutex<BTreeMap<(PathBuf, String), Option<String>>>;
@@ -175,17 +167,9 @@ pub struct CachedProofEntry {
 
 /// Resolve the root cache directory (`$BIRKIN_CACHE_DIR` or `~/.birkin/cache`) as an absolute path.
 pub fn default_cache_dir() -> PathBuf {
-    let raw = env::var("BIRKIN_CACHE_DIR")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".birkin").join("cache"));
-    if raw.is_absolute() {
-        raw
-    } else {
-        env::current_dir().map(|cwd| cwd.join(&raw)).unwrap_or(raw)
-    }
+    let raw = env::var("BIRKIN_CACHE_DIR").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+        .map(PathBuf::from).unwrap_or_else(|| home_dir().join(".birkin").join("cache"));
+    if raw.is_absolute() { raw } else { env::current_dir().map(|cwd| cwd.join(&raw)).unwrap_or(raw) }
 }
 
 /// Returns true unless cache is explicitly disabled via CLI flag or `BIRKIN_NO_CACHE=1`.

@@ -319,6 +319,17 @@ impl Default for TelemetrySpec {
     }
 }
 
+/// Owner-configurable fan-out limits. Every field is nullable: `null` is the
+/// owner default (unlimited direct delegation, kernel verifier floor of 2).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FanoutSpec {
+    #[serde(default)]
+    pub direct_delegation_limit: Option<u32>,
+    #[serde(default)]
+    pub plan_verifier_threshold: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSpec {
@@ -339,6 +350,8 @@ pub struct ProjectSpec {
     #[serde(default)]
     pub telemetry: TelemetrySpec,
     #[serde(default)]
+    pub fanout: FanoutSpec,
+    #[serde(default)]
     pub proofs: ProofsSpec,
     #[serde(default)]
     pub workflow: WorkflowSpec,
@@ -355,6 +368,7 @@ impl Default for ProjectSpec {
             invariants: InvariantsSpec::default(),
             semantic: SemanticSpec::default(),
             telemetry: TelemetrySpec::default(),
+            fanout: FanoutSpec::default(),
             proofs: ProofsSpec::default(),
             workflow: WorkflowSpec::default(),
         }

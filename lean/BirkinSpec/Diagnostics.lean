@@ -16,6 +16,7 @@ import BirkinSpec.OpsAdmission
 import BirkinSpec.DeliveryWorkflow
 import BirkinSpec.LoopConvergence
 import BirkinSpec.UnitConvergence
+import BirkinSpec.FanoutAdmission
 import BirkinSpec.TypographyContract
 
 namespace BirkinSpec
@@ -519,6 +520,72 @@ theorem evalUnitConvergence_admitted_eq (ev : UnitEvalEvidence) :
 theorem evalUnitConvergence_rejected_nonempty {ev : UnitEvalEvidence} (h : unitAccepted ev = false) :
     (evalUnitConvergence ev).reasons ≠ [] := by
   unfold evalUnitConvergence
+  rw [h]
+  exact finalizeVerdict_rejected_nonempty _ _
+
+/-! ## 11. Pre-Spawn Delegation & Fan-Out Admission Diagnostics -/
+
+private def evalVerifierGroupReasons (req : FanoutRequest) (vg : VerifierGroup) : List String :=
+  (if vg.verifierId.isEmpty || !vg.cardObserved then [s!"[FANOUT_VERIFIER_MISSING] Verifier card '{vg.verifierId}' was not observed on the Kanban board."] else [])
+  ++ (if !vg.statusPending then [s!"[FANOUT_VERIFIER_STALE] Verifier card '{vg.verifierId}' must be in pending ('todo'/'ready') state before worker admission."] else [])
+  ++ (if vg.verifierModel.isEmpty then [s!"[FANOUT_VERIFIER_MODEL_UNPINNED] Verifier card '{vg.verifierId}' must declare an explicitly pinned independent model."] else [])
+  ++ (if decide (vg.workers.length < effectiveMinWorkersPerVerifier req) || decide (maxWorkersPerVerifier < vg.workers.length) then
+        [s!"[FANOUT_VERIFIER_GROUP_SIZE] Verifier '{vg.verifierId}' covers {vg.workers.length} worker(s); expected {effectiveMinWorkersPerVerifier req}..={maxWorkersPerVerifier} workers per verifier."]
+      else [])
+  ++ (if !fanoutIdsUnique (vg.workers.map (fun w => w.workerId)) || !fanoutIdsUnique (vg.workers.map effectiveWorkerCardId) || vg.workers.any (fun w => effectiveWorkerCardId w == vg.verifierId) then
+        [s!"[FANOUT_VERIFIER_GROUP_IDS] Verifier '{vg.verifierId}' contains duplicate worker/card IDs or Kanban card self-reference."]
+      else [])
+  ++ (vg.workers.filterMap fun w =>
+        if workerLinkAdmitted vg w then none
+        else if !w.cardObserved || w.workerId.isEmpty then
+          some s!"[FANOUT_WORKER_CARD_MISSING] Worker card '{w.workerId}' was not observed on the Kanban board."
+        else if !w.statusLive then
+          some s!"[FANOUT_WORKER_CARD_STALE] Worker card '{w.workerId}' is not in an active/ready Kanban state."
+        else if !w.linkedParent then
+          some s!"[FANOUT_KANBAN_LINK_MISSING] Worker card '{w.workerId}' is not confirmed as a parent of verifier '{vg.verifierId}'."
+        else
+          some s!"[FANOUT_VERIFIER_NOT_INDEPENDENT] Verifier '{vg.verifierId}' does not have an independent pinned model or distinct explicit runtime from worker '{w.workerId}'.")
+
+def evalFanout (req : FanoutRequest) : Verdict :=
+  let ok := fanoutAdmitted req
+  let base := if !req.payloadWellFormed then ["[FANOUT_MALFORMED_PAYLOAD] Malformed, spoofed, or unexpected delegation payload shape."] else []
+  let surfaceReasons :=
+    match req.surface with
+    | .directDelegate =>
+      (if req.hasPeerDependency then ["[FANOUT_PEER_DEPENDENCY_FORBIDDEN] Direct delegate_task forbids explicit peer dependencies (depends_on/after/blocked_by/requires); use a structured plan and Kanban board."] else [])
+      ++ (if req.isControlAction then
+            (if req.hasSpawnPayload || req.candidateCount != 0 then ["[FANOUT_CONTROL_SPAWN_MIXED] Control actions (list/stop/steer) cannot carry spawn payloads."] else [])
+          else
+            (if !req.runtimeStateObserved then ["[FANOUT_RUNTIME_UNOBSERVED] Trusted per-parent runtime subagent state was not observed; refusing unverified spawn."] else [])
+            ++ (if req.isChildOrWorker then ["[FANOUT_NESTED_DELEGATION_FORBIDDEN] Delegated child sessions and Kanban workers cannot initiate nested fan-out."] else [])
+            ++ (if !req.hasSpawnPayload || req.candidateCount == 0 then ["[FANOUT_EMPTY_SPAWN] Direct delegate_task spawn requires at least one non-empty unit."] else [])
+            ++ (match req.directFanoutLimit with
+                  | none => []
+                  | some limit =>
+                    if req.activeCount + req.pendingCount + req.candidateCount > limit then
+                      [s!"[FANOUT_DIRECT_CAP_EXCEEDED] Direct delegate_task exceeds the configured per-parent cap of {limit} concurrent units (active={req.activeCount}, pending={req.pendingCount}, candidate={req.candidateCount}). Raise the owner limit or route 3+ parallel workers through a structured plan with Kanban verifiers (note: initial admission never proves review)."]
+                    else []))
+    | .structuredPlan =>
+      (if !fanoutIdsUnique req.waveWorkerIds || !req.waveWorkerIds.all (fun wid => !wid.isEmpty) then
+         ["[FANOUT_WAVE_IDS_INVALID] Plan active wave worker IDs must be non-empty and distinct."]
+       else [])
+      ++ (if req.waveWorkerIds.length < minPlanVerifierWave then []
+          else
+            (if req.noReceiptBypass then ["[FANOUT_NO_RECEIPT_BYPASS] 3+ worker fan-out admission forbids --no-receipt or disabled telemetry because mandatory review obligations must be durably recorded."] else [])
+            ++ (if !req.kanbanObserved then ["[FANOUT_KANBAN_UNOBSERVED] 3+ active plan workers require verified Kanban card and verifier-link observations (initial admission never proves review)."] else [])
+            ++ (if !planVerifierCoverageExact req.waveWorkerIds req.verifierGroups then
+                  ["[FANOUT_VERIFIER_COVERAGE_INVALID] Active wave workers require disjoint, complete, exact coverage by confirmed Kanban verifiers."]
+                else [])
+            ++ (req.verifierGroups.foldr (fun vg acc => evalVerifierGroupReasons req vg ++ acc) []))
+  finalizeVerdict ok (base ++ surfaceReasons) "[FANOUT_KERNEL_CONTRACT] Request failed BirkinSpec.fanoutAdmitted"
+
+theorem evalFanout_admitted_eq (req : FanoutRequest) :
+    (evalFanout req).admitted = fanoutAdmitted req :=
+  finalizeVerdict_admitted _ _ _
+
+theorem evalFanout_rejected_nonempty {req : FanoutRequest} (h : fanoutAdmitted req = false) :
+    (evalFanout req).reasons ≠ [] := by
+  unfold evalFanout
   rw [h]
   exact finalizeVerdict_rejected_nonempty _ _
 

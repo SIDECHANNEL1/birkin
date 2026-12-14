@@ -21,6 +21,7 @@ _FLOW_KV_RE = re.compile(r"([a-zA-Z0-9_]+)\s*:\s*(-?\d+)")
 _PATH_TOOLS = frozenset({"write_file", "patch", "read_file", "edit_file", "Write", "Edit", "MultiEdit"})
 _CMD_TOOLS = frozenset({"terminal", "bash", "run_command"})
 _FAIL_STATUSES = frozenset({"error", "failed", "blocked", "rejected", "timeout"})
+_REDACTED_STAGNATION_KEYS = frozenset({"goal", "prompt", "tasks", "context", "system_prompt", "message", "content"})
 
 
 def _apply_autonomy_mapping(mapping: dict[str, Any]) -> tuple[int, int, int]:
@@ -152,15 +153,58 @@ def _normalize_stagnation_target(tool_name: str, args: Any) -> tuple[str, str]:
                 stable = _WS_RE.sub(" ", _ISO_TS_RE.sub("<ts>", raw)).strip()
                 disp_raw = _WS_RE.sub(" ", _HEX_RE.sub("<hex>", _ISO_TS_RE.sub("<ts>", raw))).strip()
                 return (stable, _escape_single_line(disp_raw, 120))
+        if tool_name == "delegate_task":
+            raw_act = parsed.get("action")
+            if raw_act is None:
+                act = "spawn"
+            elif isinstance(raw_act, str):
+                norm_act = raw_act.strip().lower()
+                act = "spawn" if norm_act in ("", "spawn") else (norm_act if norm_act in ("list", "steer", "stop") else "invalid")
+            else:
+                act = "invalid"
+            raw_tasks = parsed.get("tasks")
+            has_goal = isinstance(parsed.get("goal"), str) and bool(parsed.get("goal", "").strip())
+            if isinstance(raw_tasks, list):
+                cnt = len(raw_tasks) if raw_tasks else (1 if has_goal else 0)
+            elif isinstance(raw_tasks, str):
+                try:
+                    dec = json.loads(raw_tasks)
+                    cnt = (len(dec) if dec else (1 if has_goal else 0)) if isinstance(dec, list) else -1
+                except Exception:
+                    cnt = -1
+            elif raw_tasks is None:
+                cnt = 1 if has_goal else 0
+            else:
+                cnt = -1
+            shape = f"action={act},units={cnt}"
+            try:
+                arg_digest = hashlib.sha256(
+                    json.dumps(parsed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="replace")
+                ).hexdigest()[:16]
+            except Exception:
+                arg_digest = "unhashable"
+            return (f"{shape}:{arg_digest}", shape)
         for key in ("path", "file_path", "command", "cmd", "url", "query", "name", "task_id"):
             val = parsed.get(key)
             if isinstance(val, str) and val.strip():
                 stable = _WS_RE.sub(" ", val.strip())
                 return (stable, _escape_single_line(stable, 120))
-        if parsed:
-            compact = json.dumps(parsed, sort_keys=True, ensure_ascii=False)
-            stable = _WS_RE.sub(" ", compact)
-            return (stable, _escape_single_line(stable, 120))
+        sanitized = {k: v for k, v in parsed.items() if str(k) not in _REDACTED_STAGNATION_KEYS}
+        priv_digest = ""
+        if len(sanitized) != len(parsed):
+            try:
+                priv_digest = ":" + hashlib.sha256(
+                    json.dumps(parsed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="replace")
+                ).hexdigest()[:16]
+            except Exception:
+                priv_digest = ":unhashable"
+        if sanitized:
+            compact = json.dumps(sanitized, sort_keys=True, ensure_ascii=False)
+            disp = _escape_single_line(_WS_RE.sub(" ", compact), 120)
+            return (disp + priv_digest, disp)
+        if priv_digest:
+            disp = _escape_single_line(tool_name or "tool", 120)
+            return (f"{tool_name or 'tool'}{priv_digest}", disp)
     return (tool_name or "tool", _escape_single_line(tool_name or "tool", 120))
 
 
