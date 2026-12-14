@@ -525,12 +525,12 @@ theorem evalUnitConvergence_rejected_nonempty {ev : UnitEvalEvidence} (h : unitA
 
 /-! ## 11. Pre-Spawn Delegation & Fan-Out Admission Diagnostics -/
 
-private def evalVerifierGroupReasons (vg : VerifierGroup) : List String :=
+private def evalVerifierGroupReasons (req : FanoutRequest) (vg : VerifierGroup) : List String :=
   (if vg.verifierId.isEmpty || !vg.cardObserved then [s!"[FANOUT_VERIFIER_MISSING] Verifier card '{vg.verifierId}' was not observed on the Kanban board."] else [])
   ++ (if !vg.statusPending then [s!"[FANOUT_VERIFIER_STALE] Verifier card '{vg.verifierId}' must be in pending ('todo'/'ready') state before worker admission."] else [])
   ++ (if vg.verifierModel.isEmpty then [s!"[FANOUT_VERIFIER_MODEL_UNPINNED] Verifier card '{vg.verifierId}' must declare an explicitly pinned independent model."] else [])
-  ++ (if decide (vg.workers.length < minWorkersPerVerifier) || decide (maxWorkersPerVerifier < vg.workers.length) then
-        [s!"[FANOUT_VERIFIER_GROUP_SIZE] Verifier '{vg.verifierId}' covers {vg.workers.length} worker(s); expected 2..=4 workers per verifier."]
+  ++ (if decide (vg.workers.length < effectiveMinWorkersPerVerifier req) || decide (maxWorkersPerVerifier < vg.workers.length) then
+        [s!"[FANOUT_VERIFIER_GROUP_SIZE] Verifier '{vg.verifierId}' covers {vg.workers.length} worker(s); expected {effectiveMinWorkersPerVerifier req}..={maxWorkersPerVerifier} workers per verifier."]
       else [])
   ++ (if !fanoutIdsUnique (vg.workers.map (fun w => w.workerId)) || !fanoutIdsUnique (vg.workers.map effectiveWorkerCardId) || vg.workers.any (fun w => effectiveWorkerCardId w == vg.verifierId) then
         [s!"[FANOUT_VERIFIER_GROUP_IDS] Verifier '{vg.verifierId}' contains duplicate worker/card IDs or Kanban card self-reference."]
@@ -559,9 +559,12 @@ def evalFanout (req : FanoutRequest) : Verdict :=
             (if !req.runtimeStateObserved then ["[FANOUT_RUNTIME_UNOBSERVED] Trusted per-parent runtime subagent state was not observed; refusing unverified spawn."] else [])
             ++ (if req.isChildOrWorker then ["[FANOUT_NESTED_DELEGATION_FORBIDDEN] Delegated child sessions and Kanban workers cannot initiate nested fan-out."] else [])
             ++ (if !req.hasSpawnPayload || req.candidateCount == 0 then ["[FANOUT_EMPTY_SPAWN] Direct delegate_task spawn requires at least one non-empty unit."] else [])
-            ++ (if req.activeCount + req.pendingCount + req.candidateCount > maxDirectFanout then
-                  [s!"[FANOUT_DIRECT_CAP_EXCEEDED] Direct delegate_task exceeds per-parent cap of {maxDirectFanout} concurrent units (active={req.activeCount}, pending={req.pendingCount}, candidate={req.candidateCount}). Route 3+ parallel workers through a structured plan with Kanban verifiers (note: initial admission never proves review)."]
-                else []))
+            ++ (match req.directFanoutLimit with
+                  | none => []
+                  | some limit =>
+                    if req.activeCount + req.pendingCount + req.candidateCount > limit then
+                      [s!"[FANOUT_DIRECT_CAP_EXCEEDED] Direct delegate_task exceeds the configured per-parent cap of {limit} concurrent units (active={req.activeCount}, pending={req.pendingCount}, candidate={req.candidateCount}). Raise the owner limit or route 3+ parallel workers through a structured plan with Kanban verifiers (note: initial admission never proves review)."]
+                    else []))
     | .structuredPlan =>
       (if !fanoutIdsUnique req.waveWorkerIds || !req.waveWorkerIds.all (fun wid => !wid.isEmpty) then
          ["[FANOUT_WAVE_IDS_INVALID] Plan active wave worker IDs must be non-empty and distinct."]
@@ -573,7 +576,7 @@ def evalFanout (req : FanoutRequest) : Verdict :=
             ++ (if !planVerifierCoverageExact req.waveWorkerIds req.verifierGroups then
                   ["[FANOUT_VERIFIER_COVERAGE_INVALID] Active wave workers require disjoint, complete, exact coverage by confirmed Kanban verifiers."]
                 else [])
-            ++ (req.verifierGroups.foldr (fun vg acc => evalVerifierGroupReasons vg ++ acc) []))
+            ++ (req.verifierGroups.foldr (fun vg acc => evalVerifierGroupReasons req vg ++ acc) []))
   finalizeVerdict ok (base ++ surfaceReasons) "[FANOUT_KERNEL_CONTRACT] Request failed BirkinSpec.fanoutAdmitted"
 
 theorem evalFanout_admitted_eq (req : FanoutRequest) :

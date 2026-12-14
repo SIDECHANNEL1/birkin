@@ -236,7 +236,8 @@ fn cli_hook_pre_tool_delegate_task_authenticates_allow_and_blocks_violations() {
 
     let rt_full = json!({
         "session_id": "parent_s1", "active_count": 1, "pending_count": 1,
-        "is_child_or_worker": false, "runtime_state_observed": true
+        "is_child_or_worker": false, "runtime_state_observed": true,
+        "direct_delegation_limit": 2
     })
     .to_string();
     for (stdin_payload, env_val) in [

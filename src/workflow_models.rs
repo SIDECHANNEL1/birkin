@@ -547,6 +547,14 @@ pub struct KernelFanoutRequest {
     pub kanban_observed: bool,
     pub wave_worker_ids: Vec<String>,
     pub verifier_groups: Vec<KernelVerifierGroup>,
+    /// Per-request direct-delegation cap. `None` (owner default) admits unlimited
+    /// concurrent spawns; `Some(n)` bounds `active + pending + candidate` by `n`.
+    #[serde(default)]
+    pub direct_delegation_limit: Option<u32>,
+    /// Optional upward override of the per-verifier worker floor. `None` keeps the
+    /// kernel floor (2); values below it are clamped up by the kernel.
+    #[serde(default)]
+    pub plan_verifier_threshold: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -562,6 +570,12 @@ pub struct DelegateRuntimeEnvelope {
     pub structural_input: bool,
     #[serde(default)]
     pub request_id: Option<String>,
+    /// Absent or `null` means the owner default: unlimited direct delegation.
+    #[serde(default)]
+    pub direct_delegation_limit: Option<u32>,
+    /// Absent or `null` keeps the kernel per-verifier worker floor.
+    #[serde(default)]
+    pub plan_verifier_threshold: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

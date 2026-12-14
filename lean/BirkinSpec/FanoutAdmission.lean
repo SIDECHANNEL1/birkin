@@ -9,15 +9,20 @@
      dependency) are admitted even when concurrent slots are full, while control calls
      smuggling spawn payloads fail closed.
   3. Direct `delegate_task` spawns require observed runtime state, non-child/non-worker
-     caller context, positive candidate count, and `active + pending + candidate ≤ 2`
-     per parent session.
+     caller context, positive candidate count, and a non-exceeded delegation limit:
+     `active + pending + candidate ≤ n` when the request pins a finite limit `some n`,
+     and no occupancy bound at all when the request carries `none` (owner default =
+     unlimited). A finite limit stays expressible for constrained (non-owner) callers.
   4. Structured plan waves with `< 3` distinct active implementers (`in_progress` plus
      candidate) admit without counting sequential `ready` backlogs.
   5. Structured plan waves with `3+` distinct active implementers reject `--no-receipt`
      bypasses and unobserved Kanban boards, require disjoint and complete verifier-group
-     coverage over `2..=4` workers per confirmed pending verifier card with a pinned
-     independent model (distinct model or distinct explicit runtime), and latch mandatory
-     post-execution review (`fanoutRequiresReview = true`).
+     coverage over `effectiveMinWorkersPerVerifier ..= 4` workers per confirmed pending
+     verifier card with a pinned independent model (distinct model or distinct explicit
+     runtime), and latch mandatory post-execution review (`fanoutRequiresReview = true`).
+     The per-verifier worker floor is owner-configurable upward only: a request may pin
+     `planVerifierThreshold := some n`, but the kernel floor `minWorkersPerVerifier`
+     always dominates (`n` below the floor is clamped up, never weakened).
   6. A passed initial admission never proves review (`initialAdmissionProvesReview = false`).
 -/
 
@@ -28,7 +33,6 @@ inductive FanoutSurface where
   | structuredPlan
   deriving DecidableEq, Repr
 
-def maxDirectFanout : Nat := 2
 def minPlanVerifierWave : Nat := 3
 def minWorkersPerVerifier : Nat := 2
 def maxWorkersPerVerifier : Nat := 4
@@ -70,6 +74,14 @@ structure FanoutRequest where
   kanbanObserved       : Bool
   waveWorkerIds        : List String
   verifierGroups       : List VerifierGroup
+  /-- Optional per-request direct-delegation limit. `none` (the default) admits an
+      unbounded number of concurrent spawns; `some n` bounds `active + pending +
+      candidate` by `n`. The owner configuration leaves this unset. -/
+  directFanoutLimit    : Option Nat := none
+  /-- Optional upward override of the per-verifier worker floor. `none` (the default)
+      keeps `minWorkersPerVerifier`; `some n` raises the effective floor to
+      `max minWorkersPerVerifier n`, so a request can never weaken it. -/
+  planVerifierThreshold : Option Nat := none
   deriving DecidableEq, Repr
 
 def fanoutIdsUniqueAux (seen : List String) : List String → Bool
@@ -81,6 +93,14 @@ def fanoutIdsUnique (xs : List String) : Bool :=
 
 def fanoutStrDistinct (a b : String) : Bool :=
   (!a.isEmpty) && (!b.isEmpty) && (a != b)
+
+def effectiveMinWorkersPerVerifier (req : FanoutRequest) : Nat :=
+  max minWorkersPerVerifier (req.planVerifierThreshold.getD 0)
+
+def directFanoutWithinLimit (req : FanoutRequest) : Bool :=
+  match req.directFanoutLimit with
+  | none => true
+  | some limit => decide (req.activeCount + req.pendingCount + req.candidateCount ≤ limit)
 
 def workerIndependentOfVerifier (vg : VerifierGroup) (w : FanoutWorkerLink) : Bool :=
   (!vg.verifierModel.isEmpty)
@@ -94,12 +114,12 @@ def workerLinkAdmitted (vg : VerifierGroup) (w : FanoutWorkerLink) : Bool :=
   && w.linkedParent
   && workerIndependentOfVerifier vg w
 
-def verifierGroupAdmitted (vg : VerifierGroup) : Bool :=
+def verifierGroupAdmitted (req : FanoutRequest) (vg : VerifierGroup) : Bool :=
   (!vg.verifierId.isEmpty)
   && vg.cardObserved
   && vg.statusPending
   && (!vg.verifierModel.isEmpty)
-  && decide (minWorkersPerVerifier ≤ vg.workers.length)
+  && decide (effectiveMinWorkersPerVerifier req ≤ vg.workers.length)
   && decide (vg.workers.length ≤ maxWorkersPerVerifier)
   && fanoutIdsUnique (vg.workers.map (fun w => w.workerId))
   && fanoutIdsUnique (vg.workers.map effectiveWorkerCardId)
@@ -134,7 +154,7 @@ def directDelegateAdmitted (req : FanoutRequest) : Bool :=
         && (!req.isChildOrWorker)
         && req.hasSpawnPayload
         && decide (0 < req.candidateCount)
-        && decide (req.activeCount + req.pendingCount + req.candidateCount ≤ maxDirectFanout))
+        && directFanoutWithinLimit req)
 
 def structuredPlanAdmitted (req : FanoutRequest) : Bool :=
   req.payloadWellFormed
@@ -146,7 +166,7 @@ def structuredPlanAdmitted (req : FanoutRequest) : Bool :=
         (!req.noReceiptBypass)
         && req.kanbanObserved
         && planVerifierCoverageExact req.waveWorkerIds req.verifierGroups
-        && req.verifierGroups.all verifierGroupAdmitted)
+        && req.verifierGroups.all (verifierGroupAdmitted req))
 
 def fanoutAdmitted (req : FanoutRequest) : Bool :=
   match req.surface with
@@ -204,18 +224,19 @@ theorem fanoutAdmitted_direct_unobserved_runtime_false (req : FanoutRequest)
     fanoutAdmitted req = false := by
   simp [fanoutAdmitted, directDelegateAdmitted, hs, hctrl, hobs]
 
-theorem fanoutAdmitted_direct_exceeds_two_false (req : FanoutRequest)
+theorem fanoutAdmitted_direct_exceeds_limit_false (req : FanoutRequest) (limit : Nat)
     (hs : req.surface = .directDelegate)
     (hctrl : req.isControlAction = false)
-    (hgt : maxDirectFanout < req.activeCount + req.pendingCount + req.candidateCount) :
+    (hlim : req.directFanoutLimit = some limit)
+    (hgt : limit < req.activeCount + req.pendingCount + req.candidateCount) :
     fanoutAdmitted req = false := by
-  have hnot : ¬(req.activeCount + req.pendingCount + req.candidateCount ≤ maxDirectFanout) := by
+  have hnot : ¬(req.activeCount + req.pendingCount + req.candidateCount ≤ limit) := by
     omega
-  have hd : decide (req.activeCount + req.pendingCount + req.candidateCount ≤ maxDirectFanout) = false :=
+  have hd : decide (req.activeCount + req.pendingCount + req.candidateCount ≤ limit) = false :=
     decide_eq_false hnot
-  simp [fanoutAdmitted, directDelegateAdmitted, hs, hctrl, hd]
+  simp [fanoutAdmitted, directDelegateAdmitted, directFanoutWithinLimit, hs, hctrl, hlim, hd]
 
-theorem fanoutAdmitted_direct_within_two_ok (req : FanoutRequest)
+theorem fanoutAdmitted_direct_within_limit_ok (req : FanoutRequest) (limit : Nat)
     (hs : req.surface = .directDelegate)
     (hwf : req.payloadWellFormed = true)
     (hctrl : req.isControlAction = false)
@@ -224,36 +245,77 @@ theorem fanoutAdmitted_direct_within_two_ok (req : FanoutRequest)
     (hobs : req.runtimeStateObserved = true)
     (hparent : req.isChildOrWorker = false)
     (hpos : 0 < req.candidateCount)
-    (hle : req.activeCount + req.pendingCount + req.candidateCount ≤ maxDirectFanout) :
+    (hlim : req.directFanoutLimit = some limit)
+    (hle : req.activeCount + req.pendingCount + req.candidateCount ≤ limit) :
     fanoutAdmitted req = true := by
   have hd1 : decide (0 < req.candidateCount) = true := decide_eq_true hpos
-  have hd2 : decide (req.activeCount + req.pendingCount + req.candidateCount ≤ maxDirectFanout) = true :=
+  have hd2 : decide (req.activeCount + req.pendingCount + req.candidateCount ≤ limit) = true :=
     decide_eq_true hle
-  simp [fanoutAdmitted, directDelegateAdmitted, hs, hwf, hctrl, hspawn, hnopeer, hobs, hparent, hd1, hd2]
+  simp [fanoutAdmitted, directDelegateAdmitted, directFanoutWithinLimit, hs, hwf, hctrl, hspawn,
+    hnopeer, hobs, hparent, hd1, hlim, hd2]
 
-theorem verifierGroupAdmitted_too_few_workers_false (vg : VerifierGroup)
-    (hlt : vg.workers.length < minWorkersPerVerifier) :
-    verifierGroupAdmitted vg = false := by
-  have hnot : ¬(minWorkersPerVerifier ≤ vg.workers.length) := by omega
-  have hd : decide (minWorkersPerVerifier ≤ vg.workers.length) = false := decide_eq_false hnot
+theorem fanoutAdmitted_direct_unlimited_ok (req : FanoutRequest)
+    (hs : req.surface = .directDelegate)
+    (hwf : req.payloadWellFormed = true)
+    (hctrl : req.isControlAction = false)
+    (hspawn : req.hasSpawnPayload = true)
+    (hnopeer : req.hasPeerDependency = false)
+    (hobs : req.runtimeStateObserved = true)
+    (hparent : req.isChildOrWorker = false)
+    (hpos : 0 < req.candidateCount)
+    (hlim : req.directFanoutLimit = none) :
+    fanoutAdmitted req = true := by
+  have hd1 : decide (0 < req.candidateCount) = true := decide_eq_true hpos
+  simp [fanoutAdmitted, directDelegateAdmitted, directFanoutWithinLimit, hs, hwf, hctrl, hspawn,
+    hnopeer, hobs, hparent, hd1, hlim]
+
+theorem effectiveMinWorkersPerVerifier_ge_floor (req : FanoutRequest) :
+    minWorkersPerVerifier ≤ effectiveMinWorkersPerVerifier req :=
+  Nat.le_max_left _ _
+
+theorem effectiveMinWorkersPerVerifier_override (req : FanoutRequest) (n : Nat)
+    (hfloor : minWorkersPerVerifier ≤ n)
+    (hthr : req.planVerifierThreshold = some n) :
+    effectiveMinWorkersPerVerifier req = n := by
+  unfold effectiveMinWorkersPerVerifier
+  rw [hthr]
+  exact Nat.max_eq_right hfloor
+
+theorem verifierGroupAdmitted_below_floor_false (req : FanoutRequest) (vg : VerifierGroup)
+    (hlt : vg.workers.length < effectiveMinWorkersPerVerifier req) :
+    verifierGroupAdmitted req vg = false := by
+  have hnot : ¬(effectiveMinWorkersPerVerifier req ≤ vg.workers.length) := by omega
+  have hd : decide (effectiveMinWorkersPerVerifier req ≤ vg.workers.length) = false :=
+    decide_eq_false hnot
   simp [verifierGroupAdmitted, hd]
 
-theorem verifierGroupAdmitted_too_many_workers_false (vg : VerifierGroup)
+theorem verifierGroupAdmitted_threshold_override_below_false (req : FanoutRequest)
+    (vg : VerifierGroup) (n : Nat)
+    (hfloor : minWorkersPerVerifier ≤ n)
+    (hthr : req.planVerifierThreshold = some n)
+    (hlt : vg.workers.length < n) :
+    verifierGroupAdmitted req vg = false := by
+  have heff : effectiveMinWorkersPerVerifier req = n :=
+    effectiveMinWorkersPerVerifier_override req n hfloor hthr
+  have hlt' : vg.workers.length < effectiveMinWorkersPerVerifier req := by rw [heff]; exact hlt
+  exact verifierGroupAdmitted_below_floor_false req vg hlt'
+
+theorem verifierGroupAdmitted_too_many_workers_false (req : FanoutRequest) (vg : VerifierGroup)
     (hgt : maxWorkersPerVerifier < vg.workers.length) :
-    verifierGroupAdmitted vg = false := by
+    verifierGroupAdmitted req vg = false := by
   have hnot : ¬(vg.workers.length ≤ maxWorkersPerVerifier) := by omega
   have hd : decide (vg.workers.length ≤ maxWorkersPerVerifier) = false := decide_eq_false hnot
   simp [verifierGroupAdmitted, hd]
 
-theorem verifierGroupAdmitted_unpinned_model_false (vg : VerifierGroup)
+theorem verifierGroupAdmitted_unpinned_model_false (req : FanoutRequest) (vg : VerifierGroup)
     (hempty : vg.verifierModel.isEmpty = true) :
-    verifierGroupAdmitted vg = false := by
+    verifierGroupAdmitted req vg = false := by
   simp [verifierGroupAdmitted, hempty]
 
-theorem verifierGroupAdmitted_unindependent_worker_false {vg : VerifierGroup}
+theorem verifierGroupAdmitted_unindependent_worker_false (req : FanoutRequest) {vg : VerifierGroup}
     {w : FanoutWorkerLink} (hmem : w ∈ vg.workers)
     (hind : workerIndependentOfVerifier vg w = false) :
-    verifierGroupAdmitted vg = false := by
+    verifierGroupAdmitted req vg = false := by
   unfold verifierGroupAdmitted
   cases hall : vg.workers.all (workerLinkAdmitted vg) with
   | false => simp
@@ -361,7 +423,7 @@ def sampleSharedCardWithinGroupWave : FanoutRequest :=
   }
 
 theorem fanoutAdmitted_plan_shared_card_within_group_false :
-    (verifierGroupAdmitted sampleSharedCardWithinGroupGroup == false
+    (verifierGroupAdmitted sampleSharedCardWithinGroupWave sampleSharedCardWithinGroupGroup == false
      && planVerifierCoverageExact sampleSharedCardWithinGroupWave.waveWorkerIds sampleSharedCardWithinGroupWave.verifierGroups == false
      && fanoutAdmitted sampleSharedCardWithinGroupWave == false) = true := by
   decide
@@ -393,7 +455,7 @@ def sampleSharedCardAcrossGroupsWave : FanoutRequest :=
   }
 
 theorem fanoutAdmitted_plan_shared_card_across_groups_false :
-    (sampleSharedCardAcrossGroupsWave.verifierGroups.all verifierGroupAdmitted == true
+    (sampleSharedCardAcrossGroupsWave.verifierGroups.all (verifierGroupAdmitted sampleSharedCardAcrossGroupsWave) == true
      && planVerifierCoverageExact sampleSharedCardAcrossGroupsWave.waveWorkerIds sampleSharedCardAcrossGroupsWave.verifierGroups == false
      && fanoutAdmitted sampleSharedCardAcrossGroupsWave == false) = true := by
   decide
@@ -424,9 +486,62 @@ def sampleMultiGroupDistinctCardsWave : FanoutRequest :=
   }
 
 theorem fanoutAdmitted_plan_multi_group_distinct_cards_ok :
-    (sampleMultiGroupDistinctCardsWave.verifierGroups.all verifierGroupAdmitted == true
+    (sampleMultiGroupDistinctCardsWave.verifierGroups.all (verifierGroupAdmitted sampleMultiGroupDistinctCardsWave) == true
      && planVerifierCoverageExact sampleMultiGroupDistinctCardsWave.waveWorkerIds sampleMultiGroupDistinctCardsWave.verifierGroups == true
      && fanoutAdmitted sampleMultiGroupDistinctCardsWave == true) = true := by
+  decide
+
+def sampleUnlimitedWideDelegate : FanoutRequest :=
+  { sampleVerifiedThreeWorkerWave with
+    surface := .directDelegate
+    isControlAction := false
+    activeCount := 4
+    pendingCount := 3
+    candidateCount := 5
+    waveWorkerIds := []
+    verifierGroups := []
+    directFanoutLimit := none
+  }
+
+theorem fanoutAdmitted_direct_unlimited_wide_ok :
+    fanoutAdmitted sampleUnlimitedWideDelegate = true := by
+  decide
+
+theorem fanoutAdmitted_direct_finite_limit_two_rejects_wide :
+    fanoutAdmitted { sampleUnlimitedWideDelegate with directFanoutLimit := some 2 } = false := by
+  decide
+
+theorem fanoutAdmitted_direct_finite_limit_twelve_admits_wide :
+    fanoutAdmitted { sampleUnlimitedWideDelegate with directFanoutLimit := some 12 } = true := by
+  decide
+
+def sampleRaisedVerifierThresholdWave : FanoutRequest :=
+  { sampleVerifiedThreeWorkerWave with planVerifierThreshold := some 4 }
+
+theorem fanoutAdmitted_plan_raised_threshold_false :
+    fanoutAdmitted sampleRaisedVerifierThresholdWave = false := by
+  decide
+
+def sampleSingleWorkerVerifierGroup : VerifierGroup :=
+  { verifierId := "t_v1"
+  , cardObserved := true
+  , statusPending := true
+  , verifierModel := "model-verifier"
+  , verifierRuntime := ""
+  , workers :=
+      [ { workerId := "t_w1", cardObserved := true, statusLive := true, linkedParent := true, workerModel := "model-worker", workerRuntime := "" } ]
+  }
+
+def sampleFloorClampedWave : FanoutRequest :=
+  { sampleVerifiedThreeWorkerWave with
+    waveWorkerIds := ["t_w1"]
+    verifierGroups := [sampleSingleWorkerVerifierGroup]
+    planVerifierThreshold := some 1
+  }
+
+theorem fanoutAdmitted_plan_threshold_below_floor_clamped_false :
+    (effectiveMinWorkersPerVerifier sampleFloorClampedWave = minWorkersPerVerifier
+     && verifierGroupAdmitted sampleFloorClampedWave sampleSingleWorkerVerifierGroup = false) = true := by
   decide
 
 theorem initialAdmissionProvesReview_always_false (req : FanoutRequest)

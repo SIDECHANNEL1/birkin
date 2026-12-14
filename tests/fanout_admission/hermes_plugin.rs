@@ -264,6 +264,9 @@ kanban_flag = False
 
     let mut cmd = Command::new(find_python3_abs());
     cmd.env("HERMES_HOME", &hermes_home).env("BIRKIN_POLICY_PATH", &policy_path).env_remove("BIRKIN_KERNEL_BIN");
+    // Pin a finite direct-delegation cap so the reservation/queue-debt assertions stay meaningful:
+    // the owner default is unlimited, constrained callers express a cap through this env.
+    cmd.env("BIRKIN_FANOUT_DIRECT_LIMIT", "2");
     for k in ["HERMES_SUBAGENT", "HERMES_KANBAN_TASK", "HERMES_KANBAN_TASK_ID", "SIBYL_DB_TASK_ID", "HERMES_DELEGATED_CHILD", "HERMES_PARENT_SESSION_ID", "HERMES_ONESHOT", "BIRKIN_AGENT_ROLE", "PYTHONPATH"] {
         cmd.env_remove(k);
     }
@@ -563,6 +566,8 @@ assert rw_n7_meta is not None and '{"kind": "alert"}' in rw_n7_meta and sec_c1 n
 
     let mut cmd = Command::new(find_python3_abs());
     cmd.env("HERMES_HOME", &hermes_home).env("BIRKIN_POLICY_PATH", &policy_path).env_remove("BIRKIN_KERNEL_BIN");
+    // R7 reconciliation asserts capacity blocking, so pin the finite (non-owner) cap of 2.
+    cmd.env("BIRKIN_FANOUT_DIRECT_LIMIT", "2");
     for k in ["HERMES_SUBAGENT", "HERMES_KANBAN_TASK", "HERMES_KANBAN_TASK_ID", "SIBYL_DB_TASK_ID", "HERMES_DELEGATED_CHILD", "HERMES_PARENT_SESSION_ID", "HERMES_ONESHOT", "BIRKIN_AGENT_ROLE", "PYTHONPATH"] {
         cmd.env_remove(k);
     }

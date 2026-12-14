@@ -1,4 +1,4 @@
-use crate::common::{direct_req, vgroup, worker_link, worker_link_card};
+use crate::common::{direct_req, vgroup, with_direct_limit, worker_link, worker_link_card};
 use birkin::fanout_contract::{
     canonical_repo_plan_keys, certify_fanout, certify_unit_admit_triple, check_review_no_substitution,
     eval_fanout, identities_match_canonical, is_live_kanban_worker_status, FanoutReviewObligation,
@@ -25,10 +25,10 @@ fn kernel_fanout_admit_and_certify_positive_and_negative_matrix() {
     assert!(certify_fanout(&direct_req(true, false, true, false, true, false, 1, 0, 1), None).unwrap().certified);
 
     for bad in [
-        direct_req(true, false, true, false, true, false, 0, 0, 3),
-        direct_req(true, false, true, false, true, false, 2, 0, 1),
-        direct_req(true, false, true, false, true, false, 1, 1, 1),
-        direct_req(true, false, true, false, true, false, 0, 2, 1),
+        with_direct_limit(direct_req(true, false, true, false, true, false, 0, 0, 3), Some(2)),
+        with_direct_limit(direct_req(true, false, true, false, true, false, 2, 0, 1), Some(2)),
+        with_direct_limit(direct_req(true, false, true, false, true, false, 1, 1, 1), Some(2)),
+        with_direct_limit(direct_req(true, false, true, false, true, false, 0, 2, 1), Some(2)),
         direct_req(true, false, true, true, true, false, 0, 0, 1),
         direct_req(true, false, true, false, true, true, 0, 0, 1),
         direct_req(true, false, true, false, false, false, 0, 0, 1),
@@ -37,7 +37,33 @@ fn kernel_fanout_admit_and_certify_positive_and_negative_matrix() {
         let res = eval_fanout(&bad).unwrap();
         assert!(!res.verdict.admitted && !res.verdict.reasons.is_empty());
     }
-    assert!(!certify_fanout(&direct_req(true, false, true, false, true, false, 2, 0, 1), None).unwrap().certified);
+    assert!(!certify_fanout(
+        &with_direct_limit(direct_req(true, false, true, false, true, false, 2, 0, 1), Some(2)),
+        None
+    )
+    .unwrap()
+    .certified);
+
+    // Owner default (unset limit) admits wide direct fan-out; a finite limit still caps it,
+    // and the per-request limit round-trips through the certificate.
+    for (a, p, c) in [(0, 0, 5), (3, 2, 4), (4, 3, 5)] {
+        let unlimited = eval_fanout(&direct_req(true, false, true, false, true, false, a, p, c)).unwrap();
+        assert!(unlimited.verdict.admitted, "unlimited must admit {a}+{p}+{c}");
+        assert!(!unlimited.verdict.reasons.iter().any(|r| r.contains("[FANOUT_DIRECT_CAP_EXCEEDED]")));
+        let capped = eval_fanout(&with_direct_limit(
+            direct_req(true, false, true, false, true, false, a, p, c),
+            Some(2),
+        ))
+        .unwrap();
+        assert!(!capped.verdict.admitted, "limit 2 must reject {a}+{p}+{c}");
+        assert!(capped.verdict.reasons.iter().any(|r| r.contains("[FANOUT_DIRECT_CAP_EXCEEDED]")));
+    }
+    let finite_ok = with_direct_limit(direct_req(true, false, true, false, true, false, 2, 0, 1), Some(3));
+    assert!(eval_fanout(&finite_ok).unwrap().verdict.admitted);
+    assert!(certify_fanout(&finite_ok, None).unwrap().certified);
+    assert!(certify_fanout(&direct_req(true, false, true, false, true, false, 4, 0, 5), None)
+        .unwrap()
+        .certified);
 
     let plan_two = KernelFanoutRequest {
         surface: "structured_plan".into(),
@@ -54,6 +80,8 @@ fn kernel_fanout_admit_and_certify_positive_and_negative_matrix() {
         kanban_observed: false,
         wave_worker_ids: vec!["w1".into(), "w2".into()],
         verifier_groups: Vec::new(),
+        direct_delegation_limit: None,
+        plan_verifier_threshold: None,
     };
     let v_p2 = eval_fanout(&plan_two).unwrap();
     assert!(v_p2.verdict.admitted && !v_p2.require_review_on_evaluate);
@@ -173,6 +201,15 @@ fn kernel_fanout_admit_and_certify_positive_and_negative_matrix() {
     };
     assert!(eval_fanout(&plan_six).unwrap().verdict.admitted);
 
+    // Owner-configurable verifier floor: a raised threshold rejects an under-sized group,
+    // while anything below the kernel floor is clamped up and cannot weaken admission.
+    let mut raised_floor = plan_three.clone();
+    raised_floor.plan_verifier_threshold = Some(4);
+    assert!(!eval_fanout(&raised_floor).unwrap().verdict.admitted);
+    let mut clamped_floor = plan_three.clone();
+    clamped_floor.plan_verifier_threshold = Some(1);
+    assert!(eval_fanout(&clamped_floor).unwrap().verdict.admitted);
+
     let mut same_model_no_rt = plan_three.clone();
     same_model_no_rt.verifier_groups[0].verifier_model = "model-worker".into();
     assert!(!eval_fanout(&same_model_no_rt).unwrap().verdict.admitted);
@@ -248,6 +285,8 @@ fn certify_bundle_preserves_quoted_theorem_literals_and_axiom_audit() {
         kanban_observed: true,
         wave_worker_ids: vec!["w1".into(), "w2".into(), "w3".into()],
         verifier_groups: vec![vgroup("v1", lit_v, &["w1", "w2", "w3"], lit_w)],
+        direct_delegation_limit: None,
+        plan_verifier_threshold: None,
     };
     let cert = certify_unit_admit_triple(&plan_req, &auth_req, &fanout_req, Some(&proof_out)).expect("certify triple");
     assert!(cert.certified);

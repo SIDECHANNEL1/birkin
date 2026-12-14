@@ -97,6 +97,7 @@ architecture:
         - "src/fanout_cancel.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
+        - "src/fanout_delegate_gate.rs"
         - "src/guides.rs"
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
@@ -170,6 +171,7 @@ architecture:
         - "src/fanout_cancel.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
+        - "src/fanout_delegate_gate.rs"
         - "src/fanout_io.rs"
         - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
@@ -276,6 +278,7 @@ invariants:
         - "src/fanout_cancel.rs"
         - "src/fanout_certificate.rs"
         - "src/fanout_contract.rs"
+        - "src/fanout_delegate_gate.rs"
         - "src/fanout_io.rs"
         - "src/fanout_journal.rs"
         - "src/fanout_kanban.rs"
@@ -372,6 +375,12 @@ telemetry:
   thrash_threshold: 3
   thrash_window_minutes: 30
   stale_rule_min_runs: 20
+
+# Owner-configurable fan-out limits. `null` is the owner default: unlimited
+# direct delegation and the kernel per-verifier worker floor (2).
+fanout:
+  direct_delegation_limit: null
+  plan_verifier_threshold: null
 
 proofs:
   timeout_seconds: 120
@@ -615,9 +624,16 @@ proofs:
         - BirkinSpec.fanoutAdmitted_direct_peer_dep_false
         - BirkinSpec.fanoutAdmitted_direct_child_spawn_false
         - BirkinSpec.fanoutAdmitted_direct_unobserved_runtime_false
-        - BirkinSpec.fanoutAdmitted_direct_exceeds_two_false
-        - BirkinSpec.fanoutAdmitted_direct_within_two_ok
-        - BirkinSpec.verifierGroupAdmitted_too_few_workers_false
+        - BirkinSpec.fanoutAdmitted_direct_exceeds_limit_false
+        - BirkinSpec.fanoutAdmitted_direct_within_limit_ok
+        - BirkinSpec.fanoutAdmitted_direct_unlimited_ok
+        - BirkinSpec.fanoutAdmitted_direct_unlimited_wide_ok
+        - BirkinSpec.fanoutAdmitted_direct_finite_limit_two_rejects_wide
+        - BirkinSpec.fanoutAdmitted_direct_finite_limit_twelve_admits_wide
+        - BirkinSpec.verifierGroupAdmitted_below_floor_false
+        - BirkinSpec.verifierGroupAdmitted_threshold_override_below_false
+        - BirkinSpec.effectiveMinWorkersPerVerifier_ge_floor
+        - BirkinSpec.effectiveMinWorkersPerVerifier_override
         - BirkinSpec.verifierGroupAdmitted_too_many_workers_false
         - BirkinSpec.verifierGroupAdmitted_unpinned_model_false
         - BirkinSpec.verifierGroupAdmitted_unindependent_worker_false
@@ -625,6 +641,8 @@ proofs:
         - BirkinSpec.fanoutAdmitted_plan_three_without_kanban_false
         - BirkinSpec.fanoutAdmitted_plan_no_receipt_bypass_false
         - BirkinSpec.fanoutAdmitted_plan_three_verified_ok
+        - BirkinSpec.fanoutAdmitted_plan_raised_threshold_false
+        - BirkinSpec.fanoutAdmitted_plan_threshold_below_floor_clamped_false
         - BirkinSpec.fanoutAdmitted_plan_verifier_card_matches_logical_task_ok
         - BirkinSpec.fanoutAdmitted_plan_shared_card_within_group_false
         - BirkinSpec.fanoutAdmitted_plan_shared_card_across_groups_false

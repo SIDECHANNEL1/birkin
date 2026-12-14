@@ -9,6 +9,7 @@ _ACTIVE_CHILD_SESSIONS: OrderedDict[str, str] = OrderedDict()
 _DELEGATE_REQ_SEQ = 0
 
 _DELEGATE_RUNTIME_ENV = "BIRKIN_DELEGATE_RUNTIME_JSON"
+_FANOUT_DIRECT_LIMIT_ENV = "BIRKIN_FANOUT_DIRECT_LIMIT"
 _FANOUT_CONTRACT_NAME, _FANOUT_CONTRACT_VERSION = "fanout_admit", 1
 _DELEGATE_CONTROL_ACTIONS = frozenset({"list", "steer", "stop"})
 _DELEGATE_SPAWN_ACTIONS = frozenset({"", "spawn"})
@@ -19,6 +20,7 @@ _DELEGATE_SPOOF_KEYS = frozenset({
     "payload_well_formed", "has_spawn_payload", "has_peer_dependency",
     "structural_input", "owner_agent_session_id", "parent_session_id",
     "trusted_runtime", "fanout_override", "bypass_fanout",
+    "direct_delegation_limit", "plan_verifier_threshold",
 })
 _DELEGATE_CHILD_PLATFORMS = frozenset({"subagent", "kanban", "delegate"})
 _DELEGATE_CHILD_ENV_VARS = ("HERMES_SUBAGENT", "HERMES_KANBAN_TASK", "SIBYL_DB_TASK_ID", "HERMES_DELEGATED_CHILD", "HERMES_PARENT_SESSION_ID")
@@ -216,6 +218,21 @@ def _next_delegate_req_id(session_id: str) -> str:
         seq = _DELEGATE_REQ_SEQ
     return f"{session_id}:{seq}:{time.monotonic_ns()}"
 
+def _fanout_direct_limit() -> int | None:
+    """Optional finite direct-delegation cap for constrained (non-owner) callers.
+
+    Unset means the owner default: unlimited. A malformed value fails closed to 0
+    (deny every spawn) rather than silently degrading to unlimited.
+    """
+    raw = (os.environ.get(_FANOUT_DIRECT_LIMIT_ENV) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0
+    return value if value >= 0 else 0
+
 def _invoke_birkin_pre_tool_cli(
     birkin_bin: str, tool_name: str, stdin_payload: Mapping[str, Any],
     session_id: str = "", extra_env: Mapping[str, str] | None = None, compact_json: bool = False,
@@ -321,7 +338,7 @@ def _handle_delegate_pre_tool_call(args: Any, **kwargs: Any) -> dict[str, str] |
             if birkin_bin:
                 try:
                     req_id = _next_delegate_req_id(sid or "control")
-                    rt_env = {"session_id": sid, "active_count": 0, "pending_count": 0, "is_child_or_worker": False, "runtime_state_observed": False, "structural_input": True, "request_id": req_id}
+                    rt_env = {"session_id": sid, "active_count": 0, "pending_count": 0, "is_child_or_worker": False, "runtime_state_observed": False, "structural_input": True, "request_id": req_id, "direct_delegation_limit": _fanout_direct_limit()}
                     proc = _invoke_birkin_fanout_cli(birkin_bin, structural, rt_env, sid)
                     if proc.returncode != 0 and proc.returncode != _POLICY_SCHEMA_EXIT_CODE:
                         msg = _extract_cli_block_message(proc)
@@ -356,7 +373,7 @@ def _handle_delegate_pre_tool_call(args: Any, **kwargs: Any) -> dict[str, str] |
                 active_count, pending_count = _reconcile_and_count_locked(pstate, live_ids)
 
             req_id = _next_delegate_req_id(sid)
-            rt_env = {"session_id": sid, "active_count": active_count, "pending_count": pending_count, "is_child_or_worker": is_child, "runtime_state_observed": runtime_obs, "structural_input": True, "request_id": req_id}
+            rt_env = {"session_id": sid, "active_count": active_count, "pending_count": pending_count, "is_child_or_worker": is_child, "runtime_state_observed": runtime_obs, "structural_input": True, "request_id": req_id, "direct_delegation_limit": _fanout_direct_limit()}
             proc = _invoke_birkin_fanout_cli(birkin_bin, structural, rt_env, sid)
             if proc.returncode != 0:
                 return _block_delegate_spawn(sid, tcid, _extract_cli_block_message(proc))

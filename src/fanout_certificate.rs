@@ -35,14 +35,16 @@ pub fn render_fanout_certificate(req: &KernelFanoutRequest) -> Result<(&'static 
     } else {
         format!("[\n{}\n]", groups_lean.join(",\n"))
     };
+    let opt_nat = |v: Option<u32>| v.map_or_else(|| "none".to_string(), |n| format!("some {n}"));
     Ok(("fanout", format!(
-        "import BirkinSpec.FanoutAdmission\n\nopen BirkinSpec\n\ndef certFanoutReq : FanoutRequest :=\n  {{ surface := {surface}\n  , payloadWellFormed := {}\n  , isControlAction := {}\n  , hasSpawnPayload := {}\n  , hasPeerDependency := {}\n  , runtimeStateObserved := {}\n  , isChildOrWorker := {}\n  , activeCount := {}\n  , pendingCount := {}\n  , candidateCount := {}\n  , noReceiptBypass := {}\n  , kanbanObserved := {}\n  , waveWorkerIds := {}\n  , verifierGroups := {groups_block}\n  }}\n\ntheorem certified : fanoutAdmitted certFanoutReq = true := by decide\n#print axioms certified\n",
+        "import BirkinSpec.FanoutAdmission\n\nopen BirkinSpec\n\ndef certFanoutReq : FanoutRequest :=\n  {{ surface := {surface}\n  , payloadWellFormed := {}\n  , isControlAction := {}\n  , hasSpawnPayload := {}\n  , hasPeerDependency := {}\n  , runtimeStateObserved := {}\n  , isChildOrWorker := {}\n  , activeCount := {}\n  , pendingCount := {}\n  , candidateCount := {}\n  , noReceiptBypass := {}\n  , kanbanObserved := {}\n  , waveWorkerIds := {}\n  , verifierGroups := {groups_block}\n  , directFanoutLimit := {}\n  , planVerifierThreshold := {}\n  }}\n\ntheorem certified : fanoutAdmitted certFanoutReq = true := by decide\n#print axioms certified\n",
         lean_bool(req.payload_well_formed), lean_bool(req.is_control_action),
         lean_bool(req.has_spawn_payload), lean_bool(req.has_peer_dependency),
         lean_bool(req.runtime_state_observed), lean_bool(req.is_child_or_worker),
         req.active_count, req.pending_count, req.candidate_count,
         lean_bool(req.no_receipt_bypass), lean_bool(req.kanban_observed),
         lean_str_list(&req.wave_worker_ids),
+        opt_nat(req.direct_delegation_limit), opt_nat(req.plan_verifier_threshold),
     )))
 }
 

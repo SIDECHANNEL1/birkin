@@ -29,6 +29,14 @@ private def optStr (obj : JVal) (key : String) (defaultVal : String := "") : Exc
     | some s => .ok s
     | none => .error s!"field '{key}' must be a string"
 
+private def optNat (obj : JVal) (key : String) : Except String (Option Nat) :=
+  match obj.getField? key with
+  | none | some .null => .ok none
+  | some v =>
+    match v.asNat? with
+    | some n => .ok (some n)
+    | none => .error s!"field '{key}' must be a non-negative integer or null"
+
 private def reqField (obj : JVal) (key : String) : Except String JVal :=
   match obj.getField? key with
   | some v => .ok v
@@ -410,7 +418,9 @@ def handleRequest (req : JVal) : Except String JVal := do
       noReceiptBypass := ← reqBool req "no_receipt_bypass",
       kanbanObserved := ← reqBool req "kanban_observed",
       waveWorkerIds := ← reqStrList req "wave_worker_ids",
-      verifierGroups
+      verifierGroups,
+      directFanoutLimit := ← optNat req "direct_delegation_limit",
+      planVerifierThreshold := ← optNat req "plan_verifier_threshold"
     }
     pure (verdictJson (evalFanout freq) [
       ("require_review_on_evaluate", .bool (fanoutRequiresReview freq)),

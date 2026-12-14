@@ -99,7 +99,15 @@ pub fn direct_req(
         kanban_observed: false,
         wave_worker_ids: Vec::new(),
         verifier_groups: Vec::new(),
+        direct_delegation_limit: None,
+        plan_verifier_threshold: None,
     }
+}
+
+/// Pin a finite (or unlimited) direct delegation limit on an existing request.
+pub fn with_direct_limit(mut req: KernelFanoutRequest, limit: Option<u32>) -> KernelFanoutRequest {
+    req.direct_delegation_limit = limit;
+    req
 }
 
 pub fn worker_link_card(

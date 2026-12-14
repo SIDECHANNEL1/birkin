@@ -24,6 +24,7 @@ pub mod falsify_cli;
 pub mod fanout_cancel;
 pub mod fanout_certificate;
 pub mod fanout_contract;
+pub mod fanout_delegate_gate;
 pub mod fanout_io;
 pub mod fanout_journal;
 pub mod fanout_kanban;
