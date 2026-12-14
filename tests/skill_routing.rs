@@ -223,8 +223,28 @@ fn hermes_skill_router_py_compiles_routes_bilingually_dedups_gates_and_meets_lat
     );
     write_skill(
         &skills_dir,
+        "research-intelligence",
+        "---\nname: research-intelligence\ndescription: Use when starting any research or investigation task. Triages depth and workflow type, then routes to the right engine.\ntags: [research, triage, orchestration, investigation]\n---\n",
+    );
+    write_skill(
+        &skills_dir,
         "research/deep-research",
         "---\nname: deep-research\ndescription: Use for cited research reports, comparisons, and product shortlists.\ntags: [research, compare, citations]\n---\n",
+    );
+    write_skill(
+        &skills_dir,
+        "research/grove-search",
+        "---\nname: grove-search\ndescription: Use when gathering cited facts/lists via parallel search.\ntags: [research, freshness, parallel, sources]\n---\n",
+    );
+    write_skill(
+        &skills_dir,
+        "research/grove-insight",
+        "---\nname: grove-insight\ndescription: Use when running deep tree-based research and causal synthesis.\ntags: [research, insight, synthesis, causal, tree]\n---\n",
+    );
+    write_skill(
+        &skills_dir,
+        "research/osint-research",
+        "---\nname: osint-research\ndescription: Use when investigating an org, product, domain, incident, or claim with pivots and confidence grading.\ntags: [research, osint, domain, incident, provenance]\n---\n",
     );
     write_skill(
         &skills_dir,
@@ -354,8 +374,21 @@ for msg in ["hi", "ok", "thanks!", "/status", "おはようございます", "�
 res_design = pre_llm(session_id="s1", user_message="この機能の設計と計画を立てて", conversation_history=[])
 assert res_design and "fly-face" in res_design["context"], res_design
 
+res_triage = pre_llm(session_id="s-research-triage", user_message="このツールについて調査して", conversation_history=[])
+assert res_triage and "research-intelligence" in res_triage["context"], res_triage
+assert "deep-research" not in res_triage["context"], f"plain research prompt should route to triage only: {res_triage}"
+
 res_research = pre_llm(session_id="s1", user_message="最新モデルの動向を調査して比較して", conversation_history=[])
-assert res_research and "deep-research" in res_research["context"], res_research
+assert res_research and "research-intelligence" in res_research["context"] and "deep-research" in res_research["context"] and "grove-search" in res_research["context"], res_research
+
+res_causal = pre_llm(session_id="s-research-causal", user_message="なぜレイテンシが跳ねるのか仕組みを深掘りして", conversation_history=[])
+assert res_causal and "grove-insight" in res_causal["context"], res_causal
+
+res_osint = pre_llm(session_id="s-research-osint", user_message="このサービスの運営元とドメイン調査をして", conversation_history=[])
+assert res_osint and "osint-research" in res_osint["context"], res_osint
+
+res_cite = pre_llm(session_id="s-research-cite", user_message="この数値の出典と引用を付けて", conversation_history=[])
+assert res_cite and "grounded-citations" in res_cite["context"], res_cite
 
 res_sister = pre_llm(session_id="s1", user_message="姉妹のメアリに状況を連絡して", conversation_history=[])
 assert res_sister and "geminise" in res_sister["context"], res_sister
