@@ -7,6 +7,7 @@ pub use crate::prove_cache::ProcResult;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -85,6 +86,23 @@ pub fn audit_axioms(
     require_standard_only: bool,
     findings: &mut Vec<ProjectFinding>,
 ) {
+    if require_standard_only {
+        let allowed: BTreeSet<String> =
+            STANDARD_AXIOMS.iter().map(|s| s.to_string()).collect();
+        audit_axioms_against(expected, observed, Some(&allowed), findings);
+    } else {
+        audit_axioms_against(expected, observed, None, findings);
+    }
+}
+
+/// Audit theorems against an explicit allowed axiom set (`None` skips the
+/// axiom check but still reports unaudited theorems).
+pub fn audit_axioms_against(
+    expected: &[String],
+    observed: &BTreeMap<String, Vec<String>>,
+    allowed: Option<&BTreeSet<String>>,
+    findings: &mut Vec<ProjectFinding>,
+) {
     for thm in expected {
         let Some(axioms) = observed.get(thm) else {
             findings.push(ProjectFinding {
@@ -99,13 +117,13 @@ pub fn audit_axioms(
             });
             continue;
         };
-        if !require_standard_only {
+        let Some(allowed) = allowed else {
             continue;
-        }
+        };
         let forbidden: Vec<&str> = axioms
             .iter()
             .map(String::as_str)
-            .filter(|ax| !STANDARD_AXIOMS.contains(ax))
+            .filter(|ax| !allowed.contains(*ax))
             .collect();
         if !forbidden.is_empty() {
             findings.push(ProjectFinding {
@@ -115,14 +133,60 @@ pub fn audit_axioms(
                 file: None,
                 line: None,
                 message: format!(
-                    "Theorem '{thm}' depends on non-standard axiom(s): [{}].",
+                    "Theorem '{thm}' depends on axiom(s) outside the allowed set: [{}].",
                     forbidden.join(", ")
                 ),
-                remediation: "Remove `sorry`, `native_decide`, or custom `axiom` declarations so proofs rely only on Lean's standard kernel axioms.".into(),
+                remediation: "Remove `sorry`, `native_decide`, or custom `axiom` declarations so proofs rely only on allowed axioms, or record the axiom in the project's spec-coverage.yaml if the surface genuinely assumes it.".into(),
                 details: BTreeMap::new(),
             });
         }
     }
+}
+
+/// The allowed axiom set declared by a Lean project's `spec-coverage.yaml`:
+/// the file's `allowed_axioms` plus any extra axioms a surface marked
+/// `assumed` relies on. Returns `None` when the project has no coverage
+/// file (or it does not parse), in which case callers fall back to
+/// `STANDARD_AXIOMS`.
+pub fn coverage_allowed_axioms(project_dir: &Path) -> Option<BTreeSet<String>> {
+    let raw = fs::read_to_string(project_dir.join("spec-coverage.yaml")).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).ok()?;
+    let mut allowed: BTreeSet<String> = doc
+        .get("allowed_axioms")?
+        .as_sequence()?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    if let Some(surfaces) = doc.get("surfaces").and_then(|s| s.as_sequence()) {
+        for surface in surfaces {
+            if surface.get("status").and_then(|s| s.as_str()) == Some("assumed") {
+                if let Some(axioms) = surface.get("axioms").and_then(|a| a.as_sequence()) {
+                    allowed.extend(
+                        axioms.iter().filter_map(|v| v.as_str().map(str::to_string)),
+                    );
+                }
+            }
+        }
+    }
+    Some(allowed)
+}
+
+/// Audit a Lean project's theorems against the allowed axiom set from its
+/// `spec-coverage.yaml` when one is present, and against `STANDARD_AXIOMS`
+/// otherwise.
+pub fn audit_lean_project_axioms(
+    project_dir: &Path,
+    expected: &[String],
+    observed: &BTreeMap<String, Vec<String>>,
+    require_standard_only: bool,
+    findings: &mut Vec<ProjectFinding>,
+) {
+    if require_standard_only {
+        if let Some(allowed) = coverage_allowed_axioms(project_dir) {
+            return audit_axioms_against(expected, observed, Some(&allowed), findings);
+        }
+    }
+    audit_axioms(expected, observed, require_standard_only, findings)
 }
 
 fn rel_posix(path: &Path, root: &Path) -> Option<String> {
@@ -399,7 +463,8 @@ pub fn verify_lean_project_with_cache(
                 ok: true, stdout, ..
             } => {
                 let parsed = parse_print_axioms(&stdout);
-                audit_axioms(
+                audit_lean_project_axioms(
+                    &dir,
                     &lp.theorems,
                     &parsed,
                     spec.proofs.require_standard_axioms_only,
@@ -462,4 +527,41 @@ pub fn verify_lean_project_with_cache(
         "cached": false, "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
     });
     (code, findings, meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_allowed_axioms_unions_assumed_extras() {
+        let dir = std::env::temp_dir()
+            .join(format!("birkin-coverage-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("spec-coverage.yaml"),
+            "allowed_axioms:
+  - propext
+surfaces:
+  - name: A
+    status: assumed
+    axioms: [customAx]
+  - name: B
+    status: proven
+    axioms: [propext]
+",
+        )
+        .unwrap();
+        let allowed = coverage_allowed_axioms(&dir).expect("coverage parsed");
+        assert!(allowed.contains("propext"));
+        assert!(allowed.contains("customAx"));
+        assert_eq!(allowed.len(), 2);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn coverage_allowed_axioms_missing_file_is_none() {
+        let dir = std::env::temp_dir().join("birkin-coverage-test-absent-xyz");
+        assert!(coverage_allowed_axioms(&dir).is_none());
+    }
 }

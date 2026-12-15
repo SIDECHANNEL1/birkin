@@ -1,0 +1,232 @@
+# BirkinSpec coverage map: which contract surfaces are proved, what they
+# assume, and where the Rust counterpart and differential tests live.
+# Seeded from a real `#print axioms` audit of every theorem listed in
+# .birkin/config.yaml (proofs.lean_projects birkin-spec). Do not edit the
+# axioms fields by hand; re-run the audit and transcribe its output.
+sync_commit: 8e0c2595baf11db2fbbbec10dae6983376d380ad
+toolchain: leanprover/lean4:v4.36.0
+allowed_axioms:
+  - propext
+  - Classical.choice
+  - Quot.sound
+surfaces:
+  - name: AuthorityContract
+    lean_module: BirkinSpec.AuthorityContract
+    rust_counterpart: src/authority_contract.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 4
+    last_checked: 2026-12-16
+  - name: AutonomyLoopContract
+    lean_module: BirkinSpec.AutonomyLoopContract
+    rust_counterpart: src/autonomy_guard.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 20
+    last_checked: 2026-12-16
+  - name: CadenceContract
+    lean_module: BirkinSpec.CadenceContract
+    rust_counterpart: src/cadence_contract.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 12
+    last_checked: 2026-12-16
+  - name: ContextHygieneContract
+    lean_module: BirkinSpec.ContextHygieneContract
+    rust_counterpart: src/context_hygiene.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: tests/lean_oracle_diff.rs
+    theorems_audited: 19
+    last_checked: 2026-12-16
+  - name: DeliveryWorkflow
+    lean_module: BirkinSpec.DeliveryWorkflow
+    rust_counterpart: src/delivery_contract.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 9
+    last_checked: 2026-12-16
+  - name: Diagnostics
+    lean_module: BirkinSpec.Diagnostics
+    rust_counterpart: src/verify.rs
+    status: proven
+    axioms: [Classical.choice, Quot.sound, propext]
+    oracle_diff: null
+    theorems_audited: 19
+    last_checked: 2026-12-16
+  - name: ExitCode
+    lean_module: BirkinSpec.ExitCode
+    rust_counterpart: src/constants.rs
+    status: proven
+    axioms: [Quot.sound, propext]
+    oracle_diff: tests/lean_oracle_diff.rs
+    theorems_audited: 1
+    last_checked: 2026-12-16
+  - name: FanoutAdmission
+    lean_module: BirkinSpec.FanoutAdmission
+    rust_counterpart: src/fanout_contract.rs
+    status: proven
+    axioms: [Classical.choice, Quot.sound, propext]
+    oracle_diff: null
+    theorems_audited: 30
+    last_checked: 2026-12-16
+  - name: Json
+    lean_module: BirkinSpec.Json
+    rust_counterpart: null
+    status: unproven
+    axioms: []
+    oracle_diff: null
+    theorems_audited: 0
+    last_checked: 2026-12-16
+    notes: Spec-side JSON model; no theorems and no Rust runtime counterpart.
+  - name: Kernel
+    lean_module: BirkinSpec.Kernel
+    rust_counterpart: src/lean_kernel.rs
+    status: unproven
+    axioms: []
+    oracle_diff: null
+    theorems_audited: 0
+    last_checked: 2026-12-16
+    notes: Runtime kernel module (birkin-kernel root); defines no theorems. Rust binding listed.
+  - name: LayerDag
+    lean_module: BirkinSpec.LayerDag
+    rust_counterpart: src/sensors.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: tests/lean_oracle_diff.rs
+    theorems_audited: 1
+    last_checked: 2026-12-16
+  - name: LoopConvergence
+    lean_module: BirkinSpec.LoopConvergence
+    rust_counterpart: src/loop_contract.rs
+    status: proven
+    axioms: [Classical.choice, Quot.sound, propext]
+    oracle_diff: null
+    theorems_audited: 12
+    last_checked: 2026-12-16
+  - name: LoopEnforcementContract
+    lean_module: BirkinSpec.LoopEnforcementContract
+    rust_counterpart: src/loop_enforcement.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 16
+    last_checked: 2026-12-16
+  - name: OpsAdmission
+    lean_module: BirkinSpec.OpsAdmission
+    rust_counterpart: src/ops_contract.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 12
+    last_checked: 2026-12-16
+  - name: Oracle
+    lean_module: BirkinSpec.Oracle
+    rust_counterpart: null
+    status: unproven
+    axioms: []
+    oracle_diff: tests/lean_oracle_diff.rs
+    theorems_audited: 0
+    last_checked: 2026-12-16
+    notes: Lean reference oracle (birkin-oracle root); defines no theorems. Rust runtime is differentially tested against it.
+  - name: PlanContract
+    lean_module: BirkinSpec.PlanContract
+    rust_counterpart: src/plan_contract.rs
+    status: proven
+    axioms: [Classical.choice, Quot.sound, propext]
+    oracle_diff: null
+    theorems_audited: 3
+    last_checked: 2026-12-16
+  - name: Policy
+    lean_module: BirkinSpec.Policy
+    rust_counterpart: src/models.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: tests/lean_oracle_diff.rs
+    theorems_audited: 1
+    last_checked: 2026-12-16
+  - name: Receipt
+    lean_module: BirkinSpec.Receipt
+    rust_counterpart: src/ledger.rs
+    status: proven
+    axioms: [Classical.choice, Quot.sound, propext]
+    oracle_diff: tests/lean_oracle_diff.rs
+    theorems_audited: 1
+    last_checked: 2026-12-16
+  - name: ReviewClosure
+    lean_module: BirkinSpec.ReviewClosure
+    rust_counterpart: src/review_closure.rs
+    status: proven
+    axioms: [Classical.choice, Quot.sound, propext]
+    oracle_diff: null
+    theorems_audited: 2
+    last_checked: 2026-12-16
+  - name: ScopeContract
+    lean_module: BirkinSpec.ScopeContract
+    rust_counterpart: src/scope_contract.rs
+    status: proven
+    axioms: [Classical.choice, Quot.sound, propext]
+    oracle_diff: null
+    theorems_audited: 4
+    last_checked: 2026-12-16
+  - name: ScriptGuardContract
+    lean_module: BirkinSpec.ScriptGuardContract
+    rust_counterpart: src/script_guard.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 6
+    last_checked: 2026-12-16
+  - name: SkillRoutingContract
+    lean_module: BirkinSpec.SkillRoutingContract
+    rust_counterpart: src/skill_routing_contract.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 18
+    last_checked: 2026-12-16
+  - name: StageAdmission
+    lean_module: BirkinSpec.StageAdmission
+    rust_counterpart: src/stage_contract.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 4
+    last_checked: 2026-12-16
+  - name: TypographyContract
+    lean_module: BirkinSpec.TypographyContract
+    rust_counterpart: src/typography_audit.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 6
+    last_checked: 2026-12-16
+  - name: UiPhilosophy
+    lean_module: BirkinSpec.UiPhilosophy
+    rust_counterpart: src/prove_ui_audit.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 13
+    last_checked: 2026-12-16
+  - name: UnitConvergence
+    lean_module: BirkinSpec.UnitConvergence
+    rust_counterpart: src/unit_convergence.rs
+    status: unproven
+    axioms: []
+    oracle_diff: null
+    theorems_audited: 0
+    last_checked: 2026-12-16
+    notes: Defines 18 theorems in Lean, none of which are in the audited theorem list in .birkin/config.yaml.
+  - name: VerificationSeparationContract
+    lean_module: BirkinSpec.VerificationSeparationContract
+    rust_counterpart: src/verification_separation.rs
+    status: proven
+    axioms: [propext]
+    oracle_diff: null
+    theorems_audited: 15
+    last_checked: 2026-12-16
