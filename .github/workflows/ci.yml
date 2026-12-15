@@ -23,6 +23,15 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(tr -d '[:space:]' < lean/lean-toolchain)"
           "$HOME/.elan/bin/elan" default "$(tr -d '[:space:]' < lean/lean-toolchain)"
+      - name: Spec coverage freshness (warning only)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename')
+          if echo "$files" | grep -q '^lean/BirkinSpec/' && ! echo "$files" | grep -qx 'lean/spec-coverage.yaml'; then
+            echo "::warning file=lean/spec-coverage.yaml::This PR changes lean/BirkinSpec/** but not lean/spec-coverage.yaml. Re-run the axiom audit and update the coverage map."
+          fi
       - name: Build Lean 4 proofs and reference oracle
         run: cd lean && lake build
       - name: Lint (clippy)
@@ -35,6 +44,8 @@ jobs:
         run: cargo run --quiet -- eval-rules
       - name: Run Birkin self-check
         run: cargo run --quiet -- check --no-receipt
+      # Axiom gate: `prove` fails the job when any audited theorem depends on
+      # an axiom outside the allowed set in lean/spec-coverage.yaml.
       - name: Run Birkin formal proofs
         run: cargo run --quiet -- prove --no-receipt
 

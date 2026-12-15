@@ -24,6 +24,7 @@ orientation:
     - LICENSE
     - birkin-policy.example.yaml
     - lean/lakefile.toml
+    - lean/spec-coverage.yaml
   require_committed_spec: true
   max_review_age_days: 90
 
