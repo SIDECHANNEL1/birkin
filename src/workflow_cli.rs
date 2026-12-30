@@ -8,7 +8,7 @@ use crate::lean_certify::{
 };
 use crate::ledger::{append_receipt_durable_with_io, DurableReceiptRequest};
 use crate::plan_contract::{
-    build_plan_kernel_request, load_plan_document, validate_plan_document,
+    build_plan_kernel_request, load_plan_document, validate_plan_document_with_protected_paths,
 };
 use crate::project_init::detect_project_spec;
 use crate::project_models::{
@@ -271,7 +271,7 @@ fn handle_plan_verify(plan: &Path, common: &WorkflowRepoArgs) -> i32 {
         Ok(d) => d,
         Err(e) => return emit_tool_error("plan-verify", &e, common.as_json),
     };
-    let outcome = validate_plan_document(&doc);
+    let outcome = validate_plan_document_with_protected_paths(&doc, &spec.workflow.protected_paths);
     if let Some(ref kerr) = outcome.kernel_error {
         return emit_tool_error("plan-verify", kerr, common.as_json);
     }

@@ -21,7 +21,9 @@ use crate::fanout_kanban::{
 use crate::fanout_state::{terminal_plan_task_ids, FanoutPlanLock};
 use crate::lean_certify::attach_attestation;
 use crate::ledger::{preflight_ledger_writable, VerifiedLedgerSnapshot};
-use crate::plan_contract::{parse_plan_for_admit_str, verify_plan_dispatch_checked};
+use crate::plan_contract::{
+    parse_plan_for_admit_str, verify_plan_dispatch_checked_with_protected_paths,
+};
 use crate::workflow_cli::{
     emit_output, emit_tool_error, format_findings, load_workflow_repo,
     record_workflow_receipt_with_io, workflow_finding, WorkflowRepoArgs,
@@ -125,7 +127,11 @@ pub fn handle_unit_admit_with_io(args: UnitAdmitArgs, io: &dyn PersistenceIo) ->
     let mut retire_drafts =
         working_durable.collect_and_retire_finished_tasks(&terminal_plan_task_ids(&doc.tasks));
 
-    let (plan_kreq, plan_admitted, plan_reasons) = match verify_plan_dispatch_checked(&doc, &args.task) {
+    let (plan_kreq, plan_admitted, plan_reasons) = match verify_plan_dispatch_checked_with_protected_paths(
+        &doc,
+        &args.task,
+        &spec.workflow.protected_paths,
+    ) {
         Ok(v) => v,
         Err(e) => return emit_tool_error("unit-admit", &e, args.common.as_json),
     };

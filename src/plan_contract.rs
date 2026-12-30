@@ -244,6 +244,7 @@ pub fn build_plan_dispatch_kernel_request(
 
 fn validate_plan_syntax(
     plan: &PlanDocument,
+    protected_paths: &[String],
     errors: &mut Vec<String>,
     findings: &mut Vec<ProjectFinding>,
 ) {
@@ -358,6 +359,44 @@ fn validate_plan_syntax(
                 format!("{tid}: invalid scoped allowed_paths"),
             );
         }
+        if !protected_paths.is_empty() {
+            let trailer = crate::gate_guard::plan_gate_change_justification(plan);
+            if !matches!(trailer, crate::gate_guard::TrailerStatus::Valid(_)) {
+                let reason = match trailer {
+                    crate::gate_guard::TrailerStatus::Missing => {
+                        format!("missing `{}: <reason>` trailer", crate::gate_guard::GATE_CHANGE_TRAILER_KEY)
+                    }
+                    crate::gate_guard::TrailerStatus::TooShort { len, min } => {
+                        format!("`{}:` reason is too short ({len} chars; minimum {min})", crate::gate_guard::GATE_CHANGE_TRAILER_KEY)
+                    }
+                    crate::gate_guard::TrailerStatus::Valid(_) => unreachable!(),
+                };
+                for ap in &task.allowed_paths {
+                    if let Some(matched) =
+                        crate::gate_guard::matching_protected_glob_for_allowed_path(ap, protected_paths)
+                    {
+                        let msg = format!(
+                            "{tid}: allowed_paths entry '{ap}' overlaps protected gate path '{matched}' ({reason})"
+                        );
+                        findings.push(ProjectFinding {
+                            rule: "PLAN_PROTECTED_PATH".into(),
+                            category: "workflow".into(),
+                            severity: "error".into(),
+                            file: Some(ap.clone()),
+                            line: None,
+                            message: msg.clone(),
+                            remediation: format!(
+                                "Remove '{ap}' from allowed_paths or add a `{}: <reason>` trailer (at least {} characters) in plan constraints or outcome.",
+                                crate::gate_guard::GATE_CHANGE_TRAILER_KEY,
+                                crate::gate_guard::MIN_JUSTIFICATION_LEN
+                            ),
+                            details: BTreeMap::new(),
+                        });
+                        errors.push(msg);
+                    }
+                }
+            }
+        }
         if task
             .forbidden_paths
             .iter()
@@ -442,11 +481,15 @@ fn validate_plan_syntax(
     }
 }
 
-/// Validate a `PlanDocument`: syntax in Rust, all contract semantics in the Lean 4 kernel.
-pub fn validate_plan_document(plan: &PlanDocument) -> PlanValidationOutcome {
+/// Validate a `PlanDocument` against `protected_paths`: syntax and gate-path protection
+/// in Rust, all contract semantics in the Lean 4 kernel.
+pub fn validate_plan_document_with_protected_paths(
+    plan: &PlanDocument,
+    protected_paths: &[String],
+) -> PlanValidationOutcome {
     let mut errors = Vec::new();
     let mut findings = Vec::new();
-    validate_plan_syntax(plan, &mut errors, &mut findings);
+    validate_plan_syntax(plan, protected_paths, &mut errors, &mut findings);
 
     let kreq = build_plan_kernel_request(plan);
     match eval_plan(&kreq) {
@@ -490,15 +533,21 @@ pub fn validate_plan_document(plan: &PlanDocument) -> PlanValidationOutcome {
     }
 }
 
-/// Evaluate mutating dispatchability via syntax checks + Lean 4 kernel (`canDispatchMutating`),
-/// returning `Err` on kernel/tool failure and `Ok((kreq, admitted, reasons))` otherwise.
-pub fn verify_plan_dispatch_checked(
+/// Validate a `PlanDocument`: syntax in Rust, all contract semantics in the Lean 4 kernel.
+pub fn validate_plan_document(plan: &PlanDocument) -> PlanValidationOutcome {
+    validate_plan_document_with_protected_paths(plan, &[])
+}
+
+/// Evaluate mutating dispatchability with protected-path enforcement via syntax checks +
+/// Lean 4 kernel (`canDispatchMutating`).
+pub fn verify_plan_dispatch_checked_with_protected_paths(
     plan: &PlanDocument,
     task_id: &str,
+    protected_paths: &[String],
 ) -> Result<(KernelPlanDispatchRequest, bool, Vec<String>), String> {
     let mut syntax_errors = Vec::new();
     let mut syntax_findings = Vec::new();
-    validate_plan_syntax(plan, &mut syntax_errors, &mut syntax_findings);
+    validate_plan_syntax(plan, protected_paths, &mut syntax_errors, &mut syntax_findings);
 
     let kreq = build_plan_dispatch_kernel_request(plan, task_id);
     let verdict = eval_plan_dispatch(&kreq)?;
@@ -508,6 +557,15 @@ pub fn verify_plan_dispatch_checked(
     }
     let admitted = verdict.admitted && reasons.is_empty();
     Ok((kreq, admitted, reasons))
+}
+
+/// Evaluate mutating dispatchability via syntax checks + Lean 4 kernel (`canDispatchMutating`),
+/// returning `Err` on kernel/tool failure and `Ok((kreq, admitted, reasons))` otherwise.
+pub fn verify_plan_dispatch_checked(
+    plan: &PlanDocument,
+    task_id: &str,
+) -> Result<(KernelPlanDispatchRequest, bool, Vec<String>), String> {
+    verify_plan_dispatch_checked_with_protected_paths(plan, task_id, &[])
 }
 
 /// Fail-closed dispatch check backed by `BirkinSpec.canDispatchMutating`.

@@ -60,6 +60,8 @@ architecture:
         - "src/fanout_state.rs"
         - "src/fanout_state_lock.rs"
         - "src/gate_audit.rs"
+        - "src/gate_guard.rs"
+        - "src/gate_guard_git.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
         - "src/hermes_delegate_reconcile.rs"
@@ -180,6 +182,8 @@ architecture:
         - "src/fanout_state.rs"
         - "src/fanout_state_lock.rs"
         - "src/gate_audit.rs"
+        - "src/gate_guard.rs"
+        - "src/gate_guard_git.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
         - "src/hermes_delegate_reconcile.rs"
@@ -291,6 +295,8 @@ invariants:
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
+        - "src/gate_guard.rs"
+        - "src/gate_guard_git.rs"
         - "src/hermes_context_guard.rs"
         - "src/hermes_delegate_guard.rs"
         - "src/hermes_delegate_reconcile.rs"
@@ -686,6 +692,15 @@ workflow:
   protected_branches:
     - main
     - master
+  protected_paths:
+    # Gate rules, architecture layer DAG, verify commands, and severities
+    - ".birkin/config.yaml"
+    # Machine-checked Lean 4 axiom claims and per-surface coverage map
+    - "lean/spec-coverage.yaml"
+    # CI workflow definitions controlling what the merge gate actually executes
+    - ".github/workflows/**"
+    # Expected-output / golden test fixtures (none currently exist; declared as a standing guard)
+    - "tests/**/expected*.json"
   require_plan_receipt: false
   toolchain_pin_files:
     - Cargo.toml

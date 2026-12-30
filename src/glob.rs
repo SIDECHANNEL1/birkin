@@ -85,6 +85,177 @@ pub fn matches_any(rel_posix: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pat| match_glob(rel_posix, pat))
 }
 
+enum GlobToken {
+    Literal(char),
+    AnyChar,
+    NonSlashChar,
+    CharClass(Regex),
+    AnySeq,
+    NonSlashSeq,
+    ZeroOrMoreDirPrefix,
+}
+
+fn compile_glob_tokens(pat: &str) -> Option<Vec<GlobToken>> {
+    let mut tokens = Vec::new();
+    if !pat.contains("**") {
+        let chars: Vec<char> = pat.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '*' => tokens.push(GlobToken::AnySeq),
+                '?' => tokens.push(GlobToken::AnyChar),
+                '[' => {
+                    if let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') {
+                        let inner: String = chars[i + 1..i + 1 + end].iter().collect();
+                        let class_re = if let Some(rest) = inner.strip_prefix('!') {
+                            format!("^[^{}]$", escape_char_class(rest))
+                        } else {
+                            format!("^[{}]$", escape_char_class(&inner))
+                        };
+                        let re = Regex::new(&class_re).ok()?;
+                        tokens.push(GlobToken::CharClass(re));
+                        i += end + 2;
+                        continue;
+                    } else {
+                        tokens.push(GlobToken::Literal('['));
+                    }
+                }
+                c => tokens.push(GlobToken::Literal(c)),
+            }
+            i += 1;
+        }
+        return Some(tokens);
+    }
+
+    let mut i = 0;
+    let n = pat.len();
+    while i < n {
+        if pat[i..].starts_with("**/") {
+            tokens.push(GlobToken::ZeroOrMoreDirPrefix);
+            i += 3;
+        } else if pat[i..].starts_with("**") {
+            tokens.push(GlobToken::AnySeq);
+            i += 2;
+        } else {
+            let ch = pat[i..].chars().next()?;
+            match ch {
+                '*' => tokens.push(GlobToken::NonSlashSeq),
+                '?' => tokens.push(GlobToken::NonSlashChar),
+                c => tokens.push(GlobToken::Literal(c)),
+            }
+            i += ch.len_utf8();
+        }
+    }
+    Some(tokens)
+}
+
+fn epsilon_closure(tokens: &[GlobToken], at: &mut [bool], in_dir: &mut [bool]) {
+    for (i, tok) in tokens.iter().enumerate() {
+        if !at[i] {
+            continue;
+        }
+        match tok {
+            GlobToken::AnySeq | GlobToken::NonSlashSeq => {
+                at[i + 1] = true;
+            }
+            GlobToken::ZeroOrMoreDirPrefix => {
+                at[i + 1] = true;
+                in_dir[i] = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Return true if any path matched by directory scope `dir_prefix` (i.e. `dir` or `dir/<nonempty>`)
+/// also matches `pattern` under the exact semantics of `match_glob`.
+pub fn glob_intersects_dir_prefix(dir_prefix: &str, pattern: &str) -> bool {
+    let mut pat = pattern.trim();
+    while let Some(rest) = pat.strip_prefix("./") {
+        pat = rest;
+    }
+    if pat.is_empty() {
+        return false;
+    }
+    let mut prefix = dir_prefix.trim();
+    while let Some(rest) = prefix.strip_prefix("./") {
+        prefix = rest;
+    }
+    let dir = prefix.trim_end_matches('/');
+    if dir.is_empty() {
+        return false;
+    }
+    if match_glob(dir, pat) {
+        return true;
+    }
+    let Some(tokens) = compile_glob_tokens(pat) else {
+        return false;
+    };
+    let n = tokens.len();
+    let mut at = vec![false; n + 1];
+    let mut in_dir = vec![false; n];
+    at[0] = true;
+    epsilon_closure(&tokens, &mut at, &mut in_dir);
+
+    let prefix_slash = format!("{dir}/");
+    let mut ch_buf = [0u8; 4];
+    for ch in prefix_slash.chars() {
+        let mut next_at = vec![false; n + 1];
+        let mut next_in_dir = vec![false; n];
+        for (i, tok) in tokens.iter().enumerate() {
+            if at[i] {
+                match tok {
+                    GlobToken::Literal(c) if ch == *c => next_at[i + 1] = true,
+                    GlobToken::AnyChar => next_at[i + 1] = true,
+                    GlobToken::NonSlashChar if ch != '/' => next_at[i + 1] = true,
+                    GlobToken::CharClass(re) if re.is_match(ch.encode_utf8(&mut ch_buf)) => {
+                        next_at[i + 1] = true;
+                    }
+                    GlobToken::AnySeq => next_at[i] = true,
+                    GlobToken::NonSlashSeq if ch != '/' => next_at[i] = true,
+                    _ => {}
+                }
+            }
+            if in_dir[i] {
+                next_in_dir[i] = true;
+                if ch == '/' {
+                    next_at[i + 1] = true;
+                }
+            }
+        }
+        epsilon_closure(&tokens, &mut next_at, &mut next_in_dir);
+        at = next_at;
+        in_dir = next_in_dir;
+    }
+
+    let mut can_empty = vec![false; n + 1];
+    let mut can_nonempty = vec![false; n + 1];
+    let mut can_in_dir = vec![false; n];
+    can_empty[n] = true;
+    for i in (0..n).rev() {
+        match &tokens[i] {
+            GlobToken::Literal(_)
+            | GlobToken::AnyChar
+            | GlobToken::NonSlashChar
+            | GlobToken::CharClass(_) => {
+                can_empty[i] = false;
+                can_nonempty[i] = can_empty[i + 1] || can_nonempty[i + 1];
+            }
+            GlobToken::AnySeq | GlobToken::NonSlashSeq => {
+                can_empty[i] = can_empty[i + 1];
+                can_nonempty[i] = can_empty[i + 1] || can_nonempty[i + 1];
+            }
+            GlobToken::ZeroOrMoreDirPrefix => {
+                can_in_dir[i] = can_empty[i + 1] || can_nonempty[i + 1];
+                can_empty[i] = can_empty[i + 1];
+                can_nonempty[i] = can_nonempty[i + 1] || can_in_dir[i];
+            }
+        }
+    }
+
+    (0..=n).any(|i| at[i] && can_nonempty[i]) || (0..n).any(|i| in_dir[i] && can_in_dir[i])
+}
+
 fn escape_char_class(inner: &str) -> String {
     let mut out = String::new();
     for ch in inner.chars() {
@@ -108,5 +279,43 @@ mod tests {
         assert!(!match_glob("tests/cli.rs", "src/**/*.rs"));
         assert!(match_glob(".git/HEAD", ".git/**"));
         assert!(fnmatch_ci("anthropic/claude-opus-4", "*opus*"));
+    }
+
+    #[test]
+    fn test_glob_intersects_dir_prefix() {
+        assert!(glob_intersects_dir_prefix(
+            "tests/unit/",
+            "tests/*/fixtures/expected*.json"
+        ));
+        assert!(glob_intersects_dir_prefix(
+            "tests/unit/",
+            "tests/*/fixtures/**/expected*.json"
+        ));
+        assert!(!glob_intersects_dir_prefix(
+            "tests/unit/other/",
+            "tests/*/fixtures/**/expected*.json"
+        ));
+        assert!(!glob_intersects_dir_prefix(
+            "tests/unit/",
+            "tests/unit_extra/expected.json"
+        ));
+        assert!(glob_intersects_dir_prefix(
+            "tests/abc/",
+            "tests/[a-z]*/fixtures/expected*.json"
+        ));
+        assert!(!glob_intersects_dir_prefix(
+            "tests/123/",
+            "tests/[a-z]*/fixtures/expected*.json"
+        ));
+        assert!(!glob_intersects_dir_prefix(
+            "tests/a/",
+            "tests/[z-a]/expected.json"
+        ));
+        assert!(glob_intersects_dir_prefix(".birkin/", ".birkin/config.yaml"));
+        assert!(glob_intersects_dir_prefix(
+            ".github/workflows/sub/",
+            ".github/workflows/**"
+        ));
+        assert!(!glob_intersects_dir_prefix("src/", "tests/**/expected*.json"));
     }
 }

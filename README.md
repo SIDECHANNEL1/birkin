@@ -86,6 +86,23 @@ Birkin combines fast native sensors with a single-source Lean 4 formal kernel:
 - **Per-repository formal proofs (`birkin prove`)**: Compiles `.birkin/config.yaml` (`architecture.layers`, `forbidden_imports`, `proofs.state_machines`, `proofs.policies`) together with extracted codebase import facts into a self-contained Lean 4 module, verifies every theorem strictly in Lean's kernel (no `sorry`, no `native_decide`, standard axioms only), and builds/audits repo-owned `proofs.lean_projects`.
 - **Trusted Computing Base (TCB)**: Lean 4's kernel guarantees the workflow contract theorems, diagnostic equivalence, DAG acyclicity, compliance of the extracted import graph, exhaustive state-machine/policy safety, and axiom hygiene. Mode A additionally trusts Lean's native code generator; Mode B (`--certify`) removes code generation from the TCB by invoking Lean's type-checker directly. Rust handles I/O fact extraction (JSON parsing, symlink/realpath resolution, test-log parsing, Git readback) only.
 
+### Protected gate artefacts
+
+Birkin exists so a verification gate cannot be talked out of a failure. To stop an implementation task from altering the gate's own inputs to make a failure disappear, `workflow.protected_paths` in `.birkin/config.yaml` declares the protected gate artefacts:
+
+- `.birkin/config.yaml` — the rules, layer boundaries, verify commands, and severities
+- `lean/spec-coverage.yaml` — the Lean 4 axiom claims and per-surface coverage map
+- `.github/workflows/**` — the CI workflows that define what actually runs
+- `tests/**/expected*.json` — expected-output and golden test fixtures (none exist in this repository today; the glob stands as a declaration)
+
+`birkin check` audits non-merge commits since the merge base with `origin/main` (falling back to `main`), the two-dot net diff `merge-base..HEAD`, and the working tree. Modifying or deleting a protected path fails with exit code `1` and rule `PROTECTED_PATH_MODIFIED`. Reducing or emptying `workflow.protected_paths` relative to the base revision fails with exit code `1` and rule `PROTECTED_PATHS_REDUCED` unless the reducing commit carries a valid trailer. Merge commits themselves are not required to carry a trailer, while the net diff still catches protected-path changes introduced or reverted by a merge resolution. If the commit range cannot be inspected (such as a shallow clone with no merge base or a checkout with neither `origin/main` nor `main`), `birkin check` emits a `PROTECTED_PATH_UNCHECKED` warning naming the reason while keeping exit code `0`. CI checks out full history (`fetch-depth: 0`) so the guard inspects the commits of the pull request. Plan validation (`birkin plan verify` and `birkin unit admit`) also fails closed with rule `PLAN_PROTECTED_PATH` if any task's `allowed_paths` covers a protected path.
+
+To authorise a legitimate change, include a `Gate-Change-Justification: <reason>` commit trailer whose **reason** is at least 20 characters on every non-merge commit in the range that touches a protected path or reduces `workflow.protected_paths` (and in the plan's `constraints` or `outcome` when a plan task needs to edit one):
+
+```text
+Gate-Change-Justification: Add protected_paths guard and register gate_guard module
+```
+
 ### Fan-out admission
 
 Direct Hermes `delegate_task` hooks and plan-based `birkin unit admit` share the `BirkinSpec.FanoutAdmission` kernel contract. The direct `delegate_task` cap runs inside the Birkin Hermes plugin and applies only while that plugin is loaded in the host session, where it limits active, pending, and candidate spawns to two per parent while keeping `list`, `steer`, and `stop` controls usable. Only structural fields cross process boundaries, allow responses must carry an authenticated `birkin-kernel` envelope, and background dispatches with absent, partial, or duplicate IDs reconcile held slots through subagent lifecycle and registry observations without releasing live capacity on empty registries or timeouts.
