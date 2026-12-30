@@ -18,7 +18,7 @@ Imports may only point downward; `birkin check` enforces this mechanically, `bir
 
 1. **core**: `constants.rs`, `glob.rs` (no internal imports)
 2. **models**: `models.rs`, `project_models.rs`, `proof_models.rs`, `unit_models.rs`, `workflow_models.rs` -> `core`
-3. **utils**: `cadence_contract.rs`, `config_utils.rs`, `fanout_io.rs`, `fanout_journal.rs`, `fanout_kanban.rs`, `fanout_state.rs`, `fanout_state_lock.rs`, `gate_audit.rs`, `hermes_delegate_guard.rs`, `hermes_delegate_reconcile.rs`, `hermes_plugin.rs`, `hermes_skill_router.rs`, `hermes_stagnation.rs`, `skill_routing_contract.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `lean_kernel_probe.rs`, `ledger.rs`, `prove_cache.rs` -> `core`, `models`
+3. **utils**: `cadence_contract.rs`, `config_utils.rs`, `fanout_io.rs`, `fanout_journal.rs`, `fanout_kanban.rs`, `fanout_state.rs`, `fanout_state_lock.rs`, `gate_audit.rs`, `gate_guard.rs`, `hermes_delegate_guard.rs`, `hermes_delegate_reconcile.rs`, `hermes_plugin.rs`, `hermes_skill_router.rs`, `hermes_stagnation.rs`, `skill_routing_contract.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `lean_kernel_probe.rs`, `ledger.rs`, `prove_cache.rs` -> `core`, `models`
 4. **engines**: `static_check.rs`, `live.rs`, `model_sync.rs`, `drift.rs`, `falsify.rs`, `fanout_cancel.rs`, `fanout_certificate.rs`, `fanout_contract.rs`, `guides.rs`, `lean_certify.rs`, `ops_contract.rs`, `project_init.rs`, `prove.rs`, `prove_audit.rs`, `prove_lean.rs`, `sensors.rs`, `semantic.rs`, `verify.rs`, `plan_contract.rs`, `scope_contract.rs`, `authority_contract.rs`, `stage_contract.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
 5. **orchestration**: `client_sync.rs`, `gc.rs`, `steer.rs`, `hooks.rs`, `report.rs` -> `core`, `models`, `utils`, `engines`
 6. **cli**: `cli.rs`, `falsify_cli.rs`, `project_cli.rs`, `ops_cli.rs`, `workflow_cli.rs`, `workflow_ops_cli.rs`, `workflow_stage_cli.rs`, `workflow_unit_cli.rs`, `workflow_unit_eval_cli.rs`, `lib.rs`, `main.rs` -> lower layers
@@ -45,6 +45,7 @@ Zero `sorry` placeholders permitted:
 - Keep `AGENTS.md` <= 140 lines and every code module <= 600 lines.
 - Every custom regex or semantic rule must ship with both `examples_pass` and `examples_fail` fixtures and pass `birkin eval-rules`.
 - Pair every new guard with both positive and negative (Proof-of-Life) tests.
+- Protected gate artifacts (`workflow.protected_paths`: `.birkin/config.yaml`, `lean/spec-coverage.yaml`, `.github/workflows/**`, `tests/**/expected*.json`) cannot be altered to hide failures; `birkin check` (`PROTECTED_PATH_MODIFIED`) and plan validation (`PLAN_PROTECTED_PATH`) fail closed unless justified by a `Gate-Change-Justification: <reason>` trailer (>= 20 chars) on every offending commit (and in plan `constraints`/`outcome`).
 
 ## Canonical Admission Gate (Identical to CI)
 

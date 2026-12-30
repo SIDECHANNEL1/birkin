@@ -240,6 +240,7 @@ pub fn handle_check(
     let mut findings = Vec::new();
     let (sensor_findings, checked) = run_project_sensors(&repo_root, &spec, files);
     findings.extend(sensor_findings);
+    findings.extend(crate::gate_guard::check_protected_paths(&repo_root, &spec));
 
     if files.is_none() && !no_guides {
         findings.extend(audit_guides(&repo_root, &spec, None));

@@ -54,6 +54,8 @@ pub struct WorkflowSpec {
     pub delivery_mode: Option<String>,
     #[serde(default)]
     pub protected_branches: Vec<String>,
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
 }
 
 impl WorkflowSpec {
@@ -96,6 +98,9 @@ impl WorkflowSpec {
                     "Unsupported workflow.delivery_mode '{dm}' (expected 'pr_required' or 'direct_allowed')"
                 ));
             }
+        }
+        if self.protected_paths.iter().any(|p| p.trim().is_empty()) {
+            return Err("workflow.protected_paths entries must be non-empty".into());
         }
         Ok(())
     }

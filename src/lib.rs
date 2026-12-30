@@ -31,6 +31,7 @@ pub mod fanout_kanban;
 pub mod fanout_state;
 pub mod fanout_state_lock;
 pub mod gate_audit;
+pub mod gate_guard;
 pub mod gc;
 pub mod glob;
 pub mod guides;
