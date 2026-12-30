@@ -654,6 +654,24 @@ proofs:
         - BirkinSpec.initialAdmissionProvesReview_always_false
         - BirkinSpec.evalFanout_admitted_eq
         - BirkinSpec.evalFanout_rejected_nonempty
+        - BirkinSpec.unitAccepted_unbound_tree_false
+        - BirkinSpec.unitAccepted_undisclosed_def_false
+        - BirkinSpec.unitAccepted_unreplayed_false
+        - BirkinSpec.unitAccepted_claim_mismatch_false
+        - BirkinSpec.unitAccepted_scope_violation_false
+        - BirkinSpec.unitAccepted_dirty_mutation_false
+        - BirkinSpec.unitAccepted_infra_failure_false
+        - BirkinSpec.unitAccepted_zero_checks_false
+        - BirkinSpec.unitAccepted_failed_checks_false
+        - BirkinSpec.unitAccepted_budget_exceeded_false
+        - BirkinSpec.unitAccepted_missing_review_false
+        - BirkinSpec.unitNextAction_accept_iff
+        - BirkinSpec.unitNextAction_budget_exhausted_stops
+        - BirkinSpec.unitNextAction_repeated_sig_no_blind_retry
+        - BirkinSpec.unitNextAction_stall_no_blind_retry
+        - BirkinSpec.unitAccepted_check_set_changed_false
+        - BirkinSpec.unitNextAction_check_set_changed_no_blind_retry
+        - BirkinSpec.unitNextAction_claim_mismatch_no_blind_retry
 
 workflow:
   enabled_contracts:
