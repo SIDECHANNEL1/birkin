@@ -1,20 +1,22 @@
 //! Security and fail-closed fallback tests for external `birkin prove` scan caches.
 
 use birkin::config_utils::sha256_hex;
+use birkin::ledger::repo_slug;
 use birkin::project_models::{ForbiddenImportRule, LayerSpec, ProjectSpec};
 use birkin::prove_scan::{
     audit_lean_project_sources_with_cache, extract_codebase_facts_with_cache_mode,
-    LeanSourceAuditOptions,
+    extract_imports_from_bytes_with_sha, LeanSourceAuditOptions,
 };
 use birkin::prove_scan_cache::{
-    is_default_cache_outside_repo, resolve_prove_cache_path, ProveCacheMode,
-    LEAN_AUDIT_CACHE_FILENAME, PROVE_IMPORT_CACHE_FILENAME,
+    is_default_cache_outside_repo, resolve_prove_cache_path, CachedFileItems, LeanSourceAuditCache,
+    ProveCacheMode, ProveImportCache, LEAN_AUDIT_CACHE_FILENAME, LEAN_AUDIT_CACHE_VERSION,
+    PROVE_IMPORT_CACHE_FILENAME, PROVE_IMPORT_CACHE_VERSION,
 };
 use serde_json::json;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use tempfile::TempDir;
@@ -50,6 +52,14 @@ impl Drop for EnvGuard {
     }
 }
 
+struct DirCleanup(PathBuf);
+
+impl Drop for DirCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn git_in(dir: &Path, empty_cfg: &Path, args: &[&str]) {
     let out = Command::new("git")
         .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
@@ -67,11 +77,7 @@ fn git_in(dir: &Path, empty_cfg: &Path, args: &[&str]) {
         .env_remove("GIT_INDEX_FILE")
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 fn default_audit_opts() -> LeanSourceAuditOptions {
@@ -133,7 +139,7 @@ fn refuses_in_worktree_and_symlinked_cache_paths() {
 
     // Commit forged in-tree caches attempting to suppress findings.
     let forged_audit = json!({
-        "version": 1,
+        "version": LEAN_AUDIT_CACHE_VERSION,
         "tool_version": env!("CARGO_PKG_VERSION"),
         "entries": {
             "07:lean/Bad.lean": {
@@ -150,14 +156,13 @@ fn refuses_in_worktree_and_symlinked_cache_paths() {
     )
     .unwrap();
     let forged_imports = json!({
-        "version": 1,
+        "version": PROVE_IMPORT_CACHE_VERSION,
         "tool_version": env!("CARGO_PKG_VERSION"),
-        "file_set_sha256": "0".repeat(64),
         "entries": {
             "src/a.rs": {
                 "path": "src/a.rs",
                 "content_sha256": sha256_hex(bad_rs.as_bytes()),
-                "edges": []
+                "payload": { "lang": "rust", "items": [] }
             }
         }
     });
@@ -266,16 +271,34 @@ fn lean_audit_cache_falls_back_on_stale_and_corrupt_entries() {
     assert!(stale_hit.iter().any(|f| f.rule == "PROOF_LEAN_SORRY"));
     assert!(stale_hit.iter().any(|f| f.rule == "PROOF_CUSTOM_AXIOM_DECL"));
 
-    // Corrupt / stale / tampered payloads must all fall back to a real audit.
+    // Positive control: the valid suppressing payload MUST be accepted as a cache hit.
     let ver = env!("CARGO_PKG_VERSION");
+    let valid_key = format!("{flags:02x}:lean/Main.lean");
+    let valid_payload = json!({
+        "version": LEAN_AUDIT_CACHE_VERSION,
+        "tool_version": ver,
+        "entries": {
+            &valid_key: {
+                "path": "lean/Main.lean",
+                "flags": flags,
+                "content_sha256": sha,
+                "findings": []
+            }
+        }
+    });
+    fs::write(&cache_file, serde_json::to_string(&valid_payload).unwrap()).unwrap();
+    let loaded = LeanSourceAuditCache::load(repo.path(), ProveCacheMode::Dir(cache_dir.path())).unwrap();
+    assert_eq!(loaded.get("lean/Main.lean", flags, &sha), Some(&[][..]));
+
+    // Every parseable bad payload keeps the valid suppressing entry and violates only one check.
     let bad_payloads = vec![
         "{broken".to_string(),
-        format!(r#"{{"version": 999, "tool_version": "{ver}", "entries": {{}}}}"#),
-        format!(r#"{{"version": 1, "tool_version": "0.0.0-old", "entries": {{"{flags:02x}:lean/Main.lean": {{"path": "lean/Main.lean", "flags": {flags}, "content_sha256": "{sha}", "findings": []}}}}}}"#),
-        format!(r#"{{"version": 1, "tool_version": "{ver}", "unknown_key": true, "entries": {{}}}}"#),
-        format!(r#"{{"version": 1, "tool_version": "{ver}", "entries": {{"{flags:02x}:lean/Wrong.lean": {{"path": "lean/Main.lean", "flags": {flags}, "content_sha256": "{sha}", "findings": []}}}}}}"#),
-        format!(r#"{{"version": 1, "tool_version": "{ver}", "entries": {{"{flags:02x}:lean/Main.lean": {{"path": "lean/Main.lean", "flags": {flags}, "content_sha256": "not-a-sha", "findings": []}}}}}}"#),
-        format!(r#"{{"version": 1, "tool_version": "{ver}", "entries": {{"{flags:02x}:lean/Main.lean": {{"path": "lean/Main.lean", "flags": {flags}, "content_sha256": "{sha}", "findings": [{{"rule": "PROOF_LEAN_SORRY", "category": "proof", "severity": "error", "file": "lean/Main.lean", "line": 0, "message": "x", "remediation": "y"}}]}}}}}}"#),
+        json!({ "version": 999, "tool_version": ver, "entries": { &valid_key: { "path": "lean/Main.lean", "flags": flags, "content_sha256": sha, "findings": [] } } }).to_string(),
+        json!({ "version": LEAN_AUDIT_CACHE_VERSION, "tool_version": "0.0.0-old", "entries": { &valid_key: { "path": "lean/Main.lean", "flags": flags, "content_sha256": sha, "findings": [] } } }).to_string(),
+        json!({ "version": LEAN_AUDIT_CACHE_VERSION, "tool_version": ver, "unknown_key": true, "entries": { &valid_key: { "path": "lean/Main.lean", "flags": flags, "content_sha256": sha, "findings": [] } } }).to_string(),
+        json!({ "version": LEAN_AUDIT_CACHE_VERSION, "tool_version": ver, "entries": { &valid_key: { "path": "lean/Wrong.lean", "flags": flags, "content_sha256": sha, "findings": [] } } }).to_string(),
+        json!({ "version": LEAN_AUDIT_CACHE_VERSION, "tool_version": ver, "entries": { &valid_key: { "path": "lean/Main.lean", "flags": flags, "content_sha256": "not-a-sha", "findings": [] } } }).to_string(),
+        json!({ "version": LEAN_AUDIT_CACHE_VERSION, "tool_version": ver, "entries": { &valid_key: { "path": "lean/Main.lean", "flags": flags, "content_sha256": sha, "findings": [{ "rule": "PROOF_LEAN_SORRY", "category": "proof", "severity": "error", "file": "lean/Main.lean", "line": 0, "message": "x", "remediation": "y" }] } } }).to_string(),
     ];
     for payload in bad_payloads {
         fs::write(&cache_file, &payload).unwrap();
@@ -305,7 +328,7 @@ fn import_cache_falls_back_on_stale_corrupt_and_new_target_file() {
     assert!(findings1.iter().any(|f| f.rule == "PROOF_FORBIDDEN_IMPORT:no-ureq"));
     assert!(cache_file.is_file());
 
-    // Add src/b.rs without touching src/a.rs: file_set_sha256 must invalidate cache.
+    // Add src/b.rs without touching src/a.rs: live resolution must find the new target edge.
     fs::write(repo.path().join("src/b.rs"), "pub fn secret() -> u32 { 7 }\n").unwrap();
     let (edges2, _, _, _, findings2) =
         extract_codebase_facts_with_cache_mode(repo.path(), &spec, ProveCacheMode::Dir(cache_dir.path()));
@@ -313,15 +336,33 @@ fn import_cache_falls_back_on_stale_corrupt_and_new_target_file() {
     assert!(findings2.iter().any(|f| f.rule == "PROOF_ARCH_LAYER_VIOLATION"));
     assert!(findings2.iter().any(|f| f.rule == "PROOF_FORBIDDEN_IMPORT:no-ureq"));
 
-    // Corrupt, wrong version, stale tool_version, and invalid entry all fall back fail-closed.
+    // Positive control: valid suppressing entry MUST be accepted as a cache hit.
     let sha = sha256_hex(a_src.as_bytes());
     let ver = env!("CARGO_PKG_VERSION");
-    let zeros = "0".repeat(64);
+    let valid_payload = json!({
+        "version": PROVE_IMPORT_CACHE_VERSION,
+        "tool_version": ver,
+        "entries": {
+            "src/a.rs": {
+                "path": "src/a.rs",
+                "content_sha256": sha,
+                "payload": { "lang": "rust", "items": [] }
+            }
+        }
+    });
+    fs::write(&cache_file, serde_json::to_string(&valid_payload).unwrap()).unwrap();
+    let loaded = ProveImportCache::load(repo.path(), ProveCacheMode::Dir(cache_dir.path())).unwrap();
+    assert_eq!(loaded.get("src/a.rs", &sha), Some(&CachedFileItems::Rust(Vec::new())));
+
+    // Every parseable bad payload would be accepted if its single targeted check were removed.
     let bad_payloads = vec![
         "{not json".to_string(),
-        format!(r#"{{"version": 999, "tool_version": "{ver}", "file_set_sha256": "{zeros}", "entries": {{}}}}"#),
-        format!(r#"{{"version": 1, "tool_version": "0.0.0-old", "file_set_sha256": "{zeros}", "entries": {{}}}}"#),
-        format!(r#"{{"version": 1, "tool_version": "{ver}", "file_set_sha256": "{zeros}", "entries": {{"src/a.rs": {{"path": "src/a.rs", "content_sha256": "{sha}", "edges": [{{"line": 0, "raw": "x", "resolved_path": null}}]}}}}}}"#),
+        json!({ "version": 999, "tool_version": ver, "entries": { "src/a.rs": { "path": "src/a.rs", "content_sha256": sha, "payload": { "lang": "rust", "items": [] } } } }).to_string(),
+        json!({ "version": PROVE_IMPORT_CACHE_VERSION, "tool_version": "0.0.0-old", "entries": { "src/a.rs": { "path": "src/a.rs", "content_sha256": sha, "payload": { "lang": "rust", "items": [] } } } }).to_string(),
+        json!({ "version": PROVE_IMPORT_CACHE_VERSION, "tool_version": ver, "unknown_key": true, "entries": { "src/a.rs": { "path": "src/a.rs", "content_sha256": sha, "payload": { "lang": "rust", "items": [] } } } }).to_string(),
+        json!({ "version": PROVE_IMPORT_CACHE_VERSION, "tool_version": ver, "entries": { "src/a.rs": { "path": "src/wrong.rs", "content_sha256": sha, "payload": { "lang": "rust", "items": [] } } } }).to_string(),
+        json!({ "version": PROVE_IMPORT_CACHE_VERSION, "tool_version": ver, "entries": { "src/a.rs": { "path": "src/a.rs", "content_sha256": sha, "payload": { "lang": "rust", "items": [{ "line": 0, "kind": "path", "segments": ["std", "fs"] }] } } } }).to_string(),
+        json!({ "version": PROVE_IMPORT_CACHE_VERSION, "tool_version": ver, "entries": { "src/a.rs": { "path": "src/a.rs", "content_sha256": sha, "payload": { "lang": "go", "items": [{ "line": 1, "target": "fmt" }] } } } }).to_string(),
     ];
     for payload in bad_payloads {
         fs::write(&cache_file, &payload).unwrap();
@@ -330,4 +371,161 @@ fn import_cache_falls_back_on_stale_corrupt_and_new_target_file() {
         assert!(findings.iter().any(|f| f.rule == "PROOF_ARCH_LAYER_VIOLATION"), "payload={payload}");
         assert!(findings.iter().any(|f| f.rule == "PROOF_FORBIDDEN_IMPORT:no-ureq"), "payload={payload}");
     }
+}
+
+#[test]
+fn excluded_target_add_and_delete_updates_cached_edges_live() {
+    let repo = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::create_dir_all(repo.path().join("lean")).unwrap();
+    fs::write(repo.path().join("src/a.rs"), "use crate::excluded::secret;\npub fn f() { let _ = secret(); }\n").unwrap();
+    fs::write(repo.path().join("src/app.ts"), "import { x } from './excluded/dep';\nexport const y = x;\n").unwrap();
+    fs::write(repo.path().join("lean/Main.lean"), "import ExcludedMod\ndef ok : Nat := 1\n").unwrap();
+
+    let mut spec = ProjectSpec::default();
+    spec.project.exclude_globs = vec![".git/**".into(), "src/excluded/**".into(), "lean/ExcludedMod.lean".into()];
+    spec.architecture.layers = vec![
+        LayerSpec { name: "a".into(), paths: vec!["src/a.rs".into(), "src/app.ts".into(), "lean/Main.lean".into()], allowed_dependencies: vec![], remediation: String::new() },
+        LayerSpec { name: "ext".into(), paths: vec!["src/excluded/**".into(), "lean/ExcludedMod.lean".into()], allowed_dependencies: vec![], remediation: String::new() },
+    ];
+
+    // Step A: excluded targets absent -> warm cache records unresolved items, 0 layer edges.
+    let (e0, _, _, _, f0) = extract_codebase_facts_with_cache_mode(repo.path(), &spec, ProveCacheMode::Dir(cache_dir.path()));
+    assert!(e0.is_empty(), "{e0:?}");
+    assert!(f0.is_empty(), "{f0:?}");
+
+    // Step B: add excluded targets without touching source files -> all 3 violations appear.
+    fs::create_dir_all(repo.path().join("src/excluded")).unwrap();
+    fs::write(repo.path().join("src/excluded/secret.rs"), "pub fn secret() -> u32 { 1 }\n").unwrap();
+    fs::write(repo.path().join("src/excluded/dep.ts"), "export const x = 1;\n").unwrap();
+    fs::write(repo.path().join("lean/ExcludedMod.lean"), "def ext : Nat := 2\n").unwrap();
+    let (e1, _, _, _, f1) = extract_codebase_facts_with_cache_mode(repo.path(), &spec, ProveCacheMode::Dir(cache_dir.path()));
+    assert_eq!(e1.len(), 3, "{e1:?}");
+    for src in ["src/a.rs", "src/app.ts", "lean/Main.lean"] {
+        assert!(f1.iter().any(|f| f.rule == "PROOF_ARCH_LAYER_VIOLATION" && f.file.as_deref() == Some(src)), "missing violation for {src}: {f1:?}");
+    }
+
+    // Step C: delete excluded targets without touching source files -> 0 stale edges or violations.
+    fs::remove_dir_all(repo.path().join("src/excluded")).unwrap();
+    fs::remove_file(repo.path().join("lean/ExcludedMod.lean")).unwrap();
+    let (e2, _, _, _, f2) = extract_codebase_facts_with_cache_mode(repo.path(), &spec, ProveCacheMode::Dir(cache_dir.path()));
+    assert!(e2.is_empty(), "{e2:?}");
+    assert!(f2.is_empty(), "{f2:?}");
+}
+
+#[test]
+fn skips_cache_when_no_private_location_and_ignores_temp_dir() {
+    let _lock = ENV_MUTEX.get_or_init(|| Mutex::new(())).lock().unwrap();
+    let repo = TempDir::new().unwrap();
+    let canon_repo = fs::canonicalize(repo.path()).unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::create_dir_all(repo.path().join("lean")).unwrap();
+    let bad_lean = "axiom tmp_cheat : False\ntheorem bad : 1 = 1 := by sorry\n";
+    let bad_rs = "use crate::b::secret;\nuse ureq::get;\npub fn f() { let _ = (secret(), get(\"x\")); }\n";
+    fs::write(repo.path().join("lean/Bad.lean"), bad_lean).unwrap();
+    fs::write(repo.path().join("src/a.rs"), bad_rs).unwrap();
+    fs::write(repo.path().join("src/b.rs"), "pub fn secret() -> u32 { 1 }\n").unwrap();
+
+    // Plant forged suppressing caches under env::temp_dir()/birkin-cache.
+    let planted_dir = env::temp_dir().join("birkin-cache").join("prove-scan").join(repo_slug(&canon_repo));
+    let _cleanup = DirCleanup(planted_dir.clone());
+    fs::create_dir_all(&planted_dir).unwrap();
+    let ver = env!("CARGO_PKG_VERSION");
+    fs::write(
+        planted_dir.join(LEAN_AUDIT_CACHE_FILENAME),
+        json!({ "version": LEAN_AUDIT_CACHE_VERSION, "tool_version": ver, "entries": { "07:lean/Bad.lean": { "path": "lean/Bad.lean", "flags": 7, "content_sha256": sha256_hex(bad_lean.as_bytes()), "findings": [] } } }).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        planted_dir.join(PROVE_IMPORT_CACHE_FILENAME),
+        json!({ "version": PROVE_IMPORT_CACHE_VERSION, "tool_version": ver, "entries": { "src/a.rs": { "path": "src/a.rs", "content_sha256": sha256_hex(bad_rs.as_bytes()), "payload": { "lang": "rust", "items": [] } } } }).to_string(),
+    )
+    .unwrap();
+
+    let spec = make_rust_layer_spec();
+    // Case 1: no BIRKIN_CACHE_DIR, HOME, or USERPROFILE.
+    {
+        let _env = EnvGuard::set(&[
+            ("BIRKIN_CACHE_DIR", None), ("HOME", None), ("USERPROFILE", None), ("BIRKIN_NO_CACHE", None),
+        ]);
+        assert!(!is_default_cache_outside_repo(repo.path()));
+        assert_eq!(resolve_prove_cache_path(repo.path(), ProveCacheMode::Default, LEAN_AUDIT_CACHE_FILENAME), None);
+        assert_eq!(resolve_prove_cache_path(repo.path(), ProveCacheMode::Default, PROVE_IMPORT_CACHE_FILENAME), None);
+        let lf = audit_lean_project_sources_with_cache(repo.path(), &repo.path().join("lean"), default_audit_opts(), ProveCacheMode::Default);
+        assert!(lf.iter().any(|f| f.rule == "PROOF_LEAN_SORRY"));
+        assert!(lf.iter().any(|f| f.rule == "PROOF_CUSTOM_AXIOM_DECL"));
+        let (_, _, _, _, impf) = extract_codebase_facts_with_cache_mode(repo.path(), &spec, ProveCacheMode::Default);
+        assert!(impf.iter().any(|f| f.rule == "PROOF_ARCH_LAYER_VIOLATION"));
+        assert!(impf.iter().any(|f| f.rule == "PROOF_FORBIDDEN_IMPORT:no-ureq"));
+    }
+
+    // Case 2: HOME points inside the repo (no fallback to world-writable temp dir).
+    {
+        let _env = EnvGuard::set(&[
+            ("BIRKIN_CACHE_DIR", None), ("HOME", Some(repo.path().as_os_str().to_owned())),
+            ("USERPROFILE", None), ("BIRKIN_NO_CACHE", None),
+        ]);
+        assert!(!is_default_cache_outside_repo(repo.path()));
+        assert_eq!(resolve_prove_cache_path(repo.path(), ProveCacheMode::Default, LEAN_AUDIT_CACHE_FILENAME), None);
+        assert_eq!(resolve_prove_cache_path(repo.path(), ProveCacheMode::Default, PROVE_IMPORT_CACHE_FILENAME), None);
+        let (_, _, _, _, impf) = extract_codebase_facts_with_cache_mode(repo.path(), &spec, ProveCacheMode::Default);
+        assert!(impf.iter().any(|f| f.rule == "PROOF_ARCH_LAYER_VIOLATION"));
+        assert!(impf.iter().any(|f| f.rule == "PROOF_FORBIDDEN_IMPORT:no-ureq"));
+    }
+}
+
+#[test]
+fn unconditionally_excludes_birkin_cache_even_with_empty_exclude_globs() {
+    let repo = TempDir::new().unwrap();
+    let cache_dir = TempDir::new().unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::create_dir_all(repo.path().join(".birkin/cache")).unwrap();
+    fs::create_dir_all(repo.path().join("packages/sub/.birkin/cache")).unwrap();
+    fs::write(repo.path().join("src/ok.rs"), "pub fn ok() {}\n").unwrap();
+    fs::write(repo.path().join(".birkin/config.yaml"), "version: 1\n").unwrap();
+    fs::write(repo.path().join(".birkin/cache/poison.rs"), "use ureq::get;\npub fn p() { let _ = get(\"x\"); }\n").unwrap();
+    fs::write(repo.path().join("packages/sub/.birkin/cache/nested.rs"), "use ureq::get;\npub fn n() { let _ = get(\"x\"); }\n").unwrap();
+
+    let mut spec = ProjectSpec::default();
+    spec.project.exclude_globs = vec![];
+    spec.architecture.forbidden_imports = vec![ForbiddenImportRule {
+        id: "no-ureq".into(), from_globs: vec!["**/*.rs".into()],
+        forbid_patterns: vec!["ureq*".into()], message: "no ureq".into(), remediation: "remove".into(),
+    }];
+    let (_, _, checked, _, findings) =
+        extract_codebase_facts_with_cache_mode(repo.path(), &spec, ProveCacheMode::Dir(cache_dir.path()));
+    assert!(checked.iter().any(|p| p == "src/ok.rs"), "{checked:?}");
+    assert!(checked.iter().any(|p| p == ".birkin/config.yaml"), "{checked:?}");
+    assert!(!checked.iter().any(|p| p.contains(".birkin/cache")), "{checked:?}");
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn extract_imports_from_bytes_hashes_and_parses_identical_buffer() {
+    let repo = TempDir::new().unwrap();
+    let root = fs::canonicalize(repo.path()).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    let path = root.join("src/a.rs");
+    let ver_a = "use ureq::get;\npub fn f() { let _ = get(\"x\"); }\n";
+    fs::write(&path, ver_a).unwrap();
+    let bytes_a = fs::read(&path).unwrap();
+    let sha_a = sha256_hex(&bytes_a);
+
+    // Overwrite on disk with version B before extraction.
+    fs::write(&path, "use std::fs;\npub fn g() { let _ = fs::read(\"y\"); }\n").unwrap();
+    let (edges, entry) = extract_imports_from_bytes_with_sha(&path, "src/a.rs", &bytes_a, Some(sha_a.clone()), &root, None);
+    assert!(edges.iter().any(|e| e.raw == "ureq::get"), "{edges:?}");
+    assert!(!edges.iter().any(|e| e.raw == "std::fs"), "{edges:?}");
+    let entry = entry.expect("expected cached entry for parsed Rust bytes");
+    assert_eq!(entry.content_sha256, sha_a);
+    let rendered = serde_json::to_string(&entry.payload).unwrap();
+    assert!(rendered.contains("ureq"), "{rendered}");
+    assert!(!rendered.contains("std"), "{rendered}");
+
+    // Also works when the file is deleted from disk after bytes were read.
+    fs::remove_file(&path).unwrap();
+    let (edges_del, entry_del) = extract_imports_from_bytes_with_sha(&path, "src/a.rs", &bytes_a, Some(sha_a.clone()), &root, None);
+    assert!(edges_del.iter().any(|e| e.raw == "ureq::get"), "{edges_del:?}");
+    assert_eq!(entry_del.unwrap().content_sha256, sha_a);
 }

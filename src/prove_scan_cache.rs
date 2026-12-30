@@ -5,10 +5,10 @@
 //! corrupt entries fall back to real extraction/auditing.
 
 use crate::config_utils::sha256_hex;
-use crate::imports_parser::ImportEdge;
 use crate::ledger::repo_slug;
 use crate::project_models::ProjectFinding;
 use crate::prove_cache::{cache_enabled, default_cache_dir};
+use crate::rust_ast_imports::{CachedRustItem, CachedRustItemKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
@@ -19,8 +19,8 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use tempfile::Builder;
 
-pub const PROVE_IMPORT_CACHE_VERSION: u32 = 1;
-pub const PROVE_IMPORT_CACHE_FILENAME: &str = "prove-imports-v1.json";
+pub const PROVE_IMPORT_CACHE_VERSION: u32 = 2;
+pub const PROVE_IMPORT_CACHE_FILENAME: &str = "prove-imports-v2.json";
 pub const LEAN_AUDIT_CACHE_VERSION: u32 = 1;
 pub const LEAN_AUDIT_CACHE_FILENAME: &str = "prove-lean-audit-v1.json";
 const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,12 +35,20 @@ pub enum ProveCacheMode<'a> {
     Dir(&'a Path),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CachedImportEdge {
+pub struct CachedLineTarget {
     pub line: usize,
-    pub raw: String,
-    pub resolved_path: Option<String>,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "lang", content = "items", rename_all = "snake_case")]
+pub enum CachedFileItems {
+    Rust(Vec<CachedRustItem>),
+    Go(Vec<CachedLineTarget>),
+    Ts(Vec<CachedLineTarget>),
+    Lean(Vec<CachedLineTarget>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +56,7 @@ pub struct CachedImportEdge {
 pub struct CachedImportFileEntry {
     pub path: String,
     pub content_sha256: String,
-    pub edges: Vec<CachedImportEdge>,
+    pub payload: CachedFileItems,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,15 +64,13 @@ pub struct CachedImportFileEntry {
 struct ImportCacheDiskFile {
     version: u32,
     tool_version: String,
-    file_set_sha256: String,
-    entries: BTreeMap<String, serde_json::Value>,
+    entries: BTreeMap<String, CachedImportFileEntry>,
 }
 
 #[derive(Debug, Serialize)]
 struct ImportCacheWriteFile<'a> {
     version: u32,
     tool_version: &'a str,
-    file_set_sha256: &'a str,
     entries: &'a BTreeMap<String, CachedImportFileEntry>,
 }
 
@@ -230,9 +236,16 @@ fn is_symlink_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+fn has_env_cache_dir() -> bool {
+    env::var("BIRKIN_CACHE_DIR").is_ok_and(|v| !v.trim().is_empty())
+}
+
 /// Return true iff the default proof cache directory resolves strictly outside
 /// `repo_root` and any enclosing Git worktree (and is not a symlink into it).
 pub fn is_default_cache_outside_repo(repo_root: &Path) -> bool {
+    if !has_env_cache_dir() && !has_env_home() {
+        return false;
+    }
     let resolved_root = resolve_path_best_effort(repo_root);
     let worktree_root = detect_git_worktree_root(&resolved_root);
     let dir = default_cache_dir();
@@ -297,18 +310,9 @@ pub fn resolve_prove_cache_path(
                 }
             }
             if has_env_home() {
-                if let Some(p) =
-                    check_outside(default_cache_dir().join(&rel_key).join(filename))
-                {
-                    return Some(p);
-                }
+                return check_outside(default_cache_dir().join(&rel_key).join(filename));
             }
-            check_outside(
-                env::temp_dir()
-                    .join("birkin-cache")
-                    .join(&rel_key)
-                    .join(filename),
-            )
+            None
         }
     }
 }
@@ -327,30 +331,63 @@ fn write_json_atomic(path: &Path, prefix: &str, payload: &str) {
     }
 }
 
-fn is_valid_import_entry(key: &str, entry: &CachedImportFileEntry) -> bool {
-    key == entry.path
-        && !entry.path.is_empty()
-        && is_valid_sha256(&entry.content_sha256)
-        && entry
-            .edges
-            .iter()
-            .all(|edge| edge.line >= 1 && !edge.raw.is_empty())
+fn expected_cache_lang(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "rs" => Some("rust"),
+        "go" => Some("go"),
+        "lean" => Some("lean"),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some("ts"),
+        _ => None,
+    }
 }
 
-/// Content-addressed import-edge cache keyed by repo file set, tool version, and per-file SHA-256.
+fn is_valid_import_entry(key: &str, entry: &CachedImportFileEntry) -> bool {
+    let Some(expected_lang) = expected_cache_lang(&entry.path) else {
+        return false;
+    };
+    if key != entry.path || entry.path.is_empty() || !is_valid_sha256(&entry.content_sha256) {
+        return false;
+    }
+    match &entry.payload {
+        CachedFileItems::Rust(items) => {
+            expected_lang == "rust"
+                && items.iter().all(|item| {
+                    item.line >= 1
+                        && !item.segments.is_empty()
+                        && item.segments.iter().all(|s| !s.is_empty())
+                        && match item.kind {
+                            CachedRustItemKind::Path => true,
+                            CachedRustItemKind::ExternalMod | CachedRustItemKind::ExternCrate => {
+                                item.segments.len() == 1
+                            }
+                        }
+                })
+        }
+        CachedFileItems::Go(items) => {
+            expected_lang == "go" && items.iter().all(|it| it.line >= 1 && !it.target.is_empty())
+        }
+        CachedFileItems::Ts(items) => {
+            expected_lang == "ts" && items.iter().all(|it| it.line >= 1 && !it.target.is_empty())
+        }
+        CachedFileItems::Lean(items) => {
+            expected_lang == "lean" && items.iter().all(|it| it.line >= 1 && !it.target.is_empty())
+        }
+    }
+}
+
+/// Content-addressed unresolved import-item cache keyed by tool version and per-file SHA-256.
 pub struct ProveImportCache {
     path: PathBuf,
-    file_set_sha256: String,
     entries: BTreeMap<String, CachedImportFileEntry>,
     had_invalid: bool,
 }
 
 impl ProveImportCache {
-    pub fn load(
-        repo_root: &Path,
-        mode: ProveCacheMode<'_>,
-        file_set_sha256: &str,
-    ) -> Option<Self> {
+    pub fn load(repo_root: &Path, mode: ProveCacheMode<'_>) -> Option<Self> {
         let path = resolve_prove_cache_path(repo_root, mode, PROVE_IMPORT_CACHE_FILENAME)?;
         if is_symlink_file(&path) {
             return None;
@@ -361,15 +398,13 @@ impl ProveImportCache {
             match serde_json::from_str::<ImportCacheDiskFile>(&raw) {
                 Ok(disk)
                     if disk.version == PROVE_IMPORT_CACHE_VERSION
-                        && disk.tool_version == TOOL_VERSION
-                        && disk.file_set_sha256 == file_set_sha256 =>
+                        && disk.tool_version == TOOL_VERSION =>
                 {
-                    for (key, val) in disk.entries {
-                        match serde_json::from_value::<CachedImportFileEntry>(val) {
-                            Ok(entry) if is_valid_import_entry(&key, &entry) => {
-                                entries.insert(key, entry);
-                            }
-                            _ => had_invalid = true,
+                    for (key, entry) in disk.entries {
+                        if is_valid_import_entry(&key, &entry) {
+                            entries.insert(key, entry);
+                        } else {
+                            had_invalid = true;
                         }
                     }
                 }
@@ -380,29 +415,17 @@ impl ProveImportCache {
         }
         Some(Self {
             path,
-            file_set_sha256: file_set_sha256.to_string(),
             entries,
             had_invalid,
         })
     }
 
-    pub fn get(&self, rel: &str, content_sha256: &str) -> Option<Vec<ImportEdge>> {
+    pub fn get(&self, rel: &str, content_sha256: &str) -> Option<&CachedFileItems> {
         let entry = self.entries.get(rel)?;
         if entry.content_sha256 != content_sha256 {
             return None;
         }
-        Some(
-            entry
-                .edges
-                .iter()
-                .map(|e| ImportEdge {
-                    source_file: rel.to_string(),
-                    line: e.line,
-                    raw: e.raw.clone(),
-                    resolved_path: e.resolved_path.clone(),
-                })
-                .collect(),
-        )
+        Some(&entry.payload)
     }
 
     pub fn save_updates(
@@ -425,7 +448,6 @@ impl ProveImportCache {
         let disk = ImportCacheWriteFile {
             version: PROVE_IMPORT_CACHE_VERSION,
             tool_version: TOOL_VERSION,
-            file_set_sha256: &self.file_set_sha256,
             entries: &self.entries,
         };
         if let Ok(payload) = serde_json::to_string(&disk) {

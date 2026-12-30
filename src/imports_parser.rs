@@ -282,7 +282,7 @@ fn extract_python_imports_from_str(file_path: &Path, repo_root: &Path, rel: &str
     edges
 }
 
-fn resolve_go_import(pkg: &str, go_module: Option<&str>, repo_root: &Path) -> Option<String> {
+pub fn resolve_go_import(pkg: &str, go_module: Option<&str>, repo_root: &Path) -> Option<String> {
     let gm = go_module?;
     if !pkg.starts_with(gm) {
         return None;
@@ -359,7 +359,7 @@ pub fn extract_rust_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportEdg
         .collect()
 }
 
-fn resolve_ts_import(specifier: &str, file_path: &Path, repo_root: &Path) -> Option<String> {
+pub fn resolve_ts_import(specifier: &str, file_path: &Path, repo_root: &Path) -> Option<String> {
     let mut bases: Vec<PathBuf> = Vec::new();
     if specifier.starts_with('.') {
         bases.push(file_path.parent()?.join(specifier));
@@ -467,7 +467,7 @@ fn strip_lean_comments(text: &str) -> String {
     out
 }
 
-fn resolve_lean_import(module: &str, file_path: &Path, repo_root: &Path) -> Option<String> {
+pub fn resolve_lean_import(module: &str, file_path: &Path, repo_root: &Path) -> Option<String> {
     let mut rel_mod = module.split('.').filter(|s| !s.is_empty()).collect::<PathBuf>();
     rel_mod.set_extension("lean");
     let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
