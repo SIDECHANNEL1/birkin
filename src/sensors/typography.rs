@@ -9,7 +9,7 @@ use crate::constants::default_hermes_home;
 use crate::lean_kernel::{invoke_kernel_raw, parse_verdict, KernelVerdict};
 use crate::models::RuntimePolicy;
 use crate::project_models::{ProjectFinding, ProjectSpec};
-use crate::surface_audit::walk_repo_files;
+use crate::sensors::surface::walk_repo_files;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

@@ -11,7 +11,7 @@ use crate::config_utils::load_policy;
 use crate::constants::default_hermes_home;
 use crate::models::{Finding, LoopEnforcementPolicy, RuntimePolicy, UiPhilosophyPolicy};
 use crate::project_models::{find_spec_file, ProjectFinding, ProjectSpec};
-use crate::surface_audit::walk_repo_files;
+use crate::sensors::surface::walk_repo_files;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,7 +31,7 @@ struct LoopEditState {
 const FRONTEND_EXTS: &[&str] = &[".tsx", ".jsx", ".svelte", ".vue", ".html", ".htm", ".ts", ".js"];
 const BACKEND_EXTS: &[&str] = &[".rs", ".go", ".py", ".ts", ".js", ".mjs", ".cjs"];
 const SELF_EXEMPT_GUARDS: &[&str] = &[
-    "src/sensors.rs", "src/surface_audit.rs", "src/loop_enforcement.rs",
+    "src/sensors/deterministic.rs", "src/sensors/surface.rs", "src/loop_enforcement.rs",
     "src/pre_tool_guard.rs", "src/script_guard.rs", "src/gate_audit.rs",
 ];
 const TINY_W: &[&str] = &["w-1.5", "w-2", "w-2.5", "w-3"];

@@ -218,7 +218,7 @@ surfaces:
     notes: Runtime kernel module (birkin-kernel root); defines no theorems. Rust binding listed.
   - name: LayerDag
     lean_module: BirkinSpec.LayerDag
-    rust_counterpart: src/sensors.rs
+    rust_counterpart: src/sensors/deterministic.rs
     status: proven
     axioms: [propext]
     oracle_diff: tests/lean_oracle_diff.rs
@@ -416,7 +416,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: TypographyContract
     lean_module: BirkinSpec.TypographyContract
-    rust_counterpart: src/typography_audit.rs
+    rust_counterpart: src/sensors/typography.rs
     status: proven
     axioms: [propext]
     oracle_diff: null

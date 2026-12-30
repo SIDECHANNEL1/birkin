@@ -5,7 +5,7 @@
 use crate::glob::{fnmatch_ci, CompiledGlobSet};
 use crate::models::{Finding, RuntimeGuardsPolicy};
 use crate::project_models::{find_spec_file, ProjectFinding, ProjectSpec};
-pub use crate::surface_audit::{
+pub use crate::sensors::surface::{
     audit_global_public_surface_policy, audit_global_ui_philosophy_policy,
     audit_public_surface_tokens, audit_ui_native_dialogs, audit_ui_philosophy_contract,
     is_public_surface_path,
@@ -336,7 +336,7 @@ pub fn audit_gate_integrity(
             has_design_doc,
             has_ui_verify,
         ));
-        findings.extend(crate::typography_audit::audit_global_web_ui_typography(
+        findings.extend(crate::sensors::typography::audit_global_web_ui_typography(
             repo_root, spec,
         ));
         findings.extend(crate::loop_enforcement::audit_global_ui_anti_slop_repo(
