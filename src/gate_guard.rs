@@ -1,21 +1,24 @@
 //! Protected gate-artefact guard (`workflow.protected_paths`).
 //!
-//! Prevents implementation tasks and unapproved changes from modifying or deleting
-//! gate configuration, CI workflows, Lean axiom coverage claims, or expected-output
-//! fixtures without an explicit `Gate-Change-Justification:` trailer.
+//! Prevents implementation tasks and unapproved changes from modifying, deleting,
+//! or weakening gate configuration, CI workflows, Lean axiom coverage claims, or
+//! expected-output fixtures without an explicit `Gate-Change-Justification:` trailer.
 
-use crate::glob::match_glob;
-use crate::project_models::{ProjectFinding, ProjectSpec};
+use crate::glob::{glob_intersects_dir_prefix, match_glob};
+use crate::project_models::{ProjectFinding, SPEC_REL_PATHS};
 use crate::workflow_models::PlanDocument;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+pub use crate::gate_guard_git::check_protected_paths;
+
 pub const GATE_CHANGE_TRAILER_KEY: &str = "Gate-Change-Justification";
 pub const MIN_JUSTIFICATION_LEN: usize = 20;
 pub const RULE_PROTECTED_PATH_MODIFIED: &str = "PROTECTED_PATH_MODIFIED";
 pub const RULE_PROTECTED_PATH_UNCHECKED: &str = "PROTECTED_PATH_UNCHECKED";
+pub const RULE_PROTECTED_PATHS_REDUCED: &str = "PROTECTED_PATHS_REDUCED";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrailerStatus {
@@ -50,42 +53,6 @@ pub fn matches_protected_path(rel_path: &str, protected_paths: &[String]) -> boo
     matching_protected_glob(rel_path, protected_paths).is_some()
 }
 
-fn leaf_witness(norm_pat: &str) -> String {
-    let last = norm_pat.rsplit('/').next().unwrap_or("");
-    if last.is_empty() || last == "**" {
-        return "x".to_string();
-    }
-    let chars: Vec<char> = last.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            '*' | '?' => {
-                out.push('x');
-                i += 1;
-            }
-            '[' => {
-                if let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') {
-                    out.push('x');
-                    i += end + 2;
-                } else {
-                    out.push('[');
-                    i += 1;
-                }
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    if out.is_empty() {
-        "x".to_string()
-    } else {
-        out
-    }
-}
-
 /// Return the first protected glob matched or covered by a plan task's `allowed_path`.
 pub fn matching_protected_glob_for_allowed_path<'a>(
     allowed_path: &str,
@@ -101,18 +68,10 @@ pub fn matching_protected_glob_for_allowed_path<'a>(
         if norm_pat.is_empty() {
             continue;
         }
-        if match_glob(&norm_ap, &norm_pat) {
+        if match_glob(&norm_ap, &norm_pat)
+            || (is_dir && glob_intersects_dir_prefix(&norm_ap, &norm_pat))
+        {
             return Some(pat.as_str());
-        }
-        if is_dir {
-            let probe_x = format!("{norm_ap}x");
-            let probe_leaf = format!("{norm_ap}{}", leaf_witness(&norm_pat));
-            if norm_pat.starts_with(&norm_ap)
-                || match_glob(&probe_x, &norm_pat)
-                || match_glob(&probe_leaf, &norm_pat)
-            {
-                return Some(pat.as_str());
-            }
         }
     }
     None
@@ -154,13 +113,13 @@ pub fn plan_gate_change_justification(plan: &PlanDocument) -> TrailerStatus {
     parse_gate_change_justification(&lines.join("\n"))
 }
 
-fn git_path(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn git_path(bytes: &[u8]) -> Result<String, String> {
     std::str::from_utf8(bytes)
         .map(str::to_owned)
         .map_err(|_| "Git reported a path that cannot be represented as UTF-8".into())
 }
 
-fn run_git(repo_root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+pub(crate) fn run_git(repo_root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     Command::new("git")
         .current_dir(repo_root)
         .args(args)
@@ -168,7 +127,7 @@ fn run_git(repo_root: &Path, args: &[&str]) -> Result<std::process::Output, Stri
         .map_err(|e| format!("Failed invoking git {}: {e}", args.join(" ")))
 }
 
-fn guard_error_finding(message: String) -> ProjectFinding {
+pub(crate) fn guard_error_finding(message: String) -> ProjectFinding {
     ProjectFinding {
         rule: RULE_PROTECTED_PATH_MODIFIED.into(),
         category: "workflow".into(),
@@ -182,7 +141,11 @@ fn guard_error_finding(message: String) -> ProjectFinding {
     }
 }
 
-fn guard_warning_finding(reason: &str, message: String, remediation: &str) -> ProjectFinding {
+pub(crate) fn guard_warning_finding(
+    reason: &str,
+    message: String,
+    remediation: &str,
+) -> ProjectFinding {
     let mut details = BTreeMap::new();
     details.insert("reason".into(), json!(reason));
     ProjectFinding {
@@ -197,17 +160,48 @@ fn guard_warning_finding(reason: &str, message: String, remediation: &str) -> Pr
     }
 }
 
-fn ref_exists(repo_root: &Path, rev: &str) -> bool {
+pub(crate) fn reduced_finding(
+    spec_file: &str,
+    source: &str,
+    removed_globs: &[String],
+) -> ProjectFinding {
+    let joined = removed_globs.join(", ");
+    let mut details = BTreeMap::new();
+    details.insert("source".into(), json!(source));
+    details.insert("removed_globs".into(), json!(removed_globs));
+    let where_desc = if source == "working_tree" {
+        "in the working tree"
+    } else {
+        "relative to the base revision without a valid trailer on the reducing commit"
+    };
+    ProjectFinding {
+        rule: RULE_PROTECTED_PATHS_REDUCED.into(),
+        category: "workflow".into(),
+        severity: "error".into(),
+        file: Some(spec_file.to_string()),
+        line: None,
+        message: format!(
+            "workflow.protected_paths removed or emptied entries {where_desc}: {joined}."
+        ),
+        remediation: format!(
+            "Restore the removed globs [{joined}] in '{spec_file}', or commit the reduction with a `{GATE_CHANGE_TRAILER_KEY}: <reason>` trailer of at least {MIN_JUSTIFICATION_LEN} characters."
+        ),
+        details,
+    }
+}
+
+pub(crate) fn ref_exists(repo_root: &Path, rev: &str) -> bool {
     run_git(repo_root, &["rev-parse", "--verify", "--quiet", rev])
         .is_ok_and(|out| out.status.success())
 }
 
-fn is_shallow_repo(repo_root: &Path) -> bool {
-    run_git(repo_root, &["rev-parse", "--is-shallow-repository"])
-        .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
+pub(crate) fn is_shallow_repo(repo_root: &Path) -> bool {
+    run_git(repo_root, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|out| {
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true"
+    })
 }
 
-fn trailer_detail_and_desc(status: &TrailerStatus) -> (&'static str, String) {
+pub(crate) fn trailer_detail_and_desc(status: &TrailerStatus) -> (&'static str, String) {
     match status {
         TrailerStatus::Missing => (
             "missing",
@@ -223,248 +217,110 @@ fn trailer_detail_and_desc(status: &TrailerStatus) -> (&'static str, String) {
     }
 }
 
-fn check_commit_range(
-    repo_root: &Path,
-    base_sha: &str,
-    protected_paths: &[String],
-    findings: &mut Vec<ProjectFinding>,
-) {
-    let range = format!("{base_sha}..HEAD");
-    let rev_out = match run_git(repo_root, &["rev-list", &range]) {
-        Ok(out) if out.status.success() => out,
-        Ok(out) => {
-            findings.push(guard_error_finding(format!(
-                "Failed listing commits in {range}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-            return;
-        }
-        Err(err) => {
-            findings.push(guard_error_finding(err));
-            return;
-        }
-    };
-
-    for raw_sha in String::from_utf8_lossy(&rev_out.stdout).lines() {
-        let sha = raw_sha.trim();
-        if sha.is_empty() {
-            continue;
-        }
-        let diff_out = match run_git(
-            repo_root,
-            &["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-c", "--root", "-z", sha],
-        ) {
-            Ok(out) if out.status.success() => out,
-            Ok(out) => {
-                findings.push(guard_error_finding(format!(
-                    "Failed inspecting commit {sha}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-                continue;
-            }
-            Err(err) => {
-                findings.push(guard_error_finding(err));
-                continue;
-            }
-        };
-
-        let mut touched = BTreeSet::new();
-        for chunk in diff_out.stdout.split(|&b| b == 0) {
-            if chunk.is_empty() {
-                continue;
-            }
-            match git_path(chunk) {
-                Ok(p) => {
-                    if let Some(pat) = matching_protected_glob(&p, protected_paths) {
-                        touched.insert((normalize_rel_path(&p), pat.to_string()));
-                    }
-                }
-                Err(err) => findings.push(guard_error_finding(err)),
-            }
-        }
-        if touched.is_empty() {
-            continue;
-        }
-
-        let msg_out = match run_git(repo_root, &["log", "-1", "--format=%B", sha]) {
-            Ok(out) if out.status.success() => out,
-            Ok(out) => {
-                findings.push(guard_error_finding(format!(
-                    "Failed reading commit message for {sha}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-                continue;
-            }
-            Err(err) => {
-                findings.push(guard_error_finding(err));
-                continue;
-            }
-        };
-        let msg = String::from_utf8_lossy(&msg_out.stdout);
-        let trailer = parse_gate_change_justification(&msg);
-        if matches!(trailer, TrailerStatus::Valid(_)) {
-            continue;
-        }
-        let (trailer_state, trailer_desc) = trailer_detail_and_desc(&trailer);
-        let short_sha: String = sha.chars().take(10).collect();
-
-        for (path, pat) in touched {
-            let mut details = BTreeMap::new();
-            details.insert("source".into(), json!("commit"));
-            details.insert("commit".into(), json!(sha));
-            details.insert("path".into(), json!(path));
-            details.insert("pattern".into(), json!(pat));
-            details.insert("trailer_status".into(), json!(trailer_state));
-            findings.push(ProjectFinding {
-                rule: RULE_PROTECTED_PATH_MODIFIED.into(),
-                category: "workflow".into(),
-                severity: "error".into(),
-                file: Some(path.clone()),
-                line: None,
-                message: format!(
-                    "Protected gate path '{path}' (matched '{pat}') was modified or deleted in commit {short_sha} with {trailer_desc}."
-                ),
-                remediation: format!(
-                    "Revert '{path}' or amend commit {short_sha} to add a `{GATE_CHANGE_TRAILER_KEY}: <reason>` trailer of at least {MIN_JUSTIFICATION_LEN} characters."
-                ),
-                details,
-            });
-        }
+pub(crate) fn normalize_project_prefix(raw: &str) -> String {
+    let mut prefix = raw.trim().replace('\\', "/");
+    while let Some(rest) = prefix.strip_prefix("./") {
+        prefix = rest.to_string();
+    }
+    let prefix = prefix.trim_start_matches('/').trim_end_matches('/');
+    if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}/")
     }
 }
 
-fn check_working_tree(
-    repo_root: &Path,
-    protected_paths: &[String],
-    findings: &mut Vec<ProjectFinding>,
-) {
-    let status_out = match run_git(
-        repo_root,
-        &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"],
-    ) {
-        Ok(out) if out.status.success() => out,
-        Ok(out) => {
-            findings.push(guard_error_finding(format!(
-                "Failed inspecting working tree via git status: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-            return;
-        }
-        Err(err) => {
-            findings.push(guard_error_finding(err));
-            return;
-        }
-    };
+pub(crate) fn strip_project_prefix(git_rel_path: &str, project_prefix: &str) -> Option<String> {
+    let norm = normalize_rel_path(git_rel_path);
+    if norm.is_empty() {
+        return None;
+    }
+    if project_prefix.is_empty() {
+        Some(norm)
+    } else {
+        norm.strip_prefix(project_prefix)
+            .map(normalize_rel_path)
+            .filter(|s| !s.is_empty())
+    }
+}
 
-    let mut dirty: BTreeMap<String, String> = BTreeMap::new();
-    for rec in status_out.stdout.split(|&b| b == 0) {
-        if rec.len() <= 3 {
+pub(crate) fn parse_nul_project_paths(
+    bytes: &[u8],
+    project_prefix: &str,
+    findings: &mut Vec<ProjectFinding>,
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    for chunk in bytes.split(|&b| b == 0) {
+        if chunk.is_empty() {
             continue;
         }
-        let xy = String::from_utf8_lossy(&rec[..2]).to_string();
-        match git_path(&rec[3..]) {
+        match git_path(chunk) {
             Ok(p) => {
-                dirty.insert(normalize_rel_path(&p), xy);
+                if let Some(rel) = strip_project_prefix(&p, project_prefix) {
+                    paths.push(rel);
+                }
             }
             Err(err) => findings.push(guard_error_finding(err)),
         }
     }
-
-    for (path, xy) in dirty {
-        let Some(pat) = matching_protected_glob(&path, protected_paths) else {
-            continue;
-        };
-        let mut details = BTreeMap::new();
-        details.insert("source".into(), json!("working_tree"));
-        details.insert("path".into(), json!(path));
-        details.insert("pattern".into(), json!(pat));
-        details.insert("git_status".into(), json!(xy));
-        findings.push(ProjectFinding {
-            rule: RULE_PROTECTED_PATH_MODIFIED.into(),
-            category: "workflow".into(),
-            severity: "error".into(),
-            file: Some(path.clone()),
-            line: None,
-            message: format!(
-                "Protected gate path '{path}' (matched '{pat}') has uncommitted working-tree changes (git status '{xy}')."
-            ),
-            remediation: format!(
-                "Revert '{path}', or commit the change with a `{GATE_CHANGE_TRAILER_KEY}: <reason>` trailer of at least {MIN_JUSTIFICATION_LEN} characters."
-            ),
-            details,
-        });
-    }
+    paths
 }
 
-/// Audit commits since merge base with `origin/main` (falling back to `main`) plus
-/// the working tree for unapproved modifications or deletions of `workflow.protected_paths`.
-pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<ProjectFinding> {
-    let protected_paths = &spec.workflow.protected_paths;
-    if protected_paths.is_empty() {
-        return Vec::new();
-    }
-    let mut findings = Vec::new();
+pub(crate) fn is_spec_rel(rel_path: &str) -> bool {
+    SPEC_REL_PATHS.contains(&rel_path)
+}
 
-    match run_git(repo_root, &["rev-parse", "--is-inside-work-tree"]) {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => {
-            findings.push(guard_error_finding(format!(
-                "Cannot check workflow.protected_paths outside a Git work tree: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-            return findings;
-        }
-        Err(err) => {
-            findings.push(guard_error_finding(err));
-            return findings;
+pub(crate) fn dedup_globs(globs: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for g in globs {
+        let norm = normalize_rel_path(g);
+        if !norm.is_empty() && seen.insert(norm) {
+            out.push(g.clone());
         }
     }
+    out
+}
 
-    if ref_exists(repo_root, "HEAD") {
-        let base_ref = if ref_exists(repo_root, "origin/main") {
-            Some("origin/main")
-        } else if ref_exists(repo_root, "main") {
-            Some("main")
-        } else {
-            None
-        };
-        if let Some(target_ref) = base_ref {
-            match run_git(repo_root, &["merge-base", target_ref, "HEAD"]) {
-                Ok(out) if out.status.success() => {
-                    let base_sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !base_sha.is_empty() {
-                        check_commit_range(repo_root, &base_sha, protected_paths, &mut findings);
-                    }
-                }
-                Ok(out) => {
-                    if is_shallow_repo(repo_root) {
-                        findings.push(guard_warning_finding(
-                            "shallow_clone_no_merge_base",
-                            format!(
-                                "Protected-path commit-range check skipped: shallow clone with no merge base between {target_ref} and HEAD."
-                            ),
-                            "Fetch full Git history (e.g., `git fetch --unshallow` or CI `fetch-depth: 0`) so protected-path commits can be audited.",
-                        ));
-                    } else {
-                        findings.push(guard_error_finding(format!(
-                            "Failed computing merge-base between {target_ref} and HEAD: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        )));
-                    }
-                }
-                Err(err) => findings.push(guard_error_finding(err)),
-            }
-        } else {
-            findings.push(guard_warning_finding(
-                "no_base_ref",
-                "Protected-path commit-range check skipped: no base ref found (neither `origin/main` nor `main` exists).".into(),
-                "Fetch or create `origin/main` or `main` so protected-path commits can be audited.",
+pub(crate) fn read_protected_paths_at_rev(
+    repo_root: &Path,
+    project_prefix: &str,
+    rev: &str,
+) -> Result<Option<(String, Vec<String>)>, String> {
+    for spec_rel in SPEC_REL_PATHS {
+        let obj = format!("{rev}:{project_prefix}{spec_rel}");
+        if !run_git(repo_root, &["cat-file", "-e", &obj])?.status.success() {
+            continue;
+        }
+        let show = run_git(repo_root, &["show", &obj])?;
+        if !show.status.success() {
+            return Err(format!(
+                "Failed reading {obj}: {}",
+                String::from_utf8_lossy(&show.stderr).trim()
             ));
         }
+        let raw = std::str::from_utf8(&show.stdout)
+            .map_err(|_| format!("Spec file {obj} is not valid UTF-8"))?;
+        let val: serde_yaml::Value = serde_yaml::from_str(raw)
+            .map_err(|e| format!("Failed parsing YAML from {obj}: {e}"))?;
+        let globs = val
+            .as_mapping()
+            .and_then(|m| m.get(serde_yaml::Value::String("workflow".into())))
+            .and_then(serde_yaml::Value::as_mapping)
+            .and_then(|m| m.get(serde_yaml::Value::String("protected_paths".into())))
+            .and_then(serde_yaml::Value::as_sequence)
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(serde_yaml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(Some((spec_rel.to_string(), globs)));
     }
-
-    check_working_tree(repo_root, protected_paths, &mut findings);
-    findings
+    Ok(None)
 }
 
 #[cfg(test)]
