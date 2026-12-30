@@ -350,6 +350,179 @@ invariants:
       examples_fail:
         - "println!(\"debug {}\", value);"
 
+    - id: no-invisible-unicode-payload
+      # GlassWorm-class hiding: payload bytes encoded as runs of Unicode variation selectors
+      # (U+FE00-FE0F and U+E0100-E01EF) appended to ordinary-looking source text.
+      # A single U+FE0F after one emoji is normal typography; four or more in a row is data.
+      globs:
+        - "**/*"
+      exclude_globs:
+        - ".birkin/**"
+        - "**/.birkin/**"
+      pattern: '[\x{FE00}-\x{FE0F}\x{E0100}-\x{E01EF}]{4,}'
+      severity: error
+      message: "Run of four or more consecutive Unicode variation selectors (invisible payload encoding)."
+      remediation: "Delete the invisible characters. At most one emoji presentation selector (U+FE0F) follows a single emoji; chained selectors are encoded data, not typography."
+      examples_pass:
+        - 'let banner = "⚠️ deploy blocked";'
+        - 'const label = "🇬🇧 shipped";'
+      examples_fail:
+        - 'let payload = "︀︁︂︃";'
+    - id: no-tag-character-payload
+      # Deprecated TAG characters (U+E0000-E007F). Emoji subdivision flags use up to six in a row;
+      # eight or more is an encoded payload, not a flag.
+      globs:
+        - "**/*"
+      exclude_globs:
+        - ".birkin/**"
+        - "**/.birkin/**"
+      pattern: '[\x{E0000}-\x{E007F}]{8,}'
+      severity: error
+      message: "Run of eight or more deprecated Unicode TAG characters (invisible payload encoding)."
+      remediation: "Delete the TAG characters. Legitimate emoji subdivision flags use at most six TAG characters per flag."
+      examples_pass:
+        - 'const flag = "🏴󠁧󠁢󠁳󠁣󠁴󠁿";'
+        - 'let plain = "shipped";'
+      examples_fail:
+        - 'let payload = "󠀀󠀁󠀂󠀃󠀄󠀅󠀆󠀇󠀈";'
+    - id: no-bidi-override-in-source
+      # Trojan-Source class: bidirectional overrides and isolates reorder rendered source
+      # so the reviewed text differs from the executed text. RTL literals need no controls.
+      # UI extensions are intentionally absent so this rule never counts as a UI-scoped rule.
+      globs:
+        - "**/*.rs"
+        - "**/*.go"
+        - "**/*.ts"
+        - "**/*.js"
+        - "**/*.mjs"
+        - "**/*.cjs"
+        - "**/*.py"
+        - "**/*.swift"
+        - "**/*.c"
+        - "**/*.h"
+        - "**/*.cc"
+        - "**/*.cpp"
+        - "**/*.hpp"
+        - "**/*.m"
+        - "**/*.mm"
+        - "**/*.sh"
+        - "**/*.bash"
+        - "**/*.zsh"
+        - "**/*.ps1"
+        - "**/*.rb"
+        - "**/*.php"
+        - "**/*.java"
+        - "**/*.kt"
+        - "**/*.kts"
+        - "**/*.cs"
+        - "**/*.ex"
+        - "**/*.exs"
+        - "**/*.zig"
+        - "**/*.nix"
+        - "**/*.lua"
+        - "**/*.pl"
+        - "**/*.scala"
+        - "**/*.dart"
+        - "**/*.astro"
+        - "**/*.html"
+        - "**/*.json"
+        - "**/*.jsonc"
+        - "**/*.toml"
+        - "**/*.yml"
+        - "**/*.yaml"
+        - "**/*.lock"
+        - "**/*.sql"
+        - "**/*.proto"
+        - "**/*.graphql"
+        - "**/*.cmake"
+        - "**/*.mk"
+        - "**/*.tf"
+        - "**/*.bicep"
+      exclude_globs:
+        - "**/*_test.go"
+        - "**/*.test.*"
+        - "**/*.spec.*"
+        - "**/tests/**"
+        - "**/Tests/**"
+        - "**/testdata/**"
+        - "**/wpt-import/**"
+        - ".birkin/**"
+        - "**/.birkin/**"
+      pattern: '[\x{202A}-\x{202E}\x{2066}-\x{2069}]'
+      severity: error
+      message: "Bidirectional override or isolate control in source code (Trojan-Source class)."
+      remediation: "Remove the bidi control. RTL literals do not need overrides; if a rendering test genuinely requires one, keep it in a test fixture under a tests/ path."
+      examples_pass:
+        - 'const greeting = "مرحبا";'
+        - 'let path = "src/main.rs";'
+      examples_fail:
+        - 'let name = "report‮.txt";'
+    - id: no-zero-width-format-in-source
+      # Zero-width space and the invisible operators (U+200B, U+2060-U+2064) carry no
+      # legitimate meaning in source code; they hide string differences from review.
+      # UI extensions are intentionally absent so this rule never counts as a UI-scoped rule.
+      globs:
+        - "**/*.rs"
+        - "**/*.go"
+        - "**/*.ts"
+        - "**/*.js"
+        - "**/*.mjs"
+        - "**/*.cjs"
+        - "**/*.py"
+        - "**/*.swift"
+        - "**/*.c"
+        - "**/*.h"
+        - "**/*.cc"
+        - "**/*.cpp"
+        - "**/*.hpp"
+        - "**/*.m"
+        - "**/*.mm"
+        - "**/*.sh"
+        - "**/*.bash"
+        - "**/*.zsh"
+        - "**/*.ps1"
+        - "**/*.rb"
+        - "**/*.php"
+        - "**/*.java"
+        - "**/*.kt"
+        - "**/*.kts"
+        - "**/*.cs"
+        - "**/*.ex"
+        - "**/*.exs"
+        - "**/*.zig"
+        - "**/*.nix"
+        - "**/*.lua"
+        - "**/*.pl"
+        - "**/*.scala"
+        - "**/*.dart"
+        - "**/*.astro"
+        - "**/*.html"
+        - "**/*.json"
+        - "**/*.jsonc"
+        - "**/*.toml"
+        - "**/*.yml"
+        - "**/*.yaml"
+        - "**/*.lock"
+        - "**/*.sql"
+        - "**/*.proto"
+        - "**/*.graphql"
+        - "**/*.cmake"
+        - "**/*.mk"
+        - "**/*.tf"
+        - "**/*.bicep"
+      exclude_globs:
+        - ".birkin/**"
+        - "**/.birkin/**"
+      pattern: '[\x{200B}\x{2060}-\x{2064}]'
+      severity: warning
+      message: "Zero-width space or invisible operator in source code."
+      remediation: "Delete the invisible character. Use a visible separator, and keep ZWJ/ZWNJ or VS16 only inside genuine emoji sequences."
+      examples_pass:
+        - 'let joined = "👨‍👩‍👧";'
+        - 'let sep = " | ";'
+      examples_fail:
+        - 'let sneaky = "admin​user";'
+
 semantic:
   enabled: false
   base_url: "http://127.0.0.1:3425/v1"
