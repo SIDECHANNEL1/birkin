@@ -174,11 +174,11 @@ impl GateTestRepo {
         repo
     }
 
-    fn git_cmd(&self, args: &[&str]) -> Command {
+    fn git_cmd_in(&self, dir: &std::path::Path, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
         cmd.args(["-c", "commit.gpgsign=false"])
             .args(args)
-            .current_dir(&self.root)
+            .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", self.temp.path().join("empty.gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -192,8 +192,12 @@ impl GateTestRepo {
         cmd
     }
 
-    fn git(&self, args: &[&str]) -> String {
-        let out = self.git_cmd(args).output().unwrap();
+    fn git_cmd(&self, args: &[&str]) -> Command {
+        self.git_cmd_in(&self.root, args)
+    }
+
+    fn git_in(&self, dir: &std::path::Path, args: &[&str]) -> String {
+        let out = self.git_cmd_in(dir, args).output().unwrap();
         assert!(
             out.status.success(),
             "git {args:?}: {}",
@@ -202,10 +206,14 @@ impl GateTestRepo {
         String::from_utf8(out.stdout).unwrap().trim_end().to_string()
     }
 
-    fn run_birkin(&self, args: &[&str]) -> Output {
+    fn git(&self, args: &[&str]) -> String {
+        self.git_in(&self.root, args)
+    }
+
+    fn run_birkin_in(&self, dir: &std::path::Path, args: &[&str]) -> Output {
         Command::new(BIN)
             .args(args)
-            .current_dir(&self.root)
+            .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", self.temp.path().join("empty.gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -216,13 +224,21 @@ impl GateTestRepo {
             .unwrap()
     }
 
-    fn check_json(&self, expected_code: i32) -> Value {
-        let out = self.run_birkin(&["check", "--no-receipt", "--json"]);
+    fn run_birkin(&self, args: &[&str]) -> Output {
+        self.run_birkin_in(&self.root, args)
+    }
+
+    fn check_json_in(&self, dir: &std::path::Path, expected_code: i32) -> Value {
+        let out = self.run_birkin_in(dir, &["check", "--no-receipt", "--json"]);
         let code = out.status.code().unwrap_or(-1);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(code, expected_code, "stdout={stdout}\nstderr={stderr}");
         serde_json::from_str(&stdout).unwrap()
+    }
+
+    fn check_json(&self, expected_code: i32) -> Value {
+        self.check_json_in(&self.root, expected_code)
     }
 }
 
@@ -367,4 +383,90 @@ fn gate_guard_enforces_trailer_on_commits_deletions_working_tree_and_plan_cli() 
     assert_eq!(out_good.status.code(), Some(0));
     let val_good: Value = serde_json::from_slice(&out_good.stdout).unwrap();
     assert_eq!(val_good["valid"], true);
+}
+
+#[test]
+fn gate_guard_warns_on_shallow_clone_with_no_merge_base() {
+    let repo = GateTestRepo::new();
+    fs::write(repo.root.join("src/lib.rs"), "pub fn value() -> u32 { 2 }\n").unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["commit", "-qm", "feat: first commit on branch"]);
+    fs::write(repo.root.join("src/lib.rs"), "pub fn value() -> u32 { 3 }\n").unwrap();
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["commit", "-qm", "feat: second commit on branch"]);
+    repo.git(&["push", "-q", "origin", "feature/test-guard"]);
+
+    let shallow = repo.temp.path().join("shallow");
+    repo.git_in(
+        repo.temp.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--depth",
+            "1",
+            "--branch",
+            "feature/test-guard",
+            repo.remote.to_str().unwrap(),
+            shallow.to_str().unwrap(),
+        ],
+    );
+    repo.git_in(
+        &shallow,
+        &[
+            "fetch",
+            "-q",
+            "--depth",
+            "1",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+    );
+    assert_eq!(
+        repo.git_in(&shallow, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    let mb = repo
+        .git_cmd_in(&shallow, &["merge-base", "origin/main", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(!mb.status.success(), "expected no merge-base in shallow clone");
+
+    let v = repo.check_json_in(&shallow, 0);
+    assert_eq!(v["status"], "PASS");
+    let finding = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule"] == "PROTECTED_PATH_UNCHECKED")
+        .expect("expected PROTECTED_PATH_UNCHECKED warning");
+    assert_eq!(finding["category"], "workflow");
+    assert_eq!(finding["severity"], "warning");
+    assert_eq!(finding["details"]["reason"], "shallow_clone_no_merge_base");
+    let msg = finding["message"].as_str().unwrap_or("");
+    assert!(msg.contains("shallow clone"), "unexpected message: {msg}");
+    assert!(msg.contains("merge base"), "unexpected message: {msg}");
+}
+
+#[test]
+fn gate_guard_warns_on_detached_checkout_with_no_base_ref() {
+    let repo = GateTestRepo::new();
+    repo.git(&["tag", "v0.1.0"]);
+    repo.git(&["checkout", "-q", "--detach", "v0.1.0"]);
+    repo.git(&["branch", "-D", "main"]);
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+
+    let v = repo.check_json(0);
+    assert_eq!(v["status"], "PASS");
+    let finding = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule"] == "PROTECTED_PATH_UNCHECKED")
+        .expect("expected PROTECTED_PATH_UNCHECKED warning");
+    assert_eq!(finding["category"], "workflow");
+    assert_eq!(finding["severity"], "warning");
+    assert_eq!(finding["details"]["reason"], "no_base_ref");
+    let msg = finding["message"].as_str().unwrap_or("");
+    assert!(msg.contains("no base ref"), "unexpected message: {msg}");
 }

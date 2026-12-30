@@ -95,7 +95,7 @@ Birkin exists so a verification gate cannot be talked out of a failure. To stop 
 - `.github/workflows/**` — the CI workflows that define what actually runs
 - `tests/**/expected*.json` — expected-output and golden test fixtures (none exist in this repository today; the glob stands as a declaration)
 
-`birkin check` audits commits since the merge base with `origin/main` (falling back to `main`) plus the working tree. Modifying or deleting a protected path fails with exit code `1` and rule `PROTECTED_PATH_MODIFIED`. Plan validation (`birkin plan verify` and `birkin unit admit`) also fails closed with rule `PLAN_PROTECTED_PATH` if any task's `allowed_paths` covers a protected path.
+`birkin check` audits commits since the merge base with `origin/main` (falling back to `main`) plus the working tree. Modifying or deleting a protected path fails with exit code `1` and rule `PROTECTED_PATH_MODIFIED`. If the commit range cannot be inspected (such as a shallow clone with no merge base or a checkout with neither `origin/main` nor `main`), `birkin check` emits a `PROTECTED_PATH_UNCHECKED` warning naming the reason while keeping exit code `0`. Plan validation (`birkin plan verify` and `birkin unit admit`) also fails closed with rule `PLAN_PROTECTED_PATH` if any task's `allowed_paths` covers a protected path.
 
 To authorise a legitimate change, include a commit trailer line of at least 20 characters on every commit in the range that touches a protected path (and in the plan's `constraints` or `outcome` when a plan task needs to edit one):
 

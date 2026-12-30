@@ -15,6 +15,7 @@ use std::process::Command;
 pub const GATE_CHANGE_TRAILER_KEY: &str = "Gate-Change-Justification";
 pub const MIN_JUSTIFICATION_LEN: usize = 20;
 pub const RULE_PROTECTED_PATH_MODIFIED: &str = "PROTECTED_PATH_MODIFIED";
+pub const RULE_PROTECTED_PATH_UNCHECKED: &str = "PROTECTED_PATH_UNCHECKED";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrailerStatus {
@@ -181,6 +182,21 @@ fn guard_error_finding(message: String) -> ProjectFinding {
     }
 }
 
+fn guard_warning_finding(reason: &str, message: String, remediation: &str) -> ProjectFinding {
+    let mut details = BTreeMap::new();
+    details.insert("reason".into(), json!(reason));
+    ProjectFinding {
+        rule: RULE_PROTECTED_PATH_UNCHECKED.into(),
+        category: "workflow".into(),
+        severity: "warning".into(),
+        file: None,
+        line: None,
+        message,
+        remediation: remediation.into(),
+        details,
+    }
+}
+
 fn ref_exists(repo_root: &Path, rev: &str) -> bool {
     run_git(repo_root, &["rev-parse", "--verify", "--quiet", rev])
         .is_ok_and(|out| out.status.success())
@@ -236,17 +252,7 @@ fn check_commit_range(
         }
         let diff_out = match run_git(
             repo_root,
-            &[
-                "diff-tree",
-                "--no-commit-id",
-                "--name-only",
-                "--no-renames",
-                "-r",
-                "-c",
-                "--root",
-                "-z",
-                sha,
-            ],
+            &["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-c", "--root", "-z", sha],
         ) {
             Ok(out) if out.status.success() => out,
             Ok(out) => {
@@ -431,7 +437,15 @@ pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<Projec
                     }
                 }
                 Ok(out) => {
-                    if !is_shallow_repo(repo_root) {
+                    if is_shallow_repo(repo_root) {
+                        findings.push(guard_warning_finding(
+                            "shallow_clone_no_merge_base",
+                            format!(
+                                "Protected-path commit-range check skipped: shallow clone with no merge base between {target_ref} and HEAD."
+                            ),
+                            "Fetch full Git history (e.g., `git fetch --unshallow` or CI `fetch-depth: 0`) so protected-path commits can be audited.",
+                        ));
+                    } else {
                         findings.push(guard_error_finding(format!(
                             "Failed computing merge-base between {target_ref} and HEAD: {}",
                             String::from_utf8_lossy(&out.stderr).trim()
@@ -440,6 +454,12 @@ pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<Projec
                 }
                 Err(err) => findings.push(guard_error_finding(err)),
             }
+        } else {
+            findings.push(guard_warning_finding(
+                "no_base_ref",
+                "Protected-path commit-range check skipped: no base ref found (neither `origin/main` nor `main` exists).".into(),
+                "Fetch or create `origin/main` or `main` so protected-path commits can be audited.",
+            ));
         }
     }
 
