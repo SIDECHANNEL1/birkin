@@ -11,7 +11,7 @@ use crate::fanout_state::{
 };
 use crate::ledger::{canonical_spec_sha256, VerifiedLedgerSnapshot};
 use crate::project_models::ProjectSpec;
-use crate::prove_cache::{run_timed_process_duration, ProcResult};
+use crate::prove::cache::{run_timed_process_duration, ProcResult};
 use crate::workflow_models::{FanoutReviewObligation, REVIEW_CLOSURE_RECEIPT_COMMAND};
 use regex::Regex;
 use serde_json::{Map, Value};

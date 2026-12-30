@@ -13,7 +13,7 @@ use crate::lean_kernel::{
     KernelScopeRequest, KernelStageRequest,
 };
 use crate::project_models::ProjectFinding;
-use crate::prove_audit::{audit_axioms, parse_print_axioms};
+use crate::prove::audit::{audit_axioms, parse_print_axioms};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::env;

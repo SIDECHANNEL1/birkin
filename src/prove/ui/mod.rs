@@ -1,14 +1,17 @@
 //! Source-extracted Lean 4 formal proof extractor and emitter for `proofs.ui_uniformity`.
 
+pub mod audit;
+pub mod slop;
+
 use crate::glob::matches_any;
 use crate::imports_parser::{detect_go_module, extract_imports_for_file};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::UiUniformityProofSpec;
-use crate::prove_lean::escape_lean_str;
-use crate::prove_ui_audit::{
+use crate::prove::lean::escape_lean_str;
+use crate::prove::ui::audit::{
     emit_ui_rendered_audit_lean, extract_ui_rendered_audit_facts, UiRenderedAuditFacts,
 };
-use crate::prove_ui_slop::{emit_ui_slop_lean, scan_ui_slop_file, UiSlopFacts, UiSlopMatchers};
+use crate::prove::ui::slop::{emit_ui_slop_lean, scan_ui_slop_file, UiSlopFacts, UiSlopMatchers};
 use crate::sensors::collect_target_files;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};

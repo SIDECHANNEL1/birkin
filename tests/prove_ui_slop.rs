@@ -6,7 +6,7 @@
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
 use birkin::project_models::load_project_spec;
 use birkin::prove::run_prove;
-use birkin::prove_ui_audit::compute_ui_source_fingerprint;
+use birkin::prove::ui::audit::compute_ui_source_fingerprint;
 use std::fs;
 use tempfile::TempDir;
 

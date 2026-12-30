@@ -7,7 +7,7 @@
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::FalsifyTargetSpec;
-use crate::prove_audit::{run_lean_process_with_env, ProcResult};
+use crate::prove::audit::{run_lean_process_with_env, ProcResult};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

@@ -6,11 +6,11 @@
 
 use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec};
 use crate::proof_models::{PolicyProofSpec, StateMachineSpec};
-use crate::prove_data::{emit_data_relations_lean, DataRelationsFacts};
-use crate::prove_ui::{emit_ui_uniformity_lean, UiUniformityFacts};
+use crate::prove::data::{emit_data_relations_lean, DataRelationsFacts};
+use crate::prove::ui::{emit_ui_uniformity_lean, UiUniformityFacts};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const LEAN_PRELUDE: &str = include_str!("prove_prelude.lean");
+pub const LEAN_PRELUDE: &str = include_str!("../prove_prelude.lean");
 
 const IMPORT_PRELUDE_HEADER: &str = "import BirkinProofPrelude\nset_option maxRecDepth 65536\nset_option maxHeartbeats 1000000\nnamespace BirkinProof\n";
 

@@ -5,7 +5,7 @@
 //! HTTP 404 / rate-limit failures as incomplete evidence (fail-closed), and caps every network call
 //! to the caller's remaining deadline budget.
 
-use crate::prove_cache::{run_timed_process, ProcResult};
+use crate::prove::cache::{run_timed_process, ProcResult};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

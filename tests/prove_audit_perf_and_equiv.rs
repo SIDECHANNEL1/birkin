@@ -4,12 +4,12 @@
 use birkin::constants::EXIT_PASS;
 use birkin::project_models::load_project_spec;
 use birkin::prove::run_prove_with_options;
-use birkin::prove_audit::{scan_lean_project_shortcuts, strip_lean_comments};
-use birkin::prove_scan::{
+use birkin::prove::audit::{scan_lean_project_shortcuts, strip_lean_comments};
+use birkin::prove::scan::{
     audit_lean_project_sources_with_cache, extract_codebase_facts_with_cache_mode,
     LeanSourceAuditOptions,
 };
-use birkin::prove_scan_cache::ProveCacheMode;
+use birkin::prove::scan_cache::ProveCacheMode;
 use birkin::verification_separation::scan_lean_project_semantic_integrity;
 use std::collections::BTreeSet;
 use std::env;

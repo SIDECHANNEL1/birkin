@@ -2,8 +2,8 @@
 
 use crate::project_models::ProjectFinding;
 use crate::proof_models::{UiRenderedAuditSpec, UiUniformityProofSpec};
-use crate::prove_ui::{lean_violations_list, CodeViolationFact};
-use crate::prove_ui_audit::UiRenderedRouteReport;
+use crate::prove::ui::{lean_violations_list, CodeViolationFact};
+use crate::prove::ui::audit::UiRenderedRouteReport;
 use regex::Regex;
 use std::collections::BTreeMap;
 

@@ -1,25 +1,34 @@
 //! Formal proof orchestration engine for per-repository invariants (`birkin prove`).
 //!
 //! Extracts repository import-graph facts, compiles `.birkin/config.yaml` obligations to Lean 4
-//! via `prove_lean`, verifies them with Lean's kernel, and audits custom Lean projects via `prove_audit`.
+//! via `lean`, verifies them with Lean's kernel, and audits custom Lean projects via `audit`.
+
+pub mod audit;
+pub mod cache;
+pub mod coverage;
+pub mod data;
+pub mod lean;
+pub mod scan;
+pub mod scan_cache;
+pub mod ui;
 
 use crate::constants::{combine_exit_codes, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
-use crate::prove_audit::{
+use crate::prove::audit::{
     audit_axioms, parse_print_axioms, run_lean_process_with_env, summarize_lean_errors,
     verify_lean_project_with_cache, ProcResult,
 };
-use crate::prove_cache::{
+use crate::prove::cache::{
     audit_lean_project_bindings, cache_enabled, detect_lean_version_in, ensure_precompiled_prelude,
     generated_obligation_cache_key, lookup_proof_cache, store_proof_cache,
 };
-use crate::prove_data::extract_data_relations_facts;
-use crate::prove_lean::{
+use crate::prove::data::extract_data_relations_facts;
+use crate::prove::lean::{
     generate_lean_obligation_with_mode, LayerEdgeFact, ScopedImportFact, LEAN_PRELUDE,
 };
-use crate::prove_scan::extract_codebase_facts_with_cache_mode;
-use crate::prove_scan_cache::{is_default_cache_outside_repo, ProveCacheMode};
-use crate::prove_ui::extract_ui_uniformity_facts;
+use crate::prove::scan::extract_codebase_facts_with_cache_mode;
+use crate::prove::scan_cache::{is_default_cache_outside_repo, ProveCacheMode};
+use crate::prove::ui::extract_ui_uniformity_facts;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;

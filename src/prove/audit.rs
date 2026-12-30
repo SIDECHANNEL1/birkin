@@ -3,9 +3,9 @@
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::LeanProjectSpec;
-pub use crate::prove_cache::ProcResult;
-pub use crate::spec_coverage::STANDARD_AXIOMS;
-use crate::spec_coverage::{
+pub use crate::prove::cache::ProcResult;
+pub use crate::prove::coverage::STANDARD_AXIOMS;
+use crate::prove::coverage::{
     load_spec_coverage, resolve_theorem_axioms, CoverageLoad, COVERAGE_FILENAME,
 };
 use regex::Regex;
@@ -45,7 +45,7 @@ pub fn run_lean_process(
     stdin_payload: Option<&str>,
     timeout_secs: u64,
 ) -> ProcResult {
-    crate::prove_cache::run_timed_process(program, args, cwd, stdin_payload, timeout_secs, &[])
+    crate::prove::cache::run_timed_process(program, args, cwd, stdin_payload, timeout_secs, &[])
 }
 
 pub fn run_lean_process_with_env(
@@ -56,7 +56,7 @@ pub fn run_lean_process_with_env(
     timeout_secs: u64,
     extra_env: &[(&str, &str)],
 ) -> ProcResult {
-    crate::prove_cache::run_timed_process(program, args, cwd, stdin_payload, timeout_secs, extra_env)
+    crate::prove::cache::run_timed_process(program, args, cwd, stdin_payload, timeout_secs, extra_env)
 }
 
 /// Parse Lean 4 `#print axioms` output (including multi-line wrapped axiom lists)
@@ -254,7 +254,7 @@ pub fn scan_lean_project_shortcuts(
     require_zero_sorry: bool,
     require_standard_axioms_only: bool,
 ) -> Vec<ProjectFinding> {
-    crate::prove_scan::scan_lean_project_shortcuts_parallel(
+    crate::prove::scan::scan_lean_project_shortcuts_parallel(
         repo_root,
         project_dir,
         require_zero_sorry,
@@ -308,13 +308,13 @@ pub fn verify_lean_project_with_cache(
     let t0 = Instant::now();
     let effective_mem = crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb);
     let allow_cache = use_cache
-        && crate::prove_cache::cache_enabled(false)
+        && crate::prove::cache::cache_enabled(false)
         && effective_mem.is_none_or(|mb| mb >= 64)
-        && crate::prove_scan_cache::is_default_cache_outside_repo(repo_root);
-    let lean_ver = allow_cache.then(|| crate::prove_cache::detect_lean_version_in(&dir)).flatten();
+        && crate::prove::scan_cache::is_default_cache_outside_repo(repo_root);
+    let lean_ver = allow_cache.then(|| crate::prove::cache::detect_lean_version_in(&dir)).flatten();
     let snapshot = || {
         lean_ver.as_deref().and_then(|ver| {
-            crate::prove_cache::snapshot_lean_project_inputs(
+            crate::prove::cache::snapshot_lean_project_inputs(
                 &dir, &lp.modules, &lp.theorems,
                 spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
                 effective_mem.unwrap_or(0), ver,
@@ -323,7 +323,7 @@ pub fn verify_lean_project_with_cache(
     };
     let snap_before = snapshot();
     if let Some(ref before) = snap_before {
-        if let Some(hit) = crate::prove_cache::lookup_proof_cache(&before.0) {
+        if let Some(hit) = crate::prove::cache::lookup_proof_cache(&before.0) {
             if snapshot().as_ref() == Some(before) {
                 if !lp.theorems.is_empty() {
                     audit_lean_project_axioms(&dir, &lp.theorems, &hit.axioms_audited, spec.proofs.require_standard_axioms_only, &mut findings);
@@ -341,14 +341,14 @@ pub fn verify_lean_project_with_cache(
     }
 
     let audit_mode = if allow_cache {
-        crate::prove_scan_cache::ProveCacheMode::Default
+        crate::prove::scan_cache::ProveCacheMode::Default
     } else {
-        crate::prove_scan_cache::ProveCacheMode::Disabled
+        crate::prove::scan_cache::ProveCacheMode::Disabled
     };
-    findings.extend(crate::prove_scan::audit_lean_project_sources_with_cache(
+    findings.extend(crate::prove::scan::audit_lean_project_sources_with_cache(
         repo_root,
         &dir,
-        crate::prove_scan::LeanSourceAuditOptions {
+        crate::prove::scan::LeanSourceAuditOptions {
             require_zero_sorry: spec.proofs.require_zero_sorry,
             require_standard_axioms_only: spec.proofs.require_standard_axioms_only,
             check_semantic_integrity: spec.proofs.require_zero_sorry,
@@ -464,7 +464,7 @@ pub fn verify_lean_project_with_cache(
                     .iter()
                     .filter_map(|t| axioms_out.get(t).map(|v| (t.clone(), v.clone())))
                     .collect();
-                crate::prove_cache::store_proof_cache(&before.0, ver, &lp.theorems, &proj_axioms);
+                crate::prove::cache::store_proof_cache(&before.0, ver, &lp.theorems, &proj_axioms);
             }
         }
     }
