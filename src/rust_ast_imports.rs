@@ -477,7 +477,7 @@ impl<'ast> Visit<'ast> for RustAstVisitor {
     }
 }
 
-fn resolve_cached_items(
+pub fn resolve_cached_items(
     items: &[CachedRustItem],
     file_path: &Path,
     repo_root: &Path,
@@ -537,6 +537,14 @@ fn fallback_regex_rust_imports(text: &str, file_path: &Path, repo_root: &Path) -
         }
     }
     out
+}
+
+/// Parse Rust AST import items without filesystem resolution; returns `None` on syntax fallback.
+pub fn parse_rust_ast_items(text: &str) -> Option<Vec<CachedRustItem>> {
+    let file = syn::parse_file(text).ok()?;
+    let mut visitor = RustAstVisitor::new();
+    visitor.visit_file(&file);
+    Some(visitor.items)
 }
 
 /// Extract Rust imports using an optional unresolved AST parse cache; never caches fallback parses.

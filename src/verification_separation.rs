@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 pub const MIN_PARALLEL_CANDIDATES: u32 = 2;
@@ -242,18 +244,35 @@ pub fn audit_lean_source_semantics(
     cleaned_source: &str,
     require_shadow_pairs: bool,
 ) -> Vec<ProjectFinding> {
+    static TAUT_RE: OnceLock<Regex> = OnceLock::new();
+    static TRIVIAL_PROOF_RE: OnceLock<Regex> = OnceLock::new();
+    static BOOL_DEF_RE: OnceLock<Regex> = OnceLock::new();
+    static THM_TRUE_RE: OnceLock<Regex> = OnceLock::new();
+    static THM_FALSE_RE: OnceLock<Regex> = OnceLock::new();
+
     let mut findings = Vec::new();
-    let taut_re = Regex::new(
-        r"(?m)^\s*(?:(?:private|protected|local)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[^\n]*?(?::\s*True\s*:=|↔\s*True\b|\bTrue\s*↔)",
-    )
-    .unwrap();
-    let trivial_proof_re = Regex::new(
-        r"(?m)^\s*(?:(?:private|protected|local)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[^\n]*?:=\s*(?:by\s+trivial\b|True\.intro\b)",
-    )
-    .unwrap();
-    let bool_def_re = Regex::new(r"(?m)^\s*def\s+([A-Za-z0-9_'.]+)\b[^\n]*?:\s*Bool\s*:=").unwrap();
-    let thm_true_re = Regex::new(r"(?m)^\s*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[\s\S]{0,400}?=\s*true\b").unwrap();
-    let thm_false_re = Regex::new(r"(?m)^\s*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[\s\S]{0,400}?(?:=\s*false\b|≠|¬)").unwrap();
+    let taut_re = TAUT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?m)^\s*(?:(?:private|protected|local)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[^\n]*?(?::\s*True\s*:=|↔\s*True\b|\bTrue\s*↔)",
+        )
+        .unwrap()
+    });
+    let trivial_proof_re = TRIVIAL_PROOF_RE.get_or_init(|| {
+        Regex::new(
+            r"(?m)^\s*(?:(?:private|protected|local)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[^\n]*?:=\s*(?:by\s+trivial\b|True\.intro\b)",
+        )
+        .unwrap()
+    });
+    let bool_def_re = BOOL_DEF_RE
+        .get_or_init(|| Regex::new(r"(?m)^\s*def\s+([A-Za-z0-9_'.]+)\b[^\n]*?:\s*Bool\s*:=").unwrap());
+    let thm_true_re = THM_TRUE_RE.get_or_init(|| {
+        Regex::new(r"(?m)^\s*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[\s\S]{0,400}?=\s*true\b")
+            .unwrap()
+    });
+    let thm_false_re = THM_FALSE_RE.get_or_init(|| {
+        Regex::new(r"(?m)^\s*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)\b[\s\S]{0,400}?(?:=\s*false\b|≠|¬)")
+            .unwrap()
+    });
 
     for caps in taut_re.captures_iter(cleaned_source) {
         let thm = &caps[1];
@@ -319,45 +338,83 @@ pub fn audit_lean_source_semantics(
     findings
 }
 
-/// Scan an entire Lean project directory with `audit_lean_source_semantics`.
+/// Scan an entire Lean project directory with `audit_lean_source_semantics` in parallel.
 pub fn scan_lean_project_semantic_integrity(
     repo_root: &Path,
     project_dir: &Path,
     strip_comments: fn(&str) -> String,
     require_shadow_pairs: bool,
 ) -> Vec<ProjectFinding> {
-    let mut findings = Vec::new();
+    let mut files = Vec::new();
     for entry in WalkDir::new(project_dir)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| e.file_name().to_str() != Some(".lake"))
         .filter_map(Result::ok)
     {
-        if !entry.file_type().is_file()
-            || entry.path().extension().and_then(|s| s.to_str()) != Some("lean")
+        if entry.file_type().is_file()
+            && entry.path().extension().and_then(|s| s.to_str()) == Some("lean")
         {
-            continue;
+            files.push(entry.into_path());
         }
-        let Ok(raw) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let cleaned = strip_comments(&raw);
-        let rel = entry
-            .path()
-            .strip_prefix(repo_root)
-            .ok()
-            .map(|p| {
-                p.components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
-            .unwrap_or_else(|| entry.path().to_string_lossy().into_owned());
-        findings.extend(audit_lean_source_semantics(
-            &rel,
-            &cleaned,
-            require_shadow_pairs,
-        ));
     }
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let files_ref = &files;
+    let next_idx = AtomicUsize::new(0);
+    let n_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(files.len());
+    let mut findings = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(n_workers);
+        for _ in 0..n_workers {
+            let idx_ref = &next_idx;
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = idx_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = files_ref.get(i) else {
+                        break;
+                    };
+                    let Ok(raw) = fs::read_to_string(path) else {
+                        continue;
+                    };
+                    let cleaned = strip_comments(&raw);
+                    let rel = path
+                        .strip_prefix(repo_root)
+                        .ok()
+                        .map(|p| {
+                            p.components()
+                                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                                .collect::<Vec<_>>()
+                                .join("/")
+                        })
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    local.extend(audit_lean_source_semantics(
+                        &rel,
+                        &cleaned,
+                        require_shadow_pairs,
+                    ));
+                }
+                local
+            }));
+        }
+        for h in handles {
+            if let Ok(batch) = h.join() {
+                findings.extend(batch);
+            }
+        }
+    });
+    findings.sort_by(|a, b| {
+        (&a.file, a.line.unwrap_or(0), &a.rule, &a.message).cmp(&(
+            &b.file,
+            b.line.unwrap_or(0),
+            &b.rule,
+            &b.message,
+        ))
+    });
     findings
 }
