@@ -7,7 +7,7 @@
 use crate::config_utils::sha256_hex;
 use crate::ledger::repo_slug;
 use crate::project_models::ProjectFinding;
-use crate::prove_cache::{cache_enabled, default_cache_dir};
+use crate::prove::cache::{cache_enabled, default_cache_dir};
 use crate::rust_ast_imports::{CachedRustItem, CachedRustItemKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};

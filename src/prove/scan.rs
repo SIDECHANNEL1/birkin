@@ -8,8 +8,8 @@ use crate::imports_parser::{
     resolve_lean_import, resolve_ts_import, ImportEdge,
 };
 use crate::project_models::{ForbiddenImportRule, LayerSpec, ProjectFinding, ProjectSpec};
-use crate::prove_lean::{LayerEdgeFact, ScopedImportFact};
-use crate::prove_scan_cache::{
+use crate::prove::lean::{LayerEdgeFact, ScopedImportFact};
+use crate::prove::scan_cache::{
     CachedFileItems, CachedImportFileEntry, CachedLeanAuditEntry, CachedLineTarget,
     LeanSourceAuditCache, ProveCacheMode, ProveImportCache,
 };
@@ -333,7 +333,7 @@ fn proof_finding(rule: String, rel: &str, line: usize, message: String, remediat
 }
 
 fn audit_lean_file_content(rel: &str, raw: &str, opts: LeanSourceAuditOptions) -> Vec<ProjectFinding> {
-    let cleaned = crate::prove_audit::strip_lean_comments(raw);
+    let cleaned = crate::prove::audit::strip_lean_comments(raw);
     let mut findings = Vec::new();
     if opts.require_zero_sorry || opts.require_standard_axioms_only {
         let (sorry_re, axiom_re) = (sorry_regex(), axiom_regex());

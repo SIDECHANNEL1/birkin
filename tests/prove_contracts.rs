@@ -237,7 +237,7 @@ export function ProvidersClient({ initialData }: { initialData: unknown }) {
 
 #[test]
 fn ui_rendered_audit_proves_positive_and_falsifies_stale_slop_and_dimming() {
-    use birkin::prove_ui_audit::compute_ui_source_fingerprint;
+    use birkin::prove::ui::audit::compute_ui_source_fingerprint;
 
     let tmp = init_web_repo();
     let root = tmp.path();
@@ -504,7 +504,7 @@ proofs:
 
     let ui_spec = spec.proofs.ui_uniformity.as_ref().unwrap();
     let audit_spec = ui_spec.rendered_audit.as_ref().unwrap();
-    let fp = birkin::prove_ui_audit::compute_ui_source_fingerprint(root, &spec, ui_spec, audit_spec);
+    let fp = birkin::prove::ui::audit::compute_ui_source_fingerprint(root, &spec, ui_spec, audit_spec);
     let ok_report = serde_json::json!({
         "source_fingerprint": fp,
         "fixture_items": 50,
@@ -558,7 +558,7 @@ export function PurchasesClient({ items }: { items: Array<{ id: string; title: s
 "#,
     )
     .unwrap();
-    let fp2 = birkin::prove_ui_audit::compute_ui_source_fingerprint(root, &spec, ui_spec, audit_spec);
+    let fp2 = birkin::prove::ui::audit::compute_ui_source_fingerprint(root, &spec, ui_spec, audit_spec);
     let bad_report = serde_json::json!({
         "source_fingerprint": fp2,
         "fixture_items": 50,

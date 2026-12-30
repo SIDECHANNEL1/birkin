@@ -490,7 +490,7 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
             Ok(text) => text,
             Err(msg) => return PreToolDecision::block("PRETOOL_LEAN_PROOF_SHORTCUT", format!("[birkin pre-tool] {msg}")),
         };
-        let cleaned = crate::prove_audit::strip_lean_comments(&resulting);
+        let cleaned = crate::prove::audit::strip_lean_comments(&resulting);
         let shortcut_re = Regex::new(r"\b(sorry|admit|native_decide)\b").unwrap();
         let axiom_re = Regex::new(r"(?m)^\s*(?:(?:private|protected|local)\s+)*axiom\b").unwrap();
         if let Some(caps) = shortcut_re.captures(&cleaned) {

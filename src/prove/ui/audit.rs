@@ -8,8 +8,8 @@
 use crate::glob::matches_any;
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::{UiRenderedAuditSpec, UiUniformityProofSpec};
-use crate::prove_lean::escape_lean_str;
-use crate::prove_ui::{lean_str_list, rel_posix};
+use crate::prove::lean::escape_lean_str;
+use crate::prove::ui::{lean_str_list, rel_posix};
 use crate::sensors::collect_target_files;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -356,7 +356,7 @@ pub fn extract_ui_rendered_audit_facts(
                 details: BTreeMap::new(),
             });
         }
-        crate::prove_ui_slop::check_rendered_slop_warnings(audit, r, &mut findings);
+        crate::prove::ui::slop::check_rendered_slop_warnings(audit, r, &mut findings);
         if r.broken_image_count > 0 {
             findings.push(ProjectFinding {
                 rule: "PROOF_UI_BROKEN_IMAGE".into(),

@@ -14,7 +14,7 @@ use birkin::pre_tool_guard::evaluate_pre_tool_call;
 use birkin::project_models::load_project_spec;
 use birkin::proof_models::{LeanProjectSpec, ProofsSpec};
 use birkin::prove::run_prove_with_options;
-use birkin::prove_cache::{
+use birkin::prove::cache::{
     audit_lean_project_bindings, detect_lean_version_in, hash_lean_project_inputs,
 };
 use serde_json::{json, Map};

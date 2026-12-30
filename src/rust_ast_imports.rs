@@ -8,7 +8,7 @@
 
 use crate::config_utils::sha256_hex;
 use crate::ledger::repo_slug;
-use crate::prove_cache::{cache_enabled, default_cache_dir};
+use crate::prove::cache::{cache_enabled, default_cache_dir};
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use regex::Regex;
 use serde::{Deserialize, Serialize};

@@ -4,8 +4,8 @@ use crate::glob::{fnmatch, matches_any};
 use crate::imports_parser::{detect_go_module, extract_imports_for_file};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::{DataRelationsProofSpec, DataRouteSpec, DataSourceSpec};
-use crate::prove_lean::escape_lean_str;
-use crate::prove_ui::{
+use crate::prove::lean::escape_lean_str;
+use crate::prove::ui::{
     collect_reachable_ts_files, lean_str_list, lean_violations_list, rel_posix, CodeViolationFact,
 };
 use crate::sensors::collect_target_files;

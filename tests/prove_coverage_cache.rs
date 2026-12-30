@@ -5,8 +5,8 @@
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
 use birkin::project_models::ProjectSpec;
 use birkin::proof_models::LeanProjectSpec;
-use birkin::prove_audit::verify_lean_project_with_cache;
-use birkin::spec_coverage::COVERAGE_FILENAME;
+use birkin::prove::audit::verify_lean_project_with_cache;
+use birkin::prove::coverage::COVERAGE_FILENAME;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;

@@ -8,7 +8,7 @@ use birkin::config_utils::load_policy;
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
 use birkin::models::{RuntimePolicy, VerificationSeparationPolicy};
 use birkin::pre_tool_guard::evaluate_pre_tool_call_with_runtime_policy;
-use birkin::prove_audit::strip_lean_comments;
+use birkin::prove::audit::strip_lean_comments;
 use birkin::static_check::verify_static_with_plugins;
 use birkin::verification_separation::{
     audit_lean_source_semantics, check_verification_separation_static,

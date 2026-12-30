@@ -3,11 +3,11 @@
 use birkin::config_utils::sha256_hex;
 use birkin::ledger::repo_slug;
 use birkin::project_models::{ForbiddenImportRule, LayerSpec, ProjectSpec};
-use birkin::prove_scan::{
+use birkin::prove::scan::{
     audit_lean_project_sources_with_cache, extract_codebase_facts_with_cache_mode,
     extract_imports_from_bytes_with_sha, LeanSourceAuditOptions,
 };
-use birkin::prove_scan_cache::{
+use birkin::prove::scan_cache::{
     is_default_cache_outside_repo, resolve_prove_cache_path, CachedFileItems, LeanSourceAuditCache,
     ProveCacheMode, ProveImportCache, LEAN_AUDIT_CACHE_FILENAME, LEAN_AUDIT_CACHE_VERSION,
     PROVE_IMPORT_CACHE_FILENAME, PROVE_IMPORT_CACHE_VERSION,
