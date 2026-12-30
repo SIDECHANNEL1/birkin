@@ -12,8 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
-pub use crate::gate_guard_git::check_protected_paths;
-
 pub const GATE_CHANGE_TRAILER_KEY: &str = "Gate-Change-Justification";
 pub const MIN_JUSTIFICATION_LEN: usize = 20;
 pub const RULE_PROTECTED_PATH_MODIFIED: &str = "PROTECTED_PATH_MODIFIED";
