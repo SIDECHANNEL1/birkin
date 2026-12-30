@@ -9,7 +9,7 @@ use crate::lean_certify::{attach_attestation, CertificationOutcome};
 use crate::ops_contract::{
     certify_blocker, certify_cutover, verify_blocker_admission, verify_cutover_admission,
 };
-use crate::workflow_cli::{
+use crate::cli::workflow::{
     emit_output, emit_tool_error, format_findings, load_workflow_repo, record_workflow_receipt,
     workflow_finding, WorkflowRepoArgs,
 };

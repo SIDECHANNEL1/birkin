@@ -7,7 +7,7 @@
 //!   3. engines: static_check, live, model_sync, drift, guides, project_init, prove, sensors, verify,
 //!      plan_contract, scope_contract, authority_contract, stage_contract, review_closure
 //!   4. orchestration: client_sync, gc, steer, hooks, report
-//!   5. cli: project_cli, ops_cli, workflow_cli, workflow_stage_cli, cli, lib, main
+//!   5. cli: cli, lib, main
 
 pub mod authority_contract;
 pub mod autonomy_guard;
@@ -20,7 +20,6 @@ pub mod context_hygiene;
 pub mod delivery_contract;
 pub mod drift;
 pub mod falsify;
-pub mod falsify_cli;
 pub mod fanout_cancel;
 pub mod fanout_certificate;
 pub mod fanout_contract;
@@ -42,7 +41,6 @@ pub mod hermes_delegate_reconcile;
 pub mod hermes_plugin;
 pub mod hermes_skill_router;
 pub mod hermes_stagnation;
-pub mod hook_cli;
 pub mod hooks;
 pub mod imports_parser;
 pub mod lean_certify;
@@ -50,17 +48,14 @@ pub mod lean_kernel;
 pub mod lean_kernel_probe;
 pub mod ledger;
 pub mod live;
-pub mod loop_cli;
 pub mod loop_contract;
 pub mod loop_enforcement;
 pub mod loop_github;
 pub mod model_sync;
 pub mod models;
-pub mod ops_cli;
 pub mod ops_contract;
 pub mod plan_contract;
 pub mod pre_tool_guard;
-pub mod project_cli;
 pub mod project_init;
 pub mod project_models;
 pub mod proof_models;
@@ -80,9 +75,4 @@ pub mod unit_models;
 pub mod unit_runner;
 pub mod verification_separation;
 pub mod verify;
-pub mod workflow_cli;
 pub mod workflow_models;
-pub mod workflow_ops_cli;
-pub mod workflow_stage_cli;
-pub mod workflow_unit_cli;
-pub mod workflow_unit_eval_cli;

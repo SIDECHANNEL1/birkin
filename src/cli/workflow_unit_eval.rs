@@ -9,7 +9,7 @@ use crate::unit_convergence::{
     certify_unit_convergence, evaluate_unit_convergence, resolve_certified_verdict,
     ChecksManifest, UnitEvaluateOptions, WorkerHandoffDocument,
 };
-use crate::workflow_cli::{
+use crate::cli::workflow::{
     emit_output, emit_tool_error, format_findings, load_workflow_repo, record_workflow_receipt,
     workflow_finding, WorkflowRepoArgs,
 };

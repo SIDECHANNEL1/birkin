@@ -6,7 +6,7 @@
 
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
 use birkin::gate_audit::{audit_public_surface_tokens, audit_ui_native_dialogs};
-use birkin::hook_cli::{detect_fragment_only_handoff, SELF_CONTAINED_HANDOFF_CONTRACT};
+use birkin::cli::hook::{detect_fragment_only_handoff, SELF_CONTAINED_HANDOFF_CONTRACT};
 use birkin::hooks::render_hermes_plugin_init_py;
 use birkin::pre_tool_guard::evaluate_pre_tool_call_with_os;
 use birkin::project_models::load_project_spec;

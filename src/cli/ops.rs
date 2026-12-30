@@ -3,7 +3,7 @@
 use crate::client_sync::{format_sync_human, parse_targets, run_client_sync, SyncMode};
 use crate::constants::{default_hermes_home, home_dir, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::gc::run_gc_scan;
-pub use crate::hook_cli::{
+pub use crate::cli::hook::{
     handle_hook_post_edit, handle_hook_pre_commit, handle_hook_pre_complete, handle_hook_pre_tool,
 };
 use crate::delivery_contract::install_git_pre_push_hook;
