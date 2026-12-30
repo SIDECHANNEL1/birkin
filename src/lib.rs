@@ -78,6 +78,7 @@ pub mod script_guard;
 pub mod semantic;
 pub mod sensors;
 pub mod skill_routing_contract;
+pub mod spec_coverage;
 pub mod stage_contract;
 pub mod static_check;
 pub mod steer;
