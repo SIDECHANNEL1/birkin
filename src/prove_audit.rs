@@ -12,10 +12,8 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::time::Instant;
-use walkdir::WalkDir;
 
 pub fn tail_chars(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
@@ -191,16 +189,6 @@ pub fn audit_lean_project_axioms(
     }
 }
 
-fn rel_posix(path: &Path, root: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    Some(
-        rel.components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
-}
-
 pub fn strip_lean_comments(src: &str) -> String {
     let chars: Vec<char> = src.chars().collect();
     let n = chars.len();
@@ -266,56 +254,12 @@ pub fn scan_lean_project_shortcuts(
     require_zero_sorry: bool,
     require_standard_axioms_only: bool,
 ) -> Vec<ProjectFinding> {
-    let mut findings = Vec::new();
-    let sorry_re = Regex::new(r"\b(?:sorry|admit)\b").unwrap();
-    let axiom_re = Regex::new(r"^\s*(?:(?:private|protected|local)\s+)*axiom\b").unwrap();
-
-    for entry in WalkDir::new(project_dir)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|e| e.file_name().to_str() != Some(".lake"))
-        .filter_map(Result::ok)
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        if entry.path().extension().and_then(|s| s.to_str()) != Some("lean") {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let cleaned = strip_lean_comments(&raw);
-        let rel = rel_posix(entry.path(), repo_root)
-            .unwrap_or_else(|| entry.path().to_string_lossy().into_owned());
-        for (idx, line) in cleaned.lines().enumerate() {
-            if require_zero_sorry && sorry_re.is_match(line) {
-                findings.push(ProjectFinding {
-                    rule: "PROOF_LEAN_SORRY".into(),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: Some(rel.clone()),
-                    line: Some(idx + 1),
-                    message: format!("Unproved `sorry`/`admit` found in {rel}:{}.", idx + 1),
-                    remediation: "Complete the formal proof without `sorry` or `admit`.".into(),
-                    details: BTreeMap::new(),
-                });
-            }
-            if require_standard_axioms_only && axiom_re.is_match(line) {
-                findings.push(ProjectFinding {
-                    rule: "PROOF_CUSTOM_AXIOM_DECL".into(),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: Some(rel.clone()),
-                    line: Some(idx + 1),
-                    message: format!("Custom `axiom` declaration found in {rel}:{}.", idx + 1),
-                    remediation: "Prove the statement as a theorem instead of postulating a custom `axiom`.".into(),
-                    details: BTreeMap::new(),
-                });
-            }
-        }
-    }
-    findings
+    crate::prove_scan::scan_lean_project_shortcuts_parallel(
+        repo_root,
+        project_dir,
+        require_zero_sorry,
+        require_standard_axioms_only,
+    )
 }
 
 pub fn verify_lean_project(
@@ -365,7 +309,8 @@ pub fn verify_lean_project_with_cache(
     let effective_mem = crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb);
     let allow_cache = use_cache
         && crate::prove_cache::cache_enabled(false)
-        && effective_mem.is_none_or(|mb| mb >= 64);
+        && effective_mem.is_none_or(|mb| mb >= 64)
+        && crate::prove_scan_cache::is_default_cache_outside_repo(repo_root);
     let lean_ver = allow_cache.then(|| crate::prove_cache::detect_lean_version_in(&dir)).flatten();
     let snapshot = || {
         lean_ver.as_deref().and_then(|ver| {
@@ -395,20 +340,22 @@ pub fn verify_lean_project_with_cache(
         }
     }
 
-    findings.extend(scan_lean_project_shortcuts(
+    let audit_mode = if allow_cache {
+        crate::prove_scan_cache::ProveCacheMode::Default
+    } else {
+        crate::prove_scan_cache::ProveCacheMode::Disabled
+    };
+    findings.extend(crate::prove_scan::audit_lean_project_sources_with_cache(
         repo_root,
         &dir,
-        spec.proofs.require_zero_sorry,
-        spec.proofs.require_standard_axioms_only,
+        crate::prove_scan::LeanSourceAuditOptions {
+            require_zero_sorry: spec.proofs.require_zero_sorry,
+            require_standard_axioms_only: spec.proofs.require_standard_axioms_only,
+            check_semantic_integrity: spec.proofs.require_zero_sorry,
+            require_shadow_pairs: false,
+        },
+        audit_mode,
     ));
-    if spec.proofs.require_zero_sorry {
-        findings.extend(crate::verification_separation::scan_lean_project_semantic_integrity(
-            repo_root,
-            &dir,
-            strip_lean_comments,
-            false,
-        ));
-    }
 
     let mut code = EXIT_PASS;
     match run_lean_process("lake", &["build"], &dir, None, spec.proofs.timeout_seconds) {
@@ -531,6 +478,7 @@ pub fn verify_lean_project_with_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn run_audit(yaml: Option<&str>, expected: &[&str], observed: &[(&str, &[&str])]) -> Vec<ProjectFinding> {
         let dir = tempfile::tempdir().unwrap();

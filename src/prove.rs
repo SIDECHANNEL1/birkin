@@ -4,9 +4,7 @@
 //! via `prove_lean`, verifies them with Lean's kernel, and audits custom Lean projects via `prove_audit`.
 
 use crate::constants::{combine_exit_codes, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use crate::glob::{fnmatch, matches_any};
-use crate::imports_parser::{detect_go_module, extract_imports_for_file};
-use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec};
+use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::prove_audit::{
     audit_axioms, parse_print_axioms, run_lean_process_with_env, summarize_lean_errors,
     verify_lean_project_with_cache, ProcResult,
@@ -19,8 +17,9 @@ use crate::prove_data::extract_data_relations_facts;
 use crate::prove_lean::{
     generate_lean_obligation_with_mode, LayerEdgeFact, ScopedImportFact, LEAN_PRELUDE,
 };
+use crate::prove_scan::extract_codebase_facts_with_cache_mode;
+use crate::prove_scan_cache::{is_default_cache_outside_repo, ProveCacheMode};
 use crate::prove_ui::extract_ui_uniformity_facts;
-use crate::sensors::collect_target_files;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -28,10 +27,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tempfile::Builder;
-
-const CODE_EXTENSIONS: &[&str] = &[
-    ".py", ".go", ".rs", ".lean", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-];
 
 #[derive(Debug, Clone)]
 pub struct ProveOutcome {
@@ -55,20 +50,6 @@ pub struct ProveOutcome {
     pub duration_ms: u128,
 }
 
-fn rel_posix(path: &Path, root: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    Some(
-        rel.components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
-}
-
-fn layer_for_path<'a>(rel: &str, layers: &'a [LayerSpec]) -> Option<&'a LayerSpec> {
-    layers.iter().find(|l| matches_any(rel, &l.paths))
-}
-
 /// Extract concrete import-graph facts plus actionable counterexample diagnostics.
 pub fn extract_codebase_facts(
     repo_root: &Path,
@@ -80,104 +61,7 @@ pub fn extract_codebase_facts(
     usize,
     Vec<ProjectFinding>,
 ) {
-    let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let targets = collect_target_files(&resolved_root, spec, None);
-    let go_mod = detect_go_module(&resolved_root);
-
-    let mut layer_edges = Vec::new();
-    let mut scoped_imports = Vec::new();
-    let mut checked = Vec::new();
-    let mut counterexamples = Vec::new();
-    let mut total_edges = 0usize;
-
-    for path in targets {
-        let Some(rel) = rel_posix(&path, &resolved_root) else {
-            continue;
-        };
-        checked.push(rel.clone());
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| format!(".{}", s.to_lowercase()))
-            .unwrap_or_default();
-        if !CODE_EXTENSIONS.contains(&ext.as_str()) {
-            continue;
-        }
-        let edges = extract_imports_for_file(&path, &resolved_root, go_mod.as_deref());
-        total_edges += edges.len();
-        let src_layer = layer_for_path(&rel, &spec.architecture.layers);
-
-        for edge in edges {
-            if let (Some(sl), Some(ref dst_rel)) = (src_layer, &edge.resolved_path) {
-                if let Some(dl) = layer_for_path(dst_rel, &spec.architecture.layers) {
-                    layer_edges.push(LayerEdgeFact {
-                        src_layer: sl.name.clone(),
-                        dst_layer: dl.name.clone(),
-                    });
-                    if dl.name != sl.name
-                        && !sl.allowed_dependencies.iter().any(|a| a == &dl.name)
-                    {
-                        counterexamples.push(ProjectFinding {
-                            rule: "PROOF_ARCH_LAYER_VIOLATION".into(),
-                            category: "proof".into(),
-                            severity: "error".into(),
-                            file: Some(rel.clone()),
-                            line: Some(edge.line),
-                            message: format!(
-                                "Layer '{}' ({rel}) imports layer '{}' ({dst_rel}) via `{}`.",
-                                sl.name, dl.name, edge.raw
-                            ),
-                            remediation: if sl.remediation.is_empty() {
-                                format!("Remove disallowed cross-layer import from '{}'.", sl.name)
-                            } else {
-                                sl.remediation.clone()
-                            },
-                            details: BTreeMap::new(),
-                        });
-                    }
-                }
-            }
-
-            for frule in &spec.architecture.forbidden_imports {
-                if !matches_any(&rel, &frule.from_globs) {
-                    continue;
-                }
-                scoped_imports.push(ScopedImportFact {
-                    rule_id: frule.id.clone(),
-                    raw_import: edge.raw.clone(),
-                    resolved_path: edge.resolved_path.clone(),
-                });
-                let hit = frule.forbid_patterns.iter().any(|pat| {
-                    fnmatch(&edge.raw, pat)
-                        || edge
-                            .resolved_path
-                            .as_deref()
-                            .map(|rp| fnmatch(rp, pat))
-                            .unwrap_or(false)
-                });
-                if hit {
-                    counterexamples.push(ProjectFinding {
-                        rule: format!("PROOF_FORBIDDEN_IMPORT:{}", frule.id),
-                        category: "proof".into(),
-                        severity: "error".into(),
-                        file: Some(rel.clone()),
-                        line: Some(edge.line),
-                        message: format!("{} (found import `{}`)", frule.message, edge.raw),
-                        remediation: frule.remediation.clone(),
-                        details: BTreeMap::new(),
-                    });
-                }
-            }
-        }
-    }
-
-    (
-        layer_edges,
-        scoped_imports,
-        checked,
-        total_edges,
-        counterexamples,
-    )
+    extract_codebase_facts_with_cache_mode(repo_root, spec, ProveCacheMode::Default)
 }
 
 fn emit_io_err(file: Option<String>, message: String, remediation: &str) -> Box<ProjectFinding> {
@@ -246,8 +130,13 @@ pub fn run_prove_with_options(
 ) -> ProveOutcome {
     let t0 = Instant::now();
     let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let cache_mode = if use_cache {
+        ProveCacheMode::Default
+    } else {
+        ProveCacheMode::Disabled
+    };
     let (layer_edges, scoped_imports, files_checked, total_import_edges, counterexamples) =
-        extract_codebase_facts(&resolved_root, spec);
+        extract_codebase_facts_with_cache_mode(&resolved_root, spec, cache_mode);
 
     let has_generated = (spec.proofs.prove_architecture
         && (!spec.architecture.layers.is_empty()
@@ -319,15 +208,10 @@ pub fn run_prove_with_options(
     let wants_emit = emit_override.is_some() || spec.proofs.emit_path.is_some();
     let effective_mem = crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb);
     let eff_mem_key = effective_mem.unwrap_or(0);
-    let allow_cache = use_cache && cache_enabled(false) && effective_mem.map(|m| m >= 64).unwrap_or(true);
-    let prelude_info = if has_generated && !wants_emit && allow_cache {
-        ensure_precompiled_prelude(&resolved_root, LEAN_PRELUDE, eff_mem_key, spec.proofs.timeout_seconds).ok()
-    } else {
-        None
-    };
-    if let Some((_, _, was_hit)) = &prelude_info {
-        prelude_cached = *was_hit;
-    }
+    let allow_cache = use_cache
+        && cache_enabled(false)
+        && effective_mem.map(|m| m >= 64).unwrap_or(true)
+        && is_default_cache_outside_repo(&resolved_root);
 
     let mut custom_projects = Vec::new();
     std::thread::scope(|scope| {
@@ -337,8 +221,20 @@ pub fn run_prove_with_options(
             let imps_ref = &scoped_imports;
             let ui_ref = ui_facts.as_ref();
             let data_ref = data_facts.as_ref();
-            let pre_ref = prelude_info.as_ref();
             Some(scope.spawn(move || {
+                let prelude_info = if !wants_emit && allow_cache {
+                    ensure_precompiled_prelude(
+                        root_ref,
+                        LEAN_PRELUDE,
+                        eff_mem_key,
+                        spec.proofs.timeout_seconds,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                let g_prelude_cached = prelude_info.as_ref().is_some_and(|(_, _, hit)| *hit);
+                let pre_ref = prelude_info.as_ref();
                 let inline = pre_ref.is_none();
                 let mut g_codes = Vec::new();
                 let mut g_findings = Vec::new();
@@ -379,7 +275,7 @@ pub fn run_prove_with_options(
                                     g_theorems.extend(hit.theorems_proved);
                                     g_codes.push(EXIT_PASS);
                                     g_hit = true;
-                                    return (g_codes, g_findings, g_theorems, g_axioms, g_emitted, g_hit, g_meta);
+                                    return (g_codes, g_findings, g_theorems, g_axioms, g_emitted, g_hit, g_prelude_cached, g_meta);
                                 }
                             }
                         }
@@ -464,7 +360,7 @@ pub fn run_prove_with_options(
                         }
                     }
                 }
-                (g_codes, g_findings, g_theorems, g_axioms, g_emitted, g_hit, g_meta)
+                (g_codes, g_findings, g_theorems, g_axioms, g_emitted, g_hit, g_prelude_cached, g_meta)
             }))
         } else {
             None
@@ -515,13 +411,14 @@ pub fn run_prove_with_options(
         }
         if let Some(res) = gen_result {
             match res {
-                Ok((gc, gf, gt, ga, ge, ghit, gm)) => {
+                Ok((gc, gf, gt, ga, ge, ghit, gpre, gm)) => {
                     codes.extend(gc);
                     findings.extend(gf);
                     theorems_proved.extend(gt);
                     axioms_audited.extend(ga);
                     emitted_path = ge;
                     if ghit { cache_hits += 1; }
+                    prelude_cached = gpre;
                     architecture_dag_proved = gm.0;
                     layer_edges_proved = gm.1;
                     forbidden_imports_proved = gm.2;

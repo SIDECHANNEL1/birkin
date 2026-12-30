@@ -432,37 +432,49 @@ pub fn snapshot_lean_project_inputs(
         }
     }
     files.sort();
-    for f in files {
-        let rel = f.strip_prefix(project_dir).unwrap_or(&f);
-        let meta = fs::symlink_metadata(&f).ok()?;
-        let bytes = fs::read(&f).ok()?;
-        let name = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if name == "lakefile.toml" || name == "lakefile.lean" {
-            let text = String::from_utf8_lossy(&bytes);
-            if lakefile_has_local_path_dependency(name, &text) {
-                return None;
-            }
+    let files_ref = &files;
+    let n_workers = thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(files.len().max(1));
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let mut read_rows: Vec<(usize, &PathBuf, fs::Metadata, Vec<u8>)> = Vec::with_capacity(files.len());
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..n_workers).map(|_| {
+            let (ir, fr) = (&next_idx, &failed);
+            scope.spawn(move || {
+                let mut local = Vec::new();
+                while !fr.load(std::sync::atomic::Ordering::Relaxed) {
+                    let i = ir.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(f) = files_ref.get(i) else { break };
+                    let (Ok(meta), Ok(bytes)) = (fs::symlink_metadata(f), fs::read(f)) else {
+                        fr.store(true, std::sync::atomic::Ordering::Relaxed); break;
+                    };
+                    let name = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if (name == "lakefile.toml" || name == "lakefile.lean")
+                        && lakefile_has_local_path_dependency(name, &String::from_utf8_lossy(&bytes))
+                    {
+                        fr.store(true, std::sync::atomic::Ordering::Relaxed); break;
+                    }
+                    local.push((i, f, meta, bytes));
+                }
+                local
+            })
+        }).collect();
+        for ch in handles {
+            if let Ok(rows) = ch.join() { read_rows.extend(rows); } else { failed.store(true, std::sync::atomic::Ordering::Relaxed); }
         }
-        h.update(b"F:");
-        h.update(rel.to_string_lossy().as_bytes());
-        h.update(b"\0");
-        h.update((bytes.len() as u64).to_be_bytes());
-        h.update(&bytes);
-
-        mh.update(rel.to_string_lossy().as_bytes());
-        mh.update(b"\0");
-        mh.update(meta.len().to_be_bytes());
+    });
+    if failed.load(std::sync::atomic::Ordering::Relaxed) || read_rows.len() != files.len() { return None; }
+    read_rows.sort_by_key(|(i, _, _, _)| *i);
+    for (_, f, meta, bytes) in read_rows {
+        let rel = f.strip_prefix(project_dir).unwrap_or(f);
+        h.update(b"F:"); h.update(rel.to_string_lossy().as_bytes()); h.update(b"\0");
+        h.update((bytes.len() as u64).to_be_bytes()); h.update(&bytes);
+        mh.update(rel.to_string_lossy().as_bytes()); mh.update(b"\0"); mh.update(meta.len().to_be_bytes());
         if let Ok(mtime) = meta.modified().and_then(|t| t.duration_since(UNIX_EPOCH).map_err(std::io::Error::other)) {
-            mh.update(mtime.as_secs().to_be_bytes());
-            mh.update(mtime.subsec_nanos().to_be_bytes());
+            mh.update(mtime.as_secs().to_be_bytes()); mh.update(mtime.subsec_nanos().to_be_bytes());
         }
         #[cfg(unix)]
-        {
-            mh.update(meta.dev().to_be_bytes());
-            mh.update(meta.ino().to_be_bytes());
-            mh.update(meta.ctime().to_be_bytes());
-            mh.update(meta.ctime_nsec().to_be_bytes());
-        }
+        { mh.update(meta.dev().to_be_bytes()); mh.update(meta.ino().to_be_bytes()); mh.update(meta.ctime().to_be_bytes()); mh.update(meta.ctime_nsec().to_be_bytes()); }
     }
     Some((format!("{:x}", h.finalize()), format!("{:x}", mh.finalize())))
 }
