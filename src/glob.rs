@@ -1,9 +1,13 @@
 //! Deterministic POSIX glob and fnmatch utilities supporting recursive `**` segments.
 
-use regex::Regex;
+use regex::{Regex, RegexSet};
+use std::collections::HashSet;
 
-/// Match a single string against an fnmatch-style wildcard pattern (`*`, `?`, `[...]`).
-pub fn fnmatch(text: &str, pattern: &str) -> bool {
+fn is_literal_glob(pattern: &str) -> bool {
+    !pattern.contains(['*', '?', '['])
+}
+
+fn fnmatch_to_regex_str(pattern: &str) -> String {
     let mut regex_str = String::from("^");
     let chars: Vec<char> = pattern.chars().collect();
     let mut i = 0;
@@ -34,24 +38,12 @@ pub fn fnmatch(text: &str, pattern: &str) -> bool {
         i += 1;
     }
     regex_str.push('$');
-    Regex::new(&regex_str)
-        .map(|re| re.is_match(text))
-        .unwrap_or(false)
+    regex_str
 }
 
-/// Case-insensitive fnmatch helper used for policy pattern matching.
-pub fn fnmatch_ci(text: &str, pattern: &str) -> bool {
-    fnmatch(&text.to_lowercase(), &pattern.to_lowercase())
-}
-
-/// Match a repo-relative POSIX path against a glob supporting `**` recursive segments.
-pub fn match_glob(rel_posix: &str, pattern: &str) -> bool {
-    let pat = pattern.trim().trim_start_matches("./");
-    if pat.is_empty() {
-        return false;
-    }
+fn glob_to_regex_str(pat: &str) -> String {
     if !pat.contains("**") {
-        return fnmatch(rel_posix, pat);
+        return fnmatch_to_regex_str(pat);
     }
     let bytes = pat.as_bytes();
     let mut regex_parts = String::from("^");
@@ -75,6 +67,47 @@ pub fn match_glob(rel_posix: &str, pattern: &str) -> bool {
         }
     }
     regex_parts.push('$');
+    regex_parts
+}
+
+fn build_regex_set(patterns: Vec<String>) -> Option<RegexSet> {
+    let valid: Vec<String> = patterns
+        .into_iter()
+        .filter(|re| Regex::new(re).is_ok())
+        .collect();
+    if valid.is_empty() {
+        None
+    } else {
+        RegexSet::new(&valid).ok()
+    }
+}
+
+/// Match a single string against an fnmatch-style wildcard pattern (`*`, `?`, `[...]`).
+pub fn fnmatch(text: &str, pattern: &str) -> bool {
+    if is_literal_glob(pattern) {
+        return text == pattern;
+    }
+    let regex_str = fnmatch_to_regex_str(pattern);
+    Regex::new(&regex_str)
+        .map(|re| re.is_match(text))
+        .unwrap_or(false)
+}
+
+/// Case-insensitive fnmatch helper used for policy pattern matching.
+pub fn fnmatch_ci(text: &str, pattern: &str) -> bool {
+    fnmatch(&text.to_lowercase(), &pattern.to_lowercase())
+}
+
+/// Match a repo-relative POSIX path against a glob supporting `**` recursive segments.
+pub fn match_glob(rel_posix: &str, pattern: &str) -> bool {
+    let pat = pattern.trim().trim_start_matches("./");
+    if pat.is_empty() {
+        return false;
+    }
+    if is_literal_glob(pat) {
+        return rel_posix == pat;
+    }
+    let regex_parts = glob_to_regex_str(pat);
     Regex::new(&regex_parts)
         .map(|re| re.is_match(rel_posix))
         .unwrap_or(false)
@@ -83,6 +116,68 @@ pub fn match_glob(rel_posix: &str, pattern: &str) -> bool {
 /// Return true if `rel_posix` matches any glob in `patterns`.
 pub fn matches_any(rel_posix: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pat| match_glob(rel_posix, pat))
+}
+
+/// Precompiled set of repo-relative POSIX globs matching `matches_any` semantics.
+pub struct CompiledGlobSet {
+    literals: HashSet<String>,
+    regex_set: Option<RegexSet>,
+}
+
+impl CompiledGlobSet {
+    pub fn new(patterns: &[String]) -> Self {
+        let mut literals = HashSet::new();
+        let mut regexes = Vec::new();
+        for pattern in patterns {
+            let pat = pattern.trim().trim_start_matches("./");
+            if pat.is_empty() {
+                continue;
+            }
+            if is_literal_glob(pat) {
+                literals.insert(pat.to_string());
+            } else {
+                regexes.push(glob_to_regex_str(pat));
+            }
+        }
+        Self {
+            literals,
+            regex_set: build_regex_set(regexes),
+        }
+    }
+
+    pub fn is_match(&self, rel_posix: &str) -> bool {
+        self.literals.contains(rel_posix)
+            || self.regex_set.as_ref().is_some_and(|rs| rs.is_match(rel_posix))
+    }
+}
+
+/// Precompiled set of fnmatch patterns matching `fnmatch` semantics.
+pub struct CompiledFnmatchSet {
+    literals: HashSet<String>,
+    regex_set: Option<RegexSet>,
+}
+
+impl CompiledFnmatchSet {
+    pub fn new(patterns: &[String]) -> Self {
+        let mut literals = HashSet::new();
+        let mut regexes = Vec::new();
+        for pattern in patterns {
+            if is_literal_glob(pattern) {
+                literals.insert(pattern.clone());
+            } else {
+                regexes.push(fnmatch_to_regex_str(pattern));
+            }
+        }
+        Self {
+            literals,
+            regex_set: build_regex_set(regexes),
+        }
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.literals.contains(text)
+            || self.regex_set.as_ref().is_some_and(|rs| rs.is_match(text))
+    }
 }
 
 enum GlobToken {
@@ -317,5 +412,71 @@ mod tests {
             ".github/workflows/**"
         ));
         assert!(!glob_intersects_dir_prefix("src/", "tests/**/expected*.json"));
+    }
+
+    #[test]
+    fn test_compiled_sets_match_legacy_functions() {
+        let glob_patterns: Vec<String> = vec![
+            "",
+            "./src/constants.rs",
+            "src/**/*.rs",
+            "tests/*/fixtures/[a-z]*.json",
+            "docs/[!0-9]?.md",
+            "broken/[unclosed",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let glob_set = CompiledGlobSet::new(&glob_patterns);
+        for candidate in [
+            "",
+            "src/constants.rs",
+            "src/deep/mod.rs",
+            "tests/a/fixtures/alpha.json",
+            "tests/a/fixtures/1.json",
+            "docs/a1.md",
+            "docs/9a.md",
+            "broken/[unclosed",
+            "other/file.txt",
+        ] {
+            assert_eq!(
+                glob_set.is_match(candidate),
+                matches_any(candidate, &glob_patterns),
+                "glob mismatch for {candidate}"
+            );
+        }
+
+        let fn_patterns: Vec<String> = vec![
+            "ureq*",
+            "exact::mod",
+            "./leading",
+            "foo?bar",
+            "pkg/[a-z]*",
+            "pkg/[!0-9]*",
+            "bad[",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let fn_set = CompiledFnmatchSet::new(&fn_patterns);
+        for candidate in [
+            "ureq",
+            "ureq::get",
+            "exact::mod",
+            "./leading",
+            "leading",
+            "fooXbar",
+            "foobar",
+            "pkg/abc",
+            "pkg/9bc",
+            "bad[",
+            "serde_json",
+        ] {
+            assert_eq!(
+                fn_set.is_match(candidate),
+                fn_patterns.iter().any(|p| fnmatch(candidate, p)),
+                "fnmatch mismatch for {candidate}"
+            );
+        }
     }
 }

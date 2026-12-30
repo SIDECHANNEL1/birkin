@@ -379,14 +379,13 @@ fn scan_backend_floor_content(
     let low = rel.to_ascii_lowercase();
     let (is_rs, is_go, is_py) = (low.ends_with(".rs"), low.ends_with(".go"), low.ends_with(".py"));
     let is_js = low.ends_with(".ts") || low.ends_with(".js") || low.ends_with(".mjs") || low.ends_with(".cjs");
-    let rs_stub = Regex::new(r"\b(?:todo|unimplemented)!\s*\(").unwrap();
-    let py_stub = Regex::new(r"\braise\s+NotImplementedError\b").unwrap();
-    let go_stub = Regex::new(r#"\bpanic\s*\(\s*"(?i:todo|not implemented|unimplemented|stub)"#).unwrap();
-    let js_stub = Regex::new(r#"\bthrow\s+new\s+Error\s*\(\s*['"](?i:todo|not implemented|unimplemented|stub)"#).unwrap();
-    let go_http = Regex::new(r"(?:\bhttp\.(?:Get|Post|PostForm|Head)\s*\(|&\s*http\.Client\s*\{\s*\})").unwrap();
-    let py_req = Regex::new(r"\brequests\.(?:get|post|put|patch|delete|head|request)\s*\([^)]*\)").unwrap();
-    let timeout_kw = Regex::new(r"\btimeout\s*=").unwrap();
-    let cfg_test = Regex::new(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap();
+    static RE: std::sync::OnceLock<[Regex; 8]> = std::sync::OnceLock::new();
+    let [rs_stub, py_stub, go_stub, js_stub, go_http, py_req, timeout_kw, cfg_test] = RE.get_or_init(|| [
+        Regex::new(r"\b(?:todo|unimplemented)!\s*\(").unwrap(), Regex::new(r"\braise\s+NotImplementedError\b").unwrap(),
+        Regex::new(r#"\bpanic\s*\(\s*"(?i:todo|not implemented|unimplemented|stub)"#).unwrap(), Regex::new(r#"\bthrow\s+new\s+Error\s*\(\s*['"](?i:todo|not implemented|unimplemented|stub)"#).unwrap(),
+        Regex::new(r"(?:\bhttp\.(?:Get|Post|PostForm|Head)\s*\(|&\s*http\.Client\s*\{\s*\})").unwrap(), Regex::new(r"\brequests\.(?:get|post|put|patch|delete|head|request)\s*\([^)]*\)").unwrap(),
+        Regex::new(r"\btimeout\s*=").unwrap(), Regex::new(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap(),
+    ]);
 
     for (idx, line) in content.lines().enumerate() {
         if is_rs && cfg_test.is_match(line) { break; }

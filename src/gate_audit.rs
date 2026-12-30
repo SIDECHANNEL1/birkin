@@ -2,7 +2,7 @@
 //! forbidden native browser dialogs in Web/UI/Tauri/Electron sources, and internal
 //! host/token exposure on public surfaces.
 
-use crate::glob::{fnmatch_ci, matches_any};
+use crate::glob::{fnmatch_ci, CompiledGlobSet};
 use crate::models::{Finding, RuntimeGuardsPolicy};
 use crate::project_models::{find_spec_file, ProjectFinding, ProjectSpec};
 pub use crate::surface_audit::{
@@ -69,7 +69,7 @@ pub fn detect_web_ui_project(repo_root: &Path, spec: &ProjectSpec) -> Option<Str
         }
     }
 
-    let excludes = &spec.project.exclude_globs;
+    let exclude_set = CompiledGlobSet::new(&spec.project.exclude_globs);
     let walker = WalkDir::new(repo_root)
         .max_depth(6)
         .sort_by_file_name()
@@ -81,10 +81,16 @@ pub fn detect_web_ui_project(repo_root: &Path, spec: &ProjectSpec) -> Option<Str
             let Some(rel) = rel_posix(entry.path(), repo_root) else {
                 return false;
             };
+            if rel == ".birkin/cache"
+                || rel.starts_with(".birkin/cache/")
+                || rel.contains("/.birkin/cache/")
+            {
+                return false;
+            }
             if entry.file_type().is_dir() {
-                !matches_any(&rel, excludes) && !matches_any(&format!("{rel}/x"), excludes)
+                !exclude_set.is_match(&rel) && !exclude_set.is_match(&format!("{rel}/x"))
             } else {
-                !matches_any(&rel, excludes)
+                !exclude_set.is_match(&rel)
             }
         });
 

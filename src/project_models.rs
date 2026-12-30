@@ -54,7 +54,7 @@ fn default_exclude_globs() -> Vec<String> {
         ".git/**", "**/.git/**", "**/.venv/**", "**/venv/**", "**/node_modules/**",
         "**/target/**", "**/.lake/**", "**/dist/**", "**/build/**", "**/__pycache__/**",
         "**/*.pyc", "**/.pytest_cache/**", "**/.ruff_cache/**", "**/*.egg-info/**",
-        "**/.birkin/ledger/**",
+        "**/.birkin/ledger/**", "**/.birkin/cache/**",
     ]
     .into_iter()
     .map(String::from)

@@ -3,7 +3,7 @@
 
 use crate::config_utils::load_policy;
 use crate::constants::default_hermes_home;
-use crate::glob::matches_any;
+use crate::glob::CompiledGlobSet;
 use crate::models::UiPhilosophyPolicy;
 use crate::project_models::{find_spec_file, ProjectFinding, ProjectSpec};
 use regex::Regex;
@@ -86,6 +86,7 @@ fn is_frontend_source_file(rel: &str) -> bool {
 }
 
 pub(crate) fn walk_repo_files(repo_root: &Path, excludes: &[String]) -> Vec<(PathBuf, String)> {
+    let exclude_set = CompiledGlobSet::new(excludes);
     let mut out = Vec::new();
     let walker = WalkDir::new(repo_root).sort_by_file_name().into_iter().filter_entry(|entry| {
         if entry.depth() == 0 {
@@ -102,9 +103,9 @@ pub(crate) fn walk_repo_files(repo_root: &Path, excludes: &[String]) -> Vec<(Pat
             return false;
         };
         if entry.file_type().is_dir() {
-            !matches_any(&rel, excludes) && !matches_any(&format!("{rel}/x"), excludes)
+            !exclude_set.is_match(&rel) && !exclude_set.is_match(&format!("{rel}/x"))
         } else {
-            !matches_any(&rel, excludes)
+            !exclude_set.is_match(&rel)
         }
     });
     for entry in walker.filter_map(Result::ok) {
