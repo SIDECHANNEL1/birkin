@@ -2,7 +2,7 @@ use crate::common::{
     init_hermetic_repo, kanban_card, plan_cards, plan_cards_with_verifiers,
     run_birkin_with_policy, setup_fake_hermes_paths, write_json, write_test_policy,
 };
-use birkin::fanout_contract::{canonical_repo_key, canonical_repo_plan_keys};
+use birkin::contracts::fanout::{canonical_repo_key, canonical_repo_plan_keys};
 use birkin::fanout_state::{obligation_journal_path, plan_state_file_path};
 use birkin::ledger::{
     canonical_spec_sha256, git_revision_state, read_receipts_strict, receipt_hash, repo_slug,

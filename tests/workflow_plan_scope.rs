@@ -5,11 +5,11 @@
 mod common;
 
 use birkin::lean_kernel::{eval_scope, KernelPathDecision, KernelScopeRequest};
-use birkin::plan_contract::{
+use birkin::contracts::plan::{
     can_dispatch_mutating, is_valid_scoped_path, load_plan_document, validate_plan_document,
 };
 use birkin::project_models::load_project_spec;
-use birkin::scope_contract::{
+use birkin::contracts::scope::{
     collect_git_changed_paths, verify_task_scope, PathAuthority, ScopeOutcome,
 };
 use birkin::workflow_models::{

@@ -1,7 +1,7 @@
 //! Board provenance binding, trusted candidate model resolution before dispatch policy (`A8`),
 //! and fail-closed reservation cancellation verification (`N13`, `N14`) (Layer 3 `engines`).
 
-use crate::fanout_contract::{
+use crate::contracts::fanout::{
     canonicalize_model_slug, is_live_kanban_worker_status, PlanFanoutOutcome,
 };
 use crate::fanout_io::{ParsedKanbanCard, PersistenceIo};
@@ -9,7 +9,7 @@ use crate::fanout_kanban::{observe_kanban_card_with_io, resolve_hermes_bin};
 use crate::fanout_state::{
     DurableFanoutPlanState, ReservationBoardProvenance, LEGACY_RECOVERED_RES_PREFIX,
 };
-use crate::plan_contract::CardPlanMetadata;
+use crate::contracts::plan::CardPlanMetadata;
 use crate::workflow_models::{AgentRole, PlanDocument};
 use std::path::Path;
 use std::time::{Duration, Instant};

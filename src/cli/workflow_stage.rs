@@ -7,7 +7,7 @@ use crate::lean_certify::{attach_attestation, CertObligation};
 use crate::ledger::{read_receipts, resolve_ledger_path, verify_receipts_for_current_state};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::review_closure::verify_review_closure;
-use crate::stage_contract::{
+use crate::contracts::stage::{
     parse_test_counts, verify_sawyer, verify_stage_admission, verify_toolchain_pins, SawyerPhase,
 };
 use crate::cli::workflow::{

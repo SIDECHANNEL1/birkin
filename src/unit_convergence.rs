@@ -14,7 +14,7 @@ use crate::lean_certify::{lean_bool, run_and_audit_certificate, CertificationOut
 use crate::lean_kernel::{invoke_kernel_raw, parse_verdict, KernelVerdict};
 use crate::ledger::{default_unit_history_path, git_revision_state, VerifiedLedgerSnapshot};
 use crate::project_models::ProjectSpec;
-use crate::scope_contract::{
+use crate::contracts::scope::{
     check_declared_checkout_root, collect_git_changed_paths, verify_task_scope_checked,
     PathAuthority,
 };

@@ -1,7 +1,7 @@
 //! Tests for operational blocker-escalation and live service cutover/reload freshness contracts
 //! (`BirkinSpec.OpsAdmission`, Mode A `birkin-kernel`, Mode B `--certify`, and CLI handlers).
 
-use birkin::ops_contract::{
+use birkin::contracts::ops::{
     certify_blocker, certify_cutover, is_auto_restart_policy, is_edge_auth_redirect,
     parse_http_head, parse_systemd_kv, verify_blocker_admission, verify_cutover_admission,
 };

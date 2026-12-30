@@ -2,7 +2,7 @@ use crate::common::{
     init_hermetic_repo, kanban_card, mutate_json, plan_cards, plan_cards_with_verifiers,
     run_birkin_with_policy, setup_fake_hermes_paths, write_json, write_test_policy,
 };
-use birkin::fanout_contract::canonical_repo_plan_keys;
+use birkin::contracts::fanout::canonical_repo_plan_keys;
 use birkin::fanout_kanban::{lookup_prior_admit_models, query_kanban_card};
 use birkin::ledger::{git_revision_state, read_receipts_strict, repo_slug};
 use serde_json::{json, Value};

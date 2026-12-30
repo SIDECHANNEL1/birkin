@@ -14,7 +14,7 @@ use birkin::autonomy_guard::{
 };
 use birkin::config_utils::load_policy;
 use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use birkin::delivery_contract::{delivery_gate_applies_to_repo, repo_has_remote};
+use birkin::contracts::delivery::{delivery_gate_applies_to_repo, repo_has_remote};
 use birkin::hermes_plugin::{install_hermes_plugin, render_hermes_plugin_init_py};
 use birkin::models::{AutonomyGuardPolicy, RuntimePolicy};
 use birkin::static_check::verify_static_with_plugins;

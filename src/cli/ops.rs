@@ -6,7 +6,7 @@ use crate::gc::run_gc_scan;
 pub use crate::cli::hook::{
     handle_hook_post_edit, handle_hook_pre_commit, handle_hook_pre_complete, handle_hook_pre_tool,
 };
-use crate::delivery_contract::install_git_pre_push_hook;
+use crate::contracts::delivery::install_git_pre_push_hook;
 use crate::hooks::{install_claude_hook, install_git_pre_commit_hook, install_hermes_plugin};
 use crate::ledger::{append_receipt, verify_receipts_for_current_state};
 use crate::project_init::detect_project_spec;

@@ -20,7 +20,7 @@ use crate::fanout_kanban::{
 use crate::fanout_state::{is_readonly_role_str, terminal_plan_task_ids, DurableFanoutPlanState};
 use crate::lean_kernel::{invoke_kernel_raw, parse_verdict, KernelVerdict};
 use crate::ledger::VerifiedLedgerSnapshot;
-use crate::plan_contract::CardPlanMetadata;
+use crate::contracts::plan::CardPlanMetadata;
 use crate::project_models::ProjectSpec;
 pub use crate::workflow_models::{
     DelegateRuntimeEnvelope, FanoutReviewObligation, KernelFanoutRequest, KernelFanoutWorkerLink,

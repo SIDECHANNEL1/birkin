@@ -540,7 +540,7 @@ pub fn evaluate_pre_tool_call_with_policy(
         "write_file" | "patch" | "Write" | "Edit" | "MultiEdit" => {
             check_file_edit(args, &guards.forbid_public_surface_tokens)
         }
-        "delegate_task" => crate::fanout_contract::evaluate_delegate_task_pre_tool(args, session_id),
+        "delegate_task" => crate::contracts::fanout::evaluate_delegate_task_pre_tool(args, session_id),
         _ => PreToolDecision::allow(),
     }
 }

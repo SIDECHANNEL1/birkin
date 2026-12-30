@@ -1,12 +1,12 @@
 //! Operational blocker-escalation and live cutover CLI handlers.
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC};
-use crate::delivery_contract::{
+use crate::contracts::delivery::{
     evaluate_delivery_commit, evaluate_delivery_complete_with_pr_lookup, evaluate_delivery_push,
 };
-use crate::loop_contract::query_github_pr_status_hybrid;
+use crate::contracts::loop_convergence::query_github_pr_status_hybrid;
 use crate::lean_certify::{attach_attestation, CertificationOutcome};
-use crate::ops_contract::{
+use crate::contracts::ops::{
     certify_blocker, certify_cutover, verify_blocker_admission, verify_cutover_admission,
 };
 use crate::cli::workflow::{

@@ -514,7 +514,7 @@ fn durable_obligations_survive_ledger_moves_sibling_admissions_and_reject_duplic
     );
 
     // Corrupting the durable repo-scoped state file fails closed (exit 5) on evaluate!
-    let (rk, pk) = birkin::fanout_contract::canonical_repo_plan_keys(&repo, &plan_p);
+    let (rk, pk) = birkin::contracts::fanout::canonical_repo_plan_keys(&repo, &plan_p);
     let state_file = plan_state_file_path(&repo, &rk, &pk).unwrap();
     assert!(state_file.is_file());
     fs::write(&state_file, "{corrupt_durable_state").unwrap();

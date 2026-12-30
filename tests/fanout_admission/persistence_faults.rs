@@ -2,7 +2,7 @@ use crate::common::{
     init_hermetic_repo, kanban_card, plan_cards, plan_cards_with_verifiers,
     run_birkin_with_policy, setup_fake_hermes_paths, write_json, write_test_policy,
 };
-use birkin::fanout_contract::canonical_repo_plan_keys;
+use birkin::contracts::fanout::canonical_repo_plan_keys;
 use birkin::fanout_io::{ParsedKanbanCard, PersistenceIo};
 use birkin::fanout_journal::{append_journal_entries, JournalObligationEntry};
 use birkin::fanout_kanban::parse_kanban_show_value;

@@ -1,5 +1,5 @@
 use crate::common::{direct_req, vgroup, with_direct_limit, worker_link, worker_link_card};
-use birkin::fanout_contract::{
+use birkin::contracts::fanout::{
     canonical_repo_plan_keys, certify_fanout, certify_unit_admit_triple, check_review_no_substitution,
     eval_fanout, identities_match_canonical, is_live_kanban_worker_status, FanoutReviewObligation,
     KernelFanoutRequest, KernelVerifierGroup, ScopedReviewReceipt,
