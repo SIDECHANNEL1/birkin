@@ -85,7 +85,7 @@ fn list_non_merge_commits(
 ) -> (Vec<CommitChanges>, BTreeMap<String, TrailerStatus>, Vec<ProjectFinding>) {
     let range = format!("{base_sha}..HEAD");
     let (mut trailer_cache, mut findings) = (BTreeMap::new(), Vec::new());
-    let log_out = match run_git(repo_root, &["log", "--no-merges", "--no-renames", "--name-only", "-z", "--format=tformat:%x00%H%x00%B%x00", &range]) {
+    let log_out = match run_git(repo_root, &["log", "--no-merges", "--no-renames", "--no-relative", "--name-only", "-z", "--format=tformat:%x00%H%x00%B%x00", &range]) {
         Ok(out) if out.status.success() => out,
         Ok(out) => {
             findings.push(guard_error_finding(format!("Failed listing commits in {range}: {}", String::from_utf8_lossy(&out.stderr).trim())));
@@ -496,7 +496,7 @@ pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<Projec
                 let prefix_for_log = project_prefix.as_str();
                 let range = format!("{base_sha}..HEAD");
                 let log_handle = scope.spawn(move || list_non_merge_commits(repo_root, &sha_for_log, prefix_for_log));
-                let diff_handle = scope.spawn(move || run_git(repo_root, &["diff", "--name-only", "--no-renames", "-z", &range]));
+                let diff_handle = scope.spawn(move || run_git(repo_root, &["diff", "--name-only", "--no-renames", "--no-relative", "-z", &range]));
                 let mut f = Vec::new();
                 let bp = load_rev_globs(repo_root, &project_prefix, base_spec_rev, &mut f);
                 ((bp, f), Some(log_handle.join().unwrap()), Some(diff_handle.join().unwrap()))

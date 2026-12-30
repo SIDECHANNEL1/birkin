@@ -1,6 +1,6 @@
 //! Deterministic POSIX glob and fnmatch utilities supporting recursive `**` segments.
 
-use regex::{Regex, RegexSet};
+use regex::{Regex, RegexSet, RegexSetBuilder};
 use std::collections::HashSet;
 
 fn is_literal_glob(pattern: &str) -> bool {
@@ -70,15 +70,51 @@ fn glob_to_regex_str(pat: &str) -> String {
     regex_parts
 }
 
-fn build_regex_set(patterns: Vec<String>) -> Option<RegexSet> {
-    let valid: Vec<String> = patterns
-        .into_iter()
-        .filter(|re| Regex::new(re).is_ok())
-        .collect();
-    if valid.is_empty() {
-        None
-    } else {
-        RegexSet::new(&valid).ok()
+enum CompiledRegexes {
+    Empty,
+    Set(RegexSet),
+    Individual(Vec<Regex>),
+}
+
+impl CompiledRegexes {
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Set(rs) => rs.is_match(text),
+            Self::Individual(res) => res.iter().any(|re| re.is_match(text)),
+        }
+    }
+}
+
+fn compile_regex_set(patterns: &[String], size_limit: Option<usize>) -> Result<RegexSet, regex::Error> {
+    let mut builder = RegexSetBuilder::new(patterns);
+    if let Some(limit) = size_limit {
+        builder.size_limit(limit);
+    }
+    builder.build()
+}
+
+fn build_compiled_regexes(patterns: Vec<String>, size_limit: Option<usize>) -> CompiledRegexes {
+    if patterns.is_empty() {
+        return CompiledRegexes::Empty;
+    }
+    if let Ok(set) = compile_regex_set(&patterns, size_limit) {
+        return CompiledRegexes::Set(set);
+    }
+    let mut valid_strs = Vec::new();
+    let mut valid_res = Vec::new();
+    for pat in patterns {
+        if let Ok(re) = Regex::new(&pat) {
+            valid_strs.push(pat);
+            valid_res.push(re);
+        }
+    }
+    if valid_res.is_empty() {
+        return CompiledRegexes::Empty;
+    }
+    match compile_regex_set(&valid_strs, size_limit) {
+        Ok(set) => CompiledRegexes::Set(set),
+        Err(_) => CompiledRegexes::Individual(valid_res),
     }
 }
 
@@ -121,7 +157,7 @@ pub fn matches_any(rel_posix: &str, patterns: &[String]) -> bool {
 /// Precompiled set of repo-relative POSIX globs matching `matches_any` semantics.
 pub struct CompiledGlobSet {
     literals: HashSet<String>,
-    regex_set: Option<RegexSet>,
+    regexes: CompiledRegexes,
 }
 
 impl CompiledGlobSet {
@@ -141,20 +177,19 @@ impl CompiledGlobSet {
         }
         Self {
             literals,
-            regex_set: build_regex_set(regexes),
+            regexes: build_compiled_regexes(regexes, None),
         }
     }
 
     pub fn is_match(&self, rel_posix: &str) -> bool {
-        self.literals.contains(rel_posix)
-            || self.regex_set.as_ref().is_some_and(|rs| rs.is_match(rel_posix))
+        self.literals.contains(rel_posix) || self.regexes.is_match(rel_posix)
     }
 }
 
 /// Precompiled set of fnmatch patterns matching `fnmatch` semantics.
 pub struct CompiledFnmatchSet {
     literals: HashSet<String>,
-    regex_set: Option<RegexSet>,
+    regexes: CompiledRegexes,
 }
 
 impl CompiledFnmatchSet {
@@ -170,13 +205,12 @@ impl CompiledFnmatchSet {
         }
         Self {
             literals,
-            regex_set: build_regex_set(regexes),
+            regexes: build_compiled_regexes(regexes, None),
         }
     }
 
     pub fn is_match(&self, text: &str) -> bool {
-        self.literals.contains(text)
-            || self.regex_set.as_ref().is_some_and(|rs| rs.is_match(text))
+        self.literals.contains(text) || self.regexes.is_match(text)
     }
 }
 
@@ -478,5 +512,37 @@ mod tests {
                 "fnmatch mismatch for {candidate}"
             );
         }
+    }
+
+    #[test]
+    fn test_compiled_regexes_fail_closed_fallback_when_set_too_big() {
+        let patterns: Vec<String> = vec![
+            glob_to_regex_str("alpha/*/one/*.rs"),
+            glob_to_regex_str("beta/*/two/*.rs"),
+            glob_to_regex_str("gamma/*/three/*.rs"),
+            glob_to_regex_str("delta/*/four/*.rs"),
+        ];
+        assert!(compile_regex_set(&patterns, Some(64)).is_err());
+        let compiled = build_compiled_regexes(patterns, Some(64));
+        assert!(matches!(compiled, CompiledRegexes::Individual(_)));
+        assert!(compiled.is_match("alpha/x/one/a.rs"));
+        assert!(compiled.is_match("beta/y/two/b.rs"));
+        assert!(compiled.is_match("gamma/z/three/c.rs"));
+        assert!(compiled.is_match("delta/w/four/d.rs"));
+        assert!(!compiled.is_match("other/file.rs"));
+    }
+
+    #[test]
+    fn test_compiled_sets_preserve_valid_patterns_alongside_invalid_char_class() {
+        let glob_patterns: Vec<String> = vec!["tests/[z-a]/*.rs".into(), "src/**/*.rs".into()];
+        let glob_set = CompiledGlobSet::new(&glob_patterns);
+        assert_eq!(glob_set.is_match("src/lib.rs"), matches_any("src/lib.rs", &glob_patterns));
+        assert!(glob_set.is_match("src/lib.rs"));
+        assert!(!glob_set.is_match("tests/a/lib.rs"));
+
+        let fn_patterns: Vec<String> = vec!["bad[z-a]*".into(), "ureq*".into()];
+        let fn_set = CompiledFnmatchSet::new(&fn_patterns);
+        assert!(fn_set.is_match("ureq::get"));
+        assert!(!fn_set.is_match("serde_json"));
     }
 }

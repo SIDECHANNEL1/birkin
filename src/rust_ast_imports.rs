@@ -16,13 +16,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ItemExternCrate, ItemMod, ItemUse, Macro, Path as SynPath, UseTree};
 
 pub const PARSE_CACHE_VERSION: u32 = 1;
-pub const PARSE_CACHE_REL_DIR: &str = ".birkin/cache";
 const PARSE_CACHE_FILENAME: &str = "rust-ast-v1.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,56 +97,93 @@ fn is_valid_entry(key: &str, entry: &CachedRustFileEntry) -> bool {
     })
 }
 
-fn gitignore_ignores_birkin_cache(repo_root: &Path) -> bool {
-    let root_matches = [
-        ".birkin/cache",
-        ".birkin/cache/",
-        "/.birkin/cache",
-        "/.birkin/cache/",
-        ".birkin/",
-        "/.birkin/",
-        ".birkin",
-        "/.birkin",
-        "**/.birkin/cache",
-        "**/.birkin/cache/",
-    ];
-    if let Ok(text) = fs::read_to_string(repo_root.join(".gitignore")) {
-        if text.lines().map(str::trim).any(|l| !l.starts_with('#') && root_matches.contains(&l)) {
-            return true;
+fn normalize_abs_path(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir().map(|cwd| cwd.join(path)).unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => { out.pop(); }
+            other => out.push(other),
         }
     }
-    let nested_matches = ["cache", "cache/", "/cache", "/cache/"];
-    if let Ok(text) = fs::read_to_string(repo_root.join(".birkin").join(".gitignore")) {
-        if text.lines().map(str::trim).any(|l| !l.starts_with('#') && nested_matches.contains(&l)) {
-            return true;
-        }
-    }
-    false
+    out
 }
 
-/// Resolve the on-disk parse cache file path, falling back outside unconfigured Git repos.
+fn resolve_path_best_effort(path: &Path) -> PathBuf {
+    let norm = normalize_abs_path(path);
+    if let Ok(canon) = fs::canonicalize(&norm) { return canon; }
+    let mut tail = Vec::new();
+    let mut cur = norm.as_path();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() { tail.push(name.to_os_string()); }
+        if let Ok(canon) = fs::canonicalize(parent) {
+            let mut out = canon;
+            for seg in tail.into_iter().rev() { out.push(seg); }
+            return out;
+        }
+        cur = parent;
+    }
+    norm
+}
+
+fn detect_git_worktree_root(resolved_root: &Path) -> Option<PathBuf> {
+    let out = Command::new("git").current_dir(resolved_root).args(["rev-parse", "--show-toplevel"]).output().ok()?;
+    if !out.status.success() { return None; }
+    let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!trimmed.is_empty()).then(|| resolve_path_best_effort(Path::new(&trimmed)))
+}
+
+fn is_inside_worktree_or_root(candidate: &Path, resolved_root: &Path, worktree_root: Option<&Path>) -> bool {
+    let norm = normalize_abs_path(candidate);
+    let best = resolve_path_best_effort(candidate);
+    best.starts_with(resolved_root)
+        || norm.starts_with(resolved_root)
+        || worktree_root.is_some_and(|wt| best.starts_with(wt) || norm.starts_with(wt))
+}
+
+fn has_env_home() -> bool {
+    ["HOME", "USERPROFILE"].iter().any(|k| env::var(k).is_ok_and(|v| !v.trim().is_empty()))
+}
+
+/// Resolve the on-disk parse cache file path outside any repository/worktree directory.
 pub fn resolve_parse_cache_path(repo_root: &Path, mode: ParseCacheMode<'_>) -> Option<PathBuf> {
+    let resolved_root = resolve_path_best_effort(repo_root);
+    let worktree_root = detect_git_worktree_root(&resolved_root);
+    let check_outside = |candidate: PathBuf| {
+        (!is_inside_worktree_or_root(&candidate, &resolved_root, worktree_root.as_deref())).then_some(candidate)
+    };
     match mode {
         ParseCacheMode::Disabled => None,
-        ParseCacheMode::Dir(dir) => Some(dir.join(PARSE_CACHE_FILENAME)),
+        ParseCacheMode::Dir(dir) => check_outside(dir.join(PARSE_CACHE_FILENAME)),
         ParseCacheMode::Default => {
-            if !cache_enabled(false) {
-                return None;
-            }
+            if !cache_enabled(false) { return None; }
             if let Ok(raw) = env::var("BIRKIN_PARSE_CACHE_DIR") {
                 let trimmed = raw.trim();
+                if !trimmed.is_empty() { return check_outside(PathBuf::from(trimmed).join(PARSE_CACHE_FILENAME)); }
+            }
+            let enclosing = worktree_root.as_deref().filter(|wt| resolved_root.starts_with(wt)).unwrap_or(&resolved_root);
+            let mut rel_key = PathBuf::from("parse").join(repo_slug(enclosing));
+            if resolved_root != enclosing {
+                let sub = rel_posix(&resolved_root, enclosing).unwrap_or_else(|| resolved_root.to_string_lossy().into_owned());
+                rel_key.push(&sha256_hex(sub.as_bytes())[..12]);
+            }
+            if let Ok(raw) = env::var("BIRKIN_CACHE_DIR") {
+                let trimmed = raw.trim();
                 if !trimmed.is_empty() {
-                    return Some(PathBuf::from(trimmed).join(PARSE_CACHE_FILENAME));
+                    return check_outside(normalize_abs_path(Path::new(trimmed)).join(&rel_key).join(PARSE_CACHE_FILENAME));
                 }
             }
-            if repo_root.join(PARSE_CACHE_REL_DIR).is_dir()
-                || !repo_root.join(".git").exists()
-                || gitignore_ignores_birkin_cache(repo_root)
-            {
-                Some(repo_root.join(PARSE_CACHE_REL_DIR).join(PARSE_CACHE_FILENAME))
-            } else {
-                Some(default_cache_dir().join("parse").join(repo_slug(repo_root)).join(PARSE_CACHE_FILENAME))
+            if has_env_home() {
+                if let Some(p) = check_outside(default_cache_dir().join(&rel_key).join(PARSE_CACHE_FILENAME)) {
+                    return Some(p);
+                }
             }
+            check_outside(env::temp_dir().join("birkin-cache").join(&rel_key).join(PARSE_CACHE_FILENAME))
         }
     }
 }
@@ -161,6 +198,7 @@ pub struct RustAstParseCache {
 impl RustAstParseCache {
     pub fn load(repo_root: &Path, mode: ParseCacheMode<'_>) -> Option<Self> {
         let path = resolve_parse_cache_path(repo_root, mode)?;
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) { return None; }
         let mut entries = BTreeMap::new();
         let mut had_invalid = false;
         if let Ok(raw) = fs::read_to_string(&path) {
@@ -216,100 +254,55 @@ impl RustAstParseCache {
 
 fn rel_posix(path: &Path, root: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
-    Some(
-        rel.components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+    Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
 fn find_crate_src_dir(file_path: &Path, repo_root: &Path) -> PathBuf {
     let mut cur = file_path.parent();
     while let Some(dir) = cur {
-        if dir.file_name().and_then(|n| n.to_str()) == Some("src") {
-            return dir.to_path_buf();
-        }
-        if dir == repo_root {
-            break;
-        }
+        if dir.file_name().and_then(|n| n.to_str()) == Some("src") { return dir.to_path_buf(); }
+        if dir == repo_root { break; }
         cur = dir.parent();
     }
     repo_root.join("src")
 }
 
 fn is_module_root_file(file_path: &Path) -> bool {
-    matches!(
-        file_path.file_name().and_then(|n| n.to_str()),
-        Some("mod.rs" | "lib.rs" | "main.rs")
-    )
+    matches!(file_path.file_name().and_then(|n| n.to_str()), Some("mod.rs" | "lib.rs" | "main.rs"))
 }
 
 fn resolve_rust_path(parts: &[&str], repo_root: &Path, base_dir: &Path) -> Option<String> {
-    if parts.is_empty() {
-        return None;
-    }
+    if parts.is_empty() { return None; }
     for len in (1..=parts.len()).rev() {
         let mut candidate = base_dir.to_path_buf();
-        for p in &parts[..len] {
-            candidate.push(p);
-        }
+        for p in &parts[..len] { candidate.push(p); }
         let rs_file = candidate.with_extension("rs");
-        if rs_file.is_file() {
-            return rel_posix(&rs_file, repo_root);
-        }
+        if rs_file.is_file() { return rel_posix(&rs_file, repo_root); }
         let mod_rs = candidate.join("mod.rs");
-        if mod_rs.is_file() {
-            return rel_posix(&mod_rs, repo_root);
-        }
+        if mod_rs.is_file() { return rel_posix(&mod_rs, repo_root); }
     }
     None
 }
 
-fn resolve_segments(
-    segments: &[String],
-    file_path: &Path,
-    repo_root: &Path,
-    crate_src: &Path,
-) -> Option<String> {
-    let parts: Vec<&str> = segments
-        .iter()
-        .map(String::as_str)
-        .filter(|s| !s.is_empty() && *s != "*")
-        .collect();
-    if parts.is_empty() {
-        return None;
-    }
+fn resolve_segments(segments: &[String], file_path: &Path, repo_root: &Path, crate_src: &Path) -> Option<String> {
+    let parts: Vec<&str> = segments.iter().map(String::as_str).filter(|s| !s.is_empty() && *s != "*").collect();
+    if parts.is_empty() { return None; }
     match parts[0] {
         "crate" if crate_src.is_dir() => resolve_rust_path(&parts[1..], repo_root, crate_src),
         "self" => {
-            let base = if is_module_root_file(file_path) {
-                file_path.parent().unwrap_or(repo_root).to_path_buf()
-            } else {
-                file_path.with_extension("")
-            };
+            let base = if is_module_root_file(file_path) { file_path.parent().unwrap_or(repo_root).to_path_buf() } else { file_path.with_extension("") };
             resolve_rust_path(&parts[1..], repo_root, &base)
         }
         "super" => {
             let mut ups = 0usize;
-            while ups < parts.len() && parts[ups] == "super" {
-                ups += 1;
-            }
-            if ups >= parts.len() {
-                return None;
-            }
+            while ups < parts.len() && parts[ups] == "super" { ups += 1; }
+            if ups >= parts.len() { return None; }
             let mut dir = file_path.parent().unwrap_or(repo_root).to_path_buf();
             // For `foo/bar.rs`, `super` is `foo/` (0 extra parent hops).
             // For `foo/mod.rs`, `super` is the parent of `foo/` (1 hop per `super`).
-            let extra_hops = if is_module_root_file(file_path) {
-                ups
-            } else {
-                ups.saturating_sub(1)
-            };
+            let extra_hops = if is_module_root_file(file_path) { ups } else { ups.saturating_sub(1) };
             for _ in 0..extra_hops {
-                if let Some(p) = dir.parent() {
-                    dir = p.to_path_buf();
-                }
+                if let Some(p) = dir.parent() { dir = p.to_path_buf(); }
             }
             resolve_rust_path(&parts[ups..], repo_root, &dir)
         }
@@ -318,15 +311,10 @@ fn resolve_segments(
 }
 
 fn is_crate_or_module_qualified(leading_colon: bool, segments: &[String]) -> bool {
-    if segments.len() < 2 {
-        return false;
-    }
-    if leading_colon {
-        return true;
-    }
+    if segments.len() < 2 { return false; }
+    if leading_colon { return true; }
     let first = segments[0].as_str();
-    matches!(first, "crate" | "super" | "self")
-        || first.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+    matches!(first, "crate" | "super" | "self") || first.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
 }
 
 struct RustAstVisitor {
@@ -446,11 +434,7 @@ impl RustAstVisitor {
 }
 
 fn is_colon_pair(a: &TokenTree, b: &TokenTree) -> bool {
-    matches!(
-        (a, b),
-        (TokenTree::Punct(pa), TokenTree::Punct(pb))
-            if pa.as_char() == ':' && pb.as_char() == ':' && pa.spacing() == Spacing::Joint
-    )
+    matches!((a, b), (TokenTree::Punct(pa), TokenTree::Punct(pb)) if pa.as_char() == ':' && pb.as_char() == ':' && pa.spacing() == Spacing::Joint)
 }
 
 impl<'ast> Visit<'ast> for RustAstVisitor {
@@ -587,9 +571,7 @@ pub fn extract_rust_ast_imports_cached(
 
 /// Extract Rust imports and qualified module/crate references via `syn` AST parsing.
 pub fn extract_rust_ast_imports(file_path: &Path, repo_root: &Path) -> Vec<RustImportHit> {
-    let Ok(text) = fs::read_to_string(file_path) else {
-        return Vec::new();
-    };
+    let Ok(text) = fs::read_to_string(file_path) else { return Vec::new(); };
     let rel = rel_posix(file_path, repo_root).unwrap_or_default();
     extract_rust_ast_imports_cached(file_path, repo_root, &rel, &text, None).0
 }
