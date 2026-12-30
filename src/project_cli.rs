@@ -237,14 +237,26 @@ pub fn handle_check(
         }
     };
 
-    let mut findings = Vec::new();
-    let (sensor_findings, checked) = run_project_sensors(&repo_root, &spec, files);
+    let ((sensor_findings, checked), protected_findings, guide_findings) = std::thread::scope(|s| {
+        let h_sensors = s.spawn(|| run_project_sensors(&repo_root, &spec, files));
+        let h_guard = s.spawn(|| crate::gate_guard::check_protected_paths(&repo_root, &spec));
+        let guide_findings = if files.is_none() && !no_guides {
+            audit_guides(&repo_root, &spec, None)
+        } else {
+            Vec::new()
+        };
+        (
+            h_sensors.join().unwrap(),
+            h_guard.join().unwrap(),
+            guide_findings,
+        )
+    });
+    let mut findings = Vec::with_capacity(
+        sensor_findings.len() + protected_findings.len() + guide_findings.len(),
+    );
     findings.extend(sensor_findings);
-    findings.extend(crate::gate_guard::check_protected_paths(&repo_root, &spec));
-
-    if files.is_none() && !no_guides {
-        findings.extend(audit_guides(&repo_root, &spec, None));
-    }
+    findings.extend(protected_findings);
+    findings.extend(guide_findings);
 
     let mut verify_results = Vec::new();
     if run_verify {

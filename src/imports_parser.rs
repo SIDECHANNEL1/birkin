@@ -2,9 +2,11 @@
 //!
 //! Supports Python, Go, Rust, Lean 4, and TypeScript/JavaScript natively with zero external runtimes.
 
+use crate::rust_ast_imports::{CachedRustFileEntry, RustAstParseCache};
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportEdge {
@@ -138,12 +140,17 @@ fn resolve_python_module(module: &str, repo_root: &Path, roots: &[PathBuf]) -> O
 
 /// Extract Python `import` and `from ... import` edges, skipping triple-quoted strings and comments.
 pub fn extract_python_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportEdge> {
-    let Some(rel) = rel_posix(file_path, repo_root) else {
+    let (Some(rel), Ok(source)) = (rel_posix(file_path, repo_root), fs::read_to_string(file_path)) else {
         return Vec::new();
     };
-    let Ok(source) = fs::read_to_string(file_path) else {
-        return Vec::new();
-    };
+    extract_python_imports_from_str(file_path, repo_root, &rel, &source)
+}
+
+fn extract_python_imports_from_str(file_path: &Path, repo_root: &Path, rel: &str, source: &str) -> Vec<ImportEdge> {
+    static IMPORT_RE: OnceLock<Regex> = OnceLock::new();
+    static FROM_RE: OnceLock<Regex> = OnceLock::new();
+    let import_re = IMPORT_RE.get_or_init(|| Regex::new(r"^\s*import\s+(.+)$").unwrap());
+    let from_re = FROM_RE.get_or_init(|| Regex::new(r"^\s*from\s+(\.*(?:[A-Za-z_][A-Za-z0-9_.]*)?)\s+import\s+(.+)$").unwrap());
     let roots = python_roots(repo_root);
     let mut cur_pkg_parts: Vec<String> = Vec::new();
     for root in &roots {
@@ -160,8 +167,6 @@ pub fn extract_python_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportE
         }
     }
 
-    let import_re = Regex::new(r"^\s*import\s+(.+)$").unwrap();
-    let from_re = Regex::new(r"^\s*from\s+(\.*(?:[A-Za-z_][A-Za-z0-9_.]*)?)\s+import\s+(.+)$").unwrap();
     let mut edges = Vec::new();
     let mut in_triple: Option<&str> = None;
     let lines: Vec<&str> = source.lines().collect();
@@ -206,7 +211,7 @@ pub fn extract_python_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportE
                     continue;
                 }
                 let resolved = resolve_python_module(mod_name, repo_root, &roots);
-                edges.push(ImportEdge::new(&rel, line_no, mod_name, resolved));
+                edges.push(ImportEdge::new(rel, line_no, mod_name, resolved));
             }
             idx += 1;
             continue;
@@ -262,13 +267,13 @@ pub fn extract_python_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportE
                 };
                 if let Some(res_sub) = resolve_python_module(&candidate, repo_root, &roots) {
                     let raw = if raw_mod.is_empty() { (*sym).to_string() } else { format!("{raw_mod}.{sym}") };
-                    edges.push(ImportEdge::new(&rel, line_no, raw, Some(res_sub)));
+                    edges.push(ImportEdge::new(rel, line_no, raw, Some(res_sub)));
                     emitted = true;
                 }
             }
             if !emitted && !full_mod.is_empty() {
                 let resolved = resolve_python_module(&full_mod, repo_root, &roots);
-                edges.push(ImportEdge::new(&rel, line_no, raw_mod, resolved));
+                edges.push(ImportEdge::new(rel, line_no, raw_mod, resolved));
             }
         }
         idx += 1;
@@ -292,17 +297,20 @@ fn resolve_go_import(pkg: &str, go_module: Option<&str>, repo_root: &Path) -> Op
     None
 }
 
-pub fn extract_go_imports(
-    file_path: &Path,
-    repo_root: &Path,
-    go_module: Option<&str>,
-) -> Vec<ImportEdge> {
-    let Some(rel) = rel_posix(file_path, repo_root) else {
+pub fn extract_go_imports(file_path: &Path, repo_root: &Path, go_module: Option<&str>) -> Vec<ImportEdge> {
+    let (Some(rel), Ok(text)) = (rel_posix(file_path, repo_root), fs::read_to_string(file_path)) else {
         return Vec::new();
     };
-    let Ok(text) = fs::read_to_string(file_path) else {
-        return Vec::new();
-    };
+    extract_go_imports_from_str(repo_root, &rel, &text, go_module)
+}
+
+fn extract_go_imports_from_str(repo_root: &Path, rel: &str, text: &str, go_module: Option<&str>) -> Vec<ImportEdge> {
+    static SINGLE_RE: OnceLock<Regex> = OnceLock::new();
+    static BLOCK_START_RE: OnceLock<Regex> = OnceLock::new();
+    static BLOCK_ITEM_RE: OnceLock<Regex> = OnceLock::new();
+    let single_re = SINGLE_RE.get_or_init(|| Regex::new(r#"^\s*import\s+(?:[A-Za-z0-9_.]+\s+)?"([^"]+)""#).unwrap());
+    let block_start_re = BLOCK_START_RE.get_or_init(|| Regex::new(r"^\s*import\s*\(\s*$").unwrap());
+    let block_item_re = BLOCK_ITEM_RE.get_or_init(|| Regex::new(r#"^\s*(?:[A-Za-z0-9_.]+\s+)?"([^"]+)""#).unwrap());
     let detected;
     let effective_mod = match go_module {
         Some(m) => Some(m),
@@ -311,10 +319,7 @@ pub fn extract_go_imports(
             detected.as_deref()
         }
     };
-    let cleaned = strip_c_comments(&text);
-    let single_re = Regex::new(r#"^\s*import\s+(?:[A-Za-z0-9_.]+\s+)?"([^"]+)""#).unwrap();
-    let block_start_re = Regex::new(r"^\s*import\s*\(\s*$").unwrap();
-    let block_item_re = Regex::new(r#"^\s*(?:[A-Za-z0-9_.]+\s+)?"([^"]+)""#).unwrap();
+    let cleaned = strip_c_comments(text);
 
     let mut edges = Vec::new();
     let mut in_block = false;
@@ -328,7 +333,7 @@ pub fn extract_go_imports(
             }
             if let Some(caps) = single_re.captures(line) {
                 let pkg = &caps[1];
-                edges.push(ImportEdge::new(&rel, line_no, pkg, resolve_go_import(pkg, effective_mod, repo_root)));
+                edges.push(ImportEdge::new(rel, line_no, pkg, resolve_go_import(pkg, effective_mod, repo_root)));
             }
         } else {
             if stripped.starts_with(')') {
@@ -337,7 +342,7 @@ pub fn extract_go_imports(
             }
             if let Some(caps) = block_item_re.captures(line) {
                 let pkg = &caps[1];
-                edges.push(ImportEdge::new(&rel, line_no, pkg, resolve_go_import(pkg, effective_mod, repo_root)));
+                edges.push(ImportEdge::new(rel, line_no, pkg, resolve_go_import(pkg, effective_mod, repo_root)));
             }
         }
     }
@@ -395,17 +400,21 @@ fn resolve_ts_import(specifier: &str, file_path: &Path, repo_root: &Path) -> Opt
 }
 
 pub fn extract_ts_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportEdge> {
-    let Some(rel) = rel_posix(file_path, repo_root) else {
+    let (Some(rel), Ok(text)) = (rel_posix(file_path, repo_root), fs::read_to_string(file_path)) else {
         return Vec::new();
     };
-    let Ok(text) = fs::read_to_string(file_path) else {
-        return Vec::new();
-    };
-    let cleaned = strip_c_comments(&text);
-    let ts_re = Regex::new(
-        r#"(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)|require\(\s*['"]([^'"]+)['"]\s*\)"#,
-    )
-    .unwrap();
+    extract_ts_imports_from_str(file_path, repo_root, &rel, &text)
+}
+
+fn extract_ts_imports_from_str(file_path: &Path, repo_root: &Path, rel: &str, text: &str) -> Vec<ImportEdge> {
+    static TS_RE: OnceLock<Regex> = OnceLock::new();
+    let ts_re = TS_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)|require\(\s*['"]([^'"]+)['"]\s*\)"#,
+        )
+        .unwrap()
+    });
+    let cleaned = strip_c_comments(text);
 
     let mut edges = Vec::new();
     for caps in ts_re.captures_iter(&cleaned) {
@@ -421,7 +430,7 @@ pub fn extract_ts_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportEdge>
         }
         let line_no = cleaned[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
         let resolved = resolve_ts_import(specifier, file_path, repo_root);
-        edges.push(ImportEdge::new(&rel, line_no, specifier, resolved));
+        edges.push(ImportEdge::new(rel, line_no, specifier, resolved));
     }
     edges
 }
@@ -487,20 +496,54 @@ pub fn extract_lean_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportEdg
     let (Some(rel), Ok(text)) = (rel_posix(file_path, repo_root), fs::read_to_string(file_path)) else {
         return Vec::new();
     };
-    let cleaned = strip_lean_comments(&text);
-    let imp_re = Regex::new(
-        r"^\s*(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?([A-Za-z_][A-Za-z0-9_'.]*)",
-    )
-    .unwrap();
+    extract_lean_imports_from_str(file_path, repo_root, &rel, &text)
+}
+
+fn extract_lean_imports_from_str(file_path: &Path, repo_root: &Path, rel: &str, text: &str) -> Vec<ImportEdge> {
+    static IMP_RE: OnceLock<Regex> = OnceLock::new();
+    let imp_re = IMP_RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?([A-Za-z_][A-Za-z0-9_'.]*)").unwrap()
+    });
+    let cleaned = strip_lean_comments(text);
     cleaned
         .lines()
         .enumerate()
         .filter_map(|(idx, line)| {
             let module = imp_re.captures(line)?[1].to_string();
             let resolved = resolve_lean_import(&module, file_path, repo_root);
-            Some(ImportEdge::new(&rel, idx + 1, module, resolved))
+            Some(ImportEdge::new(rel, idx + 1, module, resolved))
         })
         .collect()
+}
+
+/// Extract imports using already-loaded file text and an optional Rust AST parse cache.
+pub fn extract_imports_for_file_with_content(
+    file_path: &Path,
+    repo_root: &Path,
+    rel_path: &str,
+    content: &str,
+    go_module: Option<&str>,
+    rust_cache: Option<&RustAstParseCache>,
+) -> (Vec<ImportEdge>, Option<CachedRustFileEntry>) {
+    let ext = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| format!(".{}", s.to_lowercase()))
+        .unwrap_or_default();
+    match ext.as_str() {
+        ".py" => (extract_python_imports_from_str(file_path, repo_root, rel_path, content), None),
+        ".go" => (extract_go_imports_from_str(repo_root, rel_path, content, go_module), None),
+        ".rs" => {
+            let (hits, entry, _) = crate::rust_ast_imports::extract_rust_ast_imports_cached(
+                file_path, repo_root, rel_path, content, rust_cache,
+            );
+            let edges = hits.into_iter().map(|h| ImportEdge::new(rel_path, h.line, h.raw, h.resolved_path)).collect();
+            (edges, entry)
+        }
+        ".lean" => (extract_lean_imports_from_str(file_path, repo_root, rel_path, content), None),
+        s if TS_EXTENSIONS.contains(&s) => (extract_ts_imports_from_str(file_path, repo_root, rel_path, content), None),
+        _ => (Vec::new(), None),
+    }
 }
 
 /// Dispatch import extraction by file suffix.

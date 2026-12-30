@@ -430,3 +430,59 @@ fn plan_allowed_paths_detects_intermediate_directory_overlap() {
     let globs_sib = vec!["tests/unit_extra/expected.json".to_string()];
     assert!(validate_plan_document_with_protected_paths(&make_plan(vec!["tests/unit/"], vec!["Keep minimal."]), &globs_sib).valid);
 }
+
+#[test]
+fn subdir_project_enforces_protected_paths_with_diff_relative_enabled() {
+    let base_cfg = make_config(Some(BASE_GLOBS));
+    let repo = HardeningRepo::new(&base_cfg, Some("pkg"));
+    repo.git(&["config", "diff.relative", "true"]);
+    let pkg_dir = repo.root.join("pkg");
+    let other_dir = repo.root.join("other/.birkin");
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::write(other_dir.join("config.yaml"), "external: 1\n").unwrap();
+    repo.git(&["add", "other/.birkin/config.yaml"]);
+    repo.git(&["commit", "-qm", "chore: add external config"]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["checkout", "-qb", "feature/subdir-relative"]);
+
+    // 1. External .birkin/config.yaml changes remain ignored in pkg/.
+    fs::write(other_dir.join("config.yaml"), "external: 2\n").unwrap();
+    repo.git(&["add", "other/.birkin/config.yaml"]);
+    repo.git(&["commit", "-qm", "chore: update external config"]);
+    assert_eq!(repo.check_json_in(&pkg_dir, 0)["status"], "PASS");
+
+    // 2. Committed edit inside pkg/.birkin/config.yaml without trailer is caught via --no-relative log.
+    fs::write(pkg_dir.join(".birkin/config.yaml"), format!("{base_cfg}# subdir relative edit\n")).unwrap();
+    repo.git(&["add", "pkg/.birkin/config.yaml"]);
+    repo.git(&["commit", "-qm", "chore: edit pkg config"]);
+    let v = repo.check_json_in(&pkg_dir, 1);
+    assert!(v["findings"].as_array().unwrap().iter().any(|f| {
+        f["rule"] == "PROTECTED_PATH_MODIFIED"
+            && f["file"] == ".birkin/config.yaml"
+            && f["details"]["source"] == "commit"
+    }));
+
+    // 3. Amending with a valid trailer passes.
+    repo.git(&["commit", "--amend", "-qm", &format!("chore: edit pkg config\n\n{VALID_TRAILER}")]);
+    assert_eq!(repo.check_json_in(&pkg_dir, 0)["status"], "PASS");
+
+    // 4. Net-diff revert via merge -s ours is caught via --no-relative diff.
+    repo.git(&["checkout", "-q", "main"]);
+    fs::write(pkg_dir.join(".github/workflows/ci.yml"), "name: CI\non: [push, pull_request]\n").unwrap();
+    repo.git(&["add", "pkg/.github/workflows/ci.yml"]);
+    repo.git(&["commit", "-qm", "ci: trigger on pull_request in pkg"]);
+    repo.git(&["push", "-q", "origin", "main"]);
+
+    repo.git(&["checkout", "-q", "feature/subdir-relative"]);
+    fs::write(pkg_dir.join("src/lib.rs"), "pub fn value() -> u32 { 42 }\n").unwrap();
+    repo.git(&["add", "pkg/src/lib.rs"]);
+    repo.git(&["commit", "-qm", &format!("feat: unrelated pkg change\n\n{VALID_TRAILER}")]);
+    repo.git(&["merge", "-s", "ours", "-qm", "Merge origin/main (ours)", "origin/main"]);
+
+    let v = repo.check_json_in(&pkg_dir, 1);
+    assert!(v["findings"].as_array().unwrap().iter().any(|f| {
+        f["rule"] == "PROTECTED_PATH_MODIFIED"
+            && f["file"] == ".github/workflows/ci.yml"
+            && f["details"]["source"] == "net_diff"
+    }));
+}

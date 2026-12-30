@@ -26,53 +26,78 @@ struct CommitChanges {
     paths: Vec<String>,
 }
 
+fn parse_batched_log(
+    bytes: &[u8],
+    project_prefix: &str,
+    trailer_cache: &mut BTreeMap<String, TrailerStatus>,
+    findings: &mut Vec<ProjectFinding>,
+) -> Vec<CommitChanges> {
+    let mut commits = Vec::new();
+    let (mut i, n) = (0usize, bytes.len());
+    while i < n {
+        if bytes[i] != 0 {
+            findings.push(guard_error_finding("Unexpected framing in batched git log output.".into()));
+            break;
+        }
+        i += 1;
+        let Some(sha_end) = bytes[i..].iter().position(|&b| b == 0).map(|o| i + o) else {
+            findings.push(guard_error_finding("Truncated SHA in batched git log output.".into()));
+            break;
+        };
+        let sha = String::from_utf8_lossy(&bytes[i..sha_end]).to_string();
+        i = sha_end + 1;
+        let Some(body_end) = bytes[i..].iter().position(|&b| b == 0).map(|o| i + o) else {
+            findings.push(guard_error_finding("Truncated body in batched git log output.".into()));
+            break;
+        };
+        trailer_cache.insert(sha.clone(), parse_gate_change_justification(&String::from_utf8_lossy(&bytes[i..body_end])));
+        i = body_end + 1;
+        if i >= n || bytes[i] != 0 {
+            findings.push(guard_error_finding("Missing terminator in batched git log output.".into()));
+            break;
+        }
+        i += 1;
+        let mut paths = Vec::new();
+        if i < n && bytes[i] == b'\n' {
+            i += 1;
+            while i < n && bytes[i] != 0 {
+                let Some(p_end) = bytes[i..].iter().position(|&b| b == 0).map(|o| i + o) else {
+                    findings.push(guard_error_finding("Truncated path in batched git log output.".into()));
+                    i = n;
+                    break;
+                };
+                match git_path(&bytes[i..p_end]) {
+                    Ok(p) => if let Some(rel) = strip_project_prefix(&p, project_prefix) { paths.push(rel); },
+                    Err(err) => findings.push(guard_error_finding(err)),
+                }
+                i = p_end + 1;
+            }
+        }
+        commits.push(CommitChanges { sha, paths });
+    }
+    commits
+}
+
 fn list_non_merge_commits(
     repo_root: &Path,
     base_sha: &str,
     project_prefix: &str,
-    findings: &mut Vec<ProjectFinding>,
-) -> Vec<CommitChanges> {
+) -> (Vec<CommitChanges>, BTreeMap<String, TrailerStatus>, Vec<ProjectFinding>) {
     let range = format!("{base_sha}..HEAD");
-    let rev_out = match run_git(repo_root, &["rev-list", "--no-merges", &range]) {
+    let (mut trailer_cache, mut findings) = (BTreeMap::new(), Vec::new());
+    let log_out = match run_git(repo_root, &["log", "--no-merges", "--no-renames", "--no-relative", "--name-only", "-z", "--format=tformat:%x00%H%x00%B%x00", &range]) {
         Ok(out) if out.status.success() => out,
         Ok(out) => {
-            findings.push(guard_error_finding(format!(
-                "Failed listing commits in {range}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-            return Vec::new();
+            findings.push(guard_error_finding(format!("Failed listing commits in {range}: {}", String::from_utf8_lossy(&out.stderr).trim())));
+            return (Vec::new(), trailer_cache, findings);
         }
         Err(err) => {
             findings.push(guard_error_finding(err));
-            return Vec::new();
+            return (Vec::new(), trailer_cache, findings);
         }
     };
-
-    let mut commits = Vec::new();
-    for raw_sha in String::from_utf8_lossy(&rev_out.stdout).lines() {
-        let sha = raw_sha.trim();
-        if sha.is_empty() {
-            continue;
-        }
-        let args = ["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "--root", "-z", sha];
-        let diff_out = match run_git(repo_root, &args) {
-            Ok(out) if out.status.success() => out,
-            Ok(out) => {
-                findings.push(guard_error_finding(format!(
-                    "Failed inspecting commit {sha}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-                continue;
-            }
-            Err(err) => {
-                findings.push(guard_error_finding(err));
-                continue;
-            }
-        };
-        let paths = parse_nul_project_paths(&diff_out.stdout, project_prefix, findings);
-        commits.push(CommitChanges { sha: sha.to_string(), paths });
-    }
-    commits
+    let commits = parse_batched_log(&log_out.stdout, project_prefix, &mut trailer_cache, &mut findings);
+    (commits, trailer_cache, findings)
 }
 
 fn read_commit_trailer(
@@ -198,11 +223,13 @@ fn check_protected_list_reduction(
     dedup_globs(&effective)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_commits_and_net_diff(
     repo_root: &Path,
     project_prefix: &str,
     base_sha: &str,
     commits: &[CommitChanges],
+    net_diff_res: Result<std::process::Output, String>,
     protected_paths: &[String],
     trailer_cache: &mut BTreeMap<String, TrailerStatus>,
     findings: &mut Vec<ProjectFinding>,
@@ -255,7 +282,7 @@ fn check_commits_and_net_diff(
     }
 
     let range = format!("{base_sha}..HEAD");
-    let net_out = match run_git(repo_root, &["diff", "--name-only", "--no-renames", "-z", &range]) {
+    let net_out = match net_diff_res {
         Ok(out) if out.status.success() => out,
         Ok(out) => {
             findings.push(guard_error_finding(format!(
@@ -304,12 +331,12 @@ fn check_commits_and_net_diff(
 }
 
 fn check_working_tree(
-    repo_root: &Path,
+    status_res: Result<std::process::Output, String>,
     project_prefix: &str,
     protected_paths: &[String],
     findings: &mut Vec<ProjectFinding>,
 ) {
-    let status_out = match run_git(repo_root, &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"]) {
+    let status_out = match status_res {
         Ok(out) if out.status.success() => out,
         Ok(out) => {
             findings.push(guard_error_finding(format!(
@@ -382,52 +409,15 @@ fn load_rev_globs(
     }
 }
 
-/// Audit non-merge commits since merge base with `origin/main` (falling back to `main`),
-/// the two-dot net diff `merge-base..HEAD`, base-list reductions (`PROTECTED_PATHS_REDUCED`),
-/// and the working tree for unapproved changes to `workflow.protected_paths`.
-pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<ProjectFinding> {
-    let mut findings = Vec::new();
-    let in_wt = run_git(repo_root, &["rev-parse", "--is-inside-work-tree"]);
-    match in_wt {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => {
-            if !spec.workflow.protected_paths.is_empty() {
-                findings.push(guard_error_finding(format!(
-                    "Cannot check workflow.protected_paths outside a Git work tree: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
+fn resolve_merge_base(repo_root: &Path) -> (bool, Option<&'static str>, MergeBaseState) {
+    if let Ok(out) = run_git(repo_root, &["merge-base", "origin/main", "HEAD"]) {
+        if out.status.success() {
+            let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !sha.is_empty() {
+                return (true, Some("origin/main"), MergeBaseState::Found(sha));
             }
-            return findings;
-        }
-        Err(err) => {
-            if !spec.workflow.protected_paths.is_empty() {
-                findings.push(guard_error_finding(err));
-            }
-            return findings;
         }
     }
-
-    let project_prefix = match run_git(repo_root, &["rev-parse", "--show-prefix"]) {
-        Ok(out) if out.status.success() => {
-            normalize_project_prefix(&String::from_utf8_lossy(&out.stdout))
-        }
-        Ok(out) => {
-            if !spec.workflow.protected_paths.is_empty() {
-                findings.push(guard_error_finding(format!(
-                    "Failed resolving project prefix via git rev-parse --show-prefix: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-            }
-            return findings;
-        }
-        Err(err) => {
-            if !spec.workflow.protected_paths.is_empty() {
-                findings.push(guard_error_finding(err));
-            }
-            return findings;
-        }
-    };
-
     let has_head = ref_exists(repo_root, "HEAD");
     let base_ref = if ref_exists(repo_root, "origin/main") {
         Some("origin/main")
@@ -436,7 +426,6 @@ pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<Projec
     } else {
         None
     };
-
     let merge_base = if !has_head {
         MergeBaseState::NoHead
     } else if let Some(target_ref) = base_ref {
@@ -455,27 +444,92 @@ pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<Projec
     } else {
         MergeBaseState::NoBaseRef
     };
+    (has_head, base_ref, merge_base)
+}
 
-    let base_spec_rev = match &merge_base {
-        MergeBaseState::Found(sha) => Some(sha.as_str()),
-        MergeBaseState::ShallowNoMergeBase(target_ref) => Some(*target_ref),
-        MergeBaseState::Error(_) => base_ref,
-        MergeBaseState::NoBaseRef => has_head.then_some("HEAD"),
-        MergeBaseState::NoHead => None,
+/// Audit non-merge commits since merge base with `origin/main` (falling back to `main`),
+/// the two-dot net diff `merge-base..HEAD`, base-list reductions (`PROTECTED_PATHS_REDUCED`),
+/// and the working tree for unapproved changes to `workflow.protected_paths`.
+pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<ProjectFinding> {
+    let mut findings = Vec::new();
+    let project_prefix = match run_git(repo_root, &["rev-parse", "--is-inside-work-tree", "--show-prefix"]) {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut lines = stdout.lines();
+            if lines.next().map(str::trim) != Some("true") {
+                if !spec.workflow.protected_paths.is_empty() {
+                    findings.push(guard_error_finding("Cannot check workflow.protected_paths outside a Git work tree.".into()));
+                }
+                return findings;
+            }
+            normalize_project_prefix(lines.next().unwrap_or(""))
+        }
+        Ok(out) => {
+            if !spec.workflow.protected_paths.is_empty() {
+                findings.push(guard_error_finding(format!("Cannot check workflow.protected_paths outside a Git work tree: {}", String::from_utf8_lossy(&out.stderr).trim())));
+            }
+            return findings;
+        }
+        Err(err) => {
+            if !spec.workflow.protected_paths.is_empty() { findings.push(guard_error_finding(err)); }
+            return findings;
+        }
     };
-    let (base_spec_file, base_protected) = load_rev_globs(repo_root, &project_prefix, base_spec_rev, &mut findings);
-    let (_, head_protected) = load_rev_globs(repo_root, &project_prefix, has_head.then_some("HEAD"), &mut findings);
+
+    let (status_res, (has_head, base_ref, merge_base), base_pair, head_pair, log_data, net_diff_res) = std::thread::scope(|scope| {
+        let status_handle = scope.spawn(|| run_git(repo_root, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "-uall"]));
+        let (has_head, base_ref, merge_base) = resolve_merge_base(repo_root);
+        let base_spec_rev = match &merge_base {
+            MergeBaseState::Found(sha) => Some(sha.as_str()),
+            MergeBaseState::ShallowNoMergeBase(target_ref) => Some(*target_ref),
+            MergeBaseState::Error(_) => base_ref,
+            MergeBaseState::NoBaseRef => has_head.then_some("HEAD"),
+            MergeBaseState::NoHead => None,
+        };
+        let head_handle = (has_head && base_spec_rev != Some("HEAD")).then(|| scope.spawn(|| {
+            let mut f = Vec::new();
+            (load_rev_globs(repo_root, &project_prefix, Some("HEAD"), &mut f), f)
+        }));
+        let (base_pair, log_data, net_diff_res) = match &merge_base {
+            MergeBaseState::Found(base_sha) => {
+                let sha_for_log = base_sha.clone();
+                let prefix_for_log = project_prefix.as_str();
+                let range = format!("{base_sha}..HEAD");
+                let log_handle = scope.spawn(move || list_non_merge_commits(repo_root, &sha_for_log, prefix_for_log));
+                let diff_handle = scope.spawn(move || run_git(repo_root, &["diff", "--name-only", "--no-renames", "--no-relative", "-z", &range]));
+                let mut f = Vec::new();
+                let bp = load_rev_globs(repo_root, &project_prefix, base_spec_rev, &mut f);
+                ((bp, f), Some(log_handle.join().unwrap()), Some(diff_handle.join().unwrap()))
+            }
+            _ => {
+                let mut f = Vec::new();
+                ((load_rev_globs(repo_root, &project_prefix, base_spec_rev, &mut f), f), None, None)
+            }
+        };
+        let head_pair = match head_handle {
+            Some(h) => h.join().unwrap(),
+            None if base_spec_rev == Some("HEAD") => (base_pair.0.clone(), Vec::new()),
+            None => ((".birkin/config.yaml".to_string(), Vec::new()), Vec::new()),
+        };
+        (status_handle.join().unwrap(), (has_head, base_ref, merge_base), base_pair, head_pair, log_data, net_diff_res)
+    });
+    let _ = (has_head, base_ref);
+
+    let ((base_spec_file, base_protected), base_findings) = base_pair;
+    let ((_, head_protected), head_findings) = head_pair;
+    findings.extend(base_findings);
+    findings.extend(head_findings);
     if spec.workflow.protected_paths.is_empty() && base_protected.is_empty() && head_protected.is_empty() {
         return findings;
     }
 
-    let non_merge_commits = match &merge_base {
-        MergeBaseState::Found(base_sha) => {
-            Some(list_non_merge_commits(repo_root, base_sha, &project_prefix, &mut findings))
+    let (non_merge_commits, mut trailer_cache) = match log_data {
+        Some((commits, cache, log_findings)) => {
+            findings.extend(log_findings);
+            (Some(commits), cache)
         }
-        _ => None,
+        None => (None, BTreeMap::new()),
     };
-    let mut trailer_cache = BTreeMap::new();
     let effective_globs = check_protected_list_reduction(
         repo_root,
         &project_prefix,
@@ -493,9 +547,9 @@ pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<Projec
 
     match &merge_base {
         MergeBaseState::Found(base_sha) => {
-            if let Some(ref commits) = non_merge_commits {
+            if let (Some(ref commits), Some(nd)) = (non_merge_commits, net_diff_res) {
                 check_commits_and_net_diff(
-                    repo_root, &project_prefix, base_sha, commits, &effective_globs, &mut trailer_cache, &mut findings,
+                    repo_root, &project_prefix, base_sha, commits, nd, &effective_globs, &mut trailer_cache, &mut findings,
                 );
             }
         }
@@ -513,6 +567,6 @@ pub fn check_protected_paths(repo_root: &Path, spec: &ProjectSpec) -> Vec<Projec
         MergeBaseState::NoHead => {}
     }
 
-    check_working_tree(repo_root, &project_prefix, &effective_globs, &mut findings);
+    check_working_tree(status_res, &project_prefix, &effective_globs, &mut findings);
     findings
 }

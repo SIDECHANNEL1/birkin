@@ -3,14 +3,18 @@
 //! Enforces architecture layer DAG acyclicity & boundaries, forbidden imports, file line budgets,
 //! secret leaks, debug leftovers, English-prose invariants, custom regex rules, and verify gates.
 
-use crate::glob::{fnmatch, matches_any};
-use crate::imports_parser::{detect_go_module, extract_imports_for_file};
-use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec};
-use regex::Regex;
+use crate::glob::{CompiledFnmatchSet, CompiledGlobSet};
+use crate::imports_parser::{detect_go_module, extract_imports_for_file_with_content};
+use crate::project_models::{ForbiddenImportRule, LayerSpec, ProjectFinding, ProjectSpec, RegexRule};
+use crate::rust_ast_imports::{CachedRustFileEntry, ParseCacheMode, RustAstParseCache};
+use regex::{Regex, RegexSet};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::thread;
 use walkdir::WalkDir;
 
 const CODE_EXTENSIONS: &[&str] = &[
@@ -31,8 +35,70 @@ fn rel_posix(path: &Path, root: &Path) -> Option<String> {
     )
 }
 
-fn layer_for_path<'a>(rel: &str, layers: &'a [LayerSpec]) -> Option<&'a LayerSpec> {
-    layers.iter().find(|l| matches_any(rel, &l.paths))
+fn is_birkin_cache_path(rel: &str) -> bool {
+    rel == ".birkin/cache" || rel.starts_with(".birkin/cache/") || rel.contains("/.birkin/cache/")
+}
+
+struct SecretPatterns {
+    set: RegexSet,
+    patterns: Vec<(&'static str, Regex)>,
+}
+
+fn secret_patterns() -> &'static SecretPatterns {
+    static SECRETS: OnceLock<SecretPatterns> = OnceLock::new();
+    SECRETS.get_or_init(|| {
+        let defs: [(&str, &str); 6] = [
+            ("PRIVATE_KEY_HEADER", r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
+            ("AWS_ACCESS_KEY", r"\bAKIA[0-9A-Z]{16}\b"),
+            ("GITHUB_PAT", r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b"),
+            ("ANTHROPIC_KEY", r"\bsk-ant-[A-Za-z0-9\-_]{20,}\b"),
+            ("OPENAI_KEY", r"\bsk-(?:proj-)?[A-Za-z0-9]{32,}\b"),
+            ("SLACK_TOKEN", r"\bxox[baprs]-[0-9]{10,}-[A-Za-z0-9\-]{10,}\b"),
+        ];
+        SecretPatterns {
+            set: RegexSet::new(defs.iter().map(|(_, p)| *p)).unwrap(),
+            patterns: defs.into_iter().map(|(l, p)| (l, Regex::new(p).unwrap())).collect(),
+        }
+    })
+}
+
+fn debug_regexes() -> &'static [Regex; 3] {
+    static DEBUG_RE: OnceLock<[Regex; 3]> = OnceLock::new();
+    DEBUG_RE.get_or_init(|| [
+        Regex::new(r"\b(?:breakpoint\(\)|pdb\.set_trace\(\))").unwrap(),
+        Regex::new(r"^\s*debugger\s*;?\s*$").unwrap(),
+        Regex::new(r"\bdbg!\s*\(").unwrap(),
+    ])
+}
+
+struct CompiledSensorSpec<'a> {
+    file_line_exemptions: CompiledGlobSet,
+    layers: Vec<(&'a LayerSpec, CompiledGlobSet)>,
+    forbidden_imports: Vec<(&'a ForbiddenImportRule, CompiledGlobSet, CompiledFnmatchSet)>,
+    secret_exempt_globs: CompiledGlobSet,
+    prose_exempt_globs: CompiledGlobSet,
+    custom_rules: Vec<(&'a RegexRule, CompiledGlobSet, CompiledGlobSet, Regex)>,
+}
+
+impl<'a> CompiledSensorSpec<'a> {
+    fn new(spec: &'a ProjectSpec) -> Self {
+        Self {
+            file_line_exemptions: CompiledGlobSet::new(&spec.architecture.file_line_exemptions),
+            layers: spec.architecture.layers.iter().map(|l| (l, CompiledGlobSet::new(&l.paths))).collect(),
+            forbidden_imports: spec.architecture.forbidden_imports.iter()
+                .map(|r| (r, CompiledGlobSet::new(&r.from_globs), CompiledFnmatchSet::new(&r.forbid_patterns)))
+                .collect(),
+            secret_exempt_globs: CompiledGlobSet::new(&spec.invariants.secret_exempt_globs),
+            prose_exempt_globs: CompiledGlobSet::new(&spec.invariants.prose_exempt_globs),
+            custom_rules: spec.invariants.custom_regex_rules.iter()
+                .filter_map(|r| Regex::new(&r.pattern).ok().map(|re| (r, CompiledGlobSet::new(&r.globs), CompiledGlobSet::new(&r.exclude_globs), re)))
+                .collect(),
+        }
+    }
+
+    fn layer_for_path(&self, rel: &str) -> Option<&'a LayerSpec> {
+        self.layers.iter().find(|(_, set)| set.is_match(rel)).map(|(l, _)| *l)
+    }
 }
 
 /// Check whether the declared layer dependency graph is a DAG (no directed cycles).
@@ -89,28 +155,16 @@ pub fn collect_target_files(
     files: Option<&[PathBuf]>,
 ) -> Vec<PathBuf> {
     let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let excludes = &spec.project.exclude_globs;
+    let exclude_set = CompiledGlobSet::new(&spec.project.exclude_globs);
 
     if let Some(explicit) = files {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
         for f in explicit {
-            let candidate = if f.is_absolute() {
-                f.clone()
-            } else {
-                resolved_root.join(f)
-            };
-            let canon = match fs::canonicalize(&candidate) {
-                Ok(c) if c.is_file() => c,
-                _ => continue,
-            };
-            let Some(rel) = rel_posix(&canon, &resolved_root) else {
-                continue;
-            };
-            if matches_any(&rel, excludes) {
-                continue;
-            }
-            if seen.insert(canon.clone()) {
+            let candidate = if f.is_absolute() { f.clone() } else { resolved_root.join(f) };
+            let Ok(canon) = fs::canonicalize(&candidate) else { continue };
+            if !canon.is_file() { continue; }
+            let Some(rel) = rel_posix(&canon, &resolved_root) else { continue };
+            if !is_birkin_cache_path(&rel) && !exclude_set.is_match(&rel) && seen.insert(canon.clone()) {
                 out.push(canon);
             }
         }
@@ -126,14 +180,15 @@ pub fn collect_target_files(
             if entry.depth() == 0 {
                 return true;
             }
-            let Some(rel) = rel_posix(entry.path(), &resolved_root) else {
+            let Some(rel) = rel_posix(entry.path(), &resolved_root) else { return false };
+            if is_birkin_cache_path(&rel) {
                 return false;
-            };
+            }
             if entry.file_type().is_dir() {
                 let probe = format!("{rel}/x");
-                return !matches_any(&rel, excludes) && !matches_any(&probe, excludes);
+                return !exclude_set.is_match(&rel) && !exclude_set.is_match(&probe);
             }
-            !matches_any(&rel, excludes)
+            !exclude_set.is_match(&rel)
         });
 
     for entry in walker.filter_map(Result::ok) {
@@ -170,16 +225,260 @@ fn has_cjk(s: &str) -> bool {
     })
 }
 
+struct FileScanResult {
+    checked_rel: Option<String>,
+    findings: Vec<ProjectFinding>,
+    cache_entry: Option<CachedRustFileEntry>,
+}
+
+fn scan_single_file(
+    path: &Path,
+    resolved_root: &Path,
+    spec: &ProjectSpec,
+    compiled: &CompiledSensorSpec<'_>,
+    go_mod: Option<&str>,
+    rust_cache: Option<&RustAstParseCache>,
+) -> FileScanResult {
+    let mut findings = Vec::new();
+    let Some(rel) = rel_posix(path, resolved_root) else {
+        return FileScanResult { checked_rel: None, findings, cache_entry: None };
+    };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| format!(".{}", s.to_lowercase()))
+        .unwrap_or_default();
+    let checked_rel = Some(rel.clone());
+
+    if !ext.is_empty() && !TEXT_EXTENSIONS.contains(&ext.as_str()) {
+        return FileScanResult { checked_rel, findings, cache_entry: None };
+    }
+    let Ok(raw_bytes) = fs::read(path) else {
+        return FileScanResult { checked_rel, findings, cache_entry: None };
+    };
+    let probe_len = raw_bytes.len().min(4096);
+    if raw_bytes[..probe_len].contains(&0u8) {
+        return FileScanResult { checked_rel, findings, cache_entry: None };
+    }
+    let text = String::from_utf8_lossy(&raw_bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let is_code = CODE_EXTENSIONS.contains(&ext.as_str());
+    let mut cache_entry = None;
+
+    // 1. File line budget (code files only)
+    if is_code
+        && lines.len() > spec.architecture.max_file_lines
+        && !compiled.file_line_exemptions.is_match(&rel)
+    {
+        findings.push(ProjectFinding {
+            rule: "ARCH_FILE_TOO_LARGE".into(),
+            category: "architecture".into(),
+            severity: "warning".into(),
+            file: Some(rel.clone()),
+            line: Some(lines.len()),
+            message: format!("{rel} has {} lines (budget: {}).", lines.len(), spec.architecture.max_file_lines),
+            remediation: format!(
+                "Split {rel} along cohesive responsibility boundaries or add a justified exemption in architecture.file_line_exemptions."
+            ),
+            details: BTreeMap::new(),
+        });
+    }
+
+    // 2. Architecture layer DAG & forbidden imports
+    if is_code && (!spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty()) {
+        let (edges, new_entry) =
+            extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache);
+        cache_entry = new_entry;
+        let src_layer = compiled.layer_for_path(&rel);
+        let matching_forbidden: Vec<_> = compiled
+            .forbidden_imports
+            .iter()
+            .filter(|(_, from_set, _)| from_set.is_match(&rel))
+            .collect();
+
+        for edge in edges {
+            if let (Some(sl), Some(ref resolved_dst)) = (src_layer, &edge.resolved_path) {
+                if let Some(dl) = compiled.layer_for_path(resolved_dst) {
+                    if dl.name != sl.name && !sl.allowed_dependencies.iter().any(|a| a == &dl.name) {
+                        let allowed = if sl.allowed_dependencies.is_empty() {
+                            "none".to_string()
+                        } else {
+                            sl.allowed_dependencies.join(", ")
+                        };
+                        let rem = if sl.remediation.is_empty() {
+                            format!(
+                                "Layer '{}' may only depend on: {allowed}. Move shared types to a lower layer.",
+                                sl.name
+                            )
+                        } else {
+                            sl.remediation.clone()
+                        };
+                        let mut details = BTreeMap::new();
+                        details.insert("source_layer".into(), json!(sl.name));
+                        details.insert("target_layer".into(), json!(dl.name));
+                        details.insert("target_file".into(), json!(resolved_dst));
+                        details.insert("import".into(), json!(edge.raw));
+                        findings.push(ProjectFinding {
+                            rule: "ARCH_LAYER_VIOLATION".into(),
+                            category: "architecture".into(),
+                            severity: "error".into(),
+                            file: Some(rel.clone()),
+                            line: Some(edge.line),
+                            message: format!(
+                                "Layer '{}' ({rel}) imports layer '{}' ({resolved_dst}) via `{}`.",
+                                sl.name, dl.name, edge.raw
+                            ),
+                            remediation: rem,
+                            details,
+                        });
+                    }
+                }
+            }
+
+            for (frule, _, forbid_set) in &matching_forbidden {
+                let target_matched = forbid_set.is_match(&edge.raw)
+                    || edge.resolved_path.as_deref().is_some_and(|rp| forbid_set.is_match(rp));
+                if target_matched {
+                    let mut details = BTreeMap::new();
+                    details.insert("rule_id".into(), json!(frule.id));
+                    details.insert("import".into(), json!(edge.raw));
+                    findings.push(ProjectFinding {
+                        rule: format!("ARCH_FORBIDDEN_IMPORT:{}", frule.id),
+                        category: "architecture".into(),
+                        severity: "error".into(),
+                        file: Some(rel.clone()),
+                        line: Some(edge.line),
+                        message: format!("{} (found import `{}`)", frule.message, edge.raw),
+                        remediation: frule.remediation.clone(),
+                        details,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Hardcoded secret scan
+    let secrets = secret_patterns();
+    if spec.invariants.forbid_secrets
+        && !compiled.secret_exempt_globs.is_match(&rel)
+        && secrets.set.is_match(&text)
+    {
+        for (idx, line) in lines.iter().enumerate() {
+            for (label, pat) in &secrets.patterns {
+                if pat.is_match(line) {
+                    let mut details = BTreeMap::new();
+                    details.insert("secret_type".into(), json!(label));
+                    findings.push(ProjectFinding {
+                        rule: format!("INVARIANT_SECRET_LEAK:{label}"),
+                        category: "invariant".into(),
+                        severity: "error".into(),
+                        file: Some(rel.clone()),
+                        line: Some(idx + 1),
+                        message: format!("Potential hardcoded secret ({label}) detected in {rel}:{}.", idx + 1),
+                        remediation: "Remove the secret immediately, rotate credentials if committed, and read from environment variables instead.".into(),
+                        details,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Debug leftovers
+    if spec.invariants.forbid_debug_leftovers {
+        let [py_re, js_re, rs_re] = debug_regexes();
+        let hit_spec = if ext == ".py" && (text.contains("breakpoint(") || text.contains("pdb.set_trace(")) {
+            Some(("PYTHON_BREAKPOINT", py_re))
+        } else if matches!(ext.as_str(), ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs") && text.contains("debugger") {
+            Some(("JS_DEBUGGER", js_re))
+        } else if ext == ".rs" && text.contains("dbg!") {
+            Some(("RUST_DBG_MACRO", rs_re))
+        } else {
+            None
+        };
+        if let Some((label, re)) = hit_spec {
+            for (idx, line) in lines.iter().enumerate() {
+                if re.is_match(line) {
+                    findings.push(ProjectFinding {
+                        rule: format!("INVARIANT_DEBUG_LEFTOVER:{label}"),
+                        category: "invariant".into(),
+                        severity: "error".into(),
+                        file: Some(rel.clone()),
+                        line: Some(idx + 1),
+                        message: format!("Debug leftover ({label}) in {rel}:{}.", idx + 1),
+                        remediation: "Remove debug breakpoints before committing.".into(),
+                        details: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 5. English-prose invariant
+    if spec.invariants.english_prose_only
+        && !text.is_ascii()
+        && !compiled.prose_exempt_globs.is_match(&rel)
+    {
+        let is_md = ext == ".md";
+        for (idx, line) in lines.iter().enumerate() {
+            if (is_md || is_comment_line(&ext, line)) && has_cjk(line) {
+                findings.push(ProjectFinding {
+                    rule: "INVARIANT_NON_ENGLISH_PROSE".into(),
+                    category: "invariant".into(),
+                    severity: "error".into(),
+                    file: Some(rel.clone()),
+                    line: Some(idx + 1),
+                    message: format!("Non-English prose detected in {rel}:{}.", idx + 1),
+                    remediation: "Keep repository documentation and inline comments in English (or exempt intentional multilingual test fixtures in invariants.prose_exempt_globs).".into(),
+                    details: BTreeMap::new(),
+                });
+                break;
+            }
+        }
+    }
+
+    // 6. Custom regex rules
+    for (rule, globs_set, exclude_set, pat) in &compiled.custom_rules {
+        if !globs_set.is_match(&rel) || exclude_set.is_match(&rel) {
+            continue;
+        }
+        for (idx, line) in lines.iter().enumerate() {
+            if pat.is_match(line) {
+                findings.push(ProjectFinding {
+                    rule: format!("CUSTOM_REGEX:{}", rule.id),
+                    category: "invariant".into(),
+                    severity: rule.severity.clone(),
+                    file: Some(rel.clone()),
+                    line: Some(idx + 1),
+                    message: rule.message.clone(),
+                    remediation: rule.remediation.clone(),
+                    details: BTreeMap::from([("rule_id".into(), json!(rule.id))]),
+                });
+            }
+        }
+    }
+
+    FileScanResult { checked_rel, findings, cache_entry }
+}
+
 pub fn run_project_sensors(
     repo_root: &Path,
     spec: &ProjectSpec,
     files: Option<&[PathBuf]>,
 ) -> (Vec<ProjectFinding>, Vec<String>) {
+    run_project_sensors_with_cache_mode(repo_root, spec, files, ParseCacheMode::Default)
+}
+
+pub fn run_project_sensors_with_cache_mode(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    files: Option<&[PathBuf]>,
+    cache_mode: ParseCacheMode<'_>,
+) -> (Vec<ProjectFinding>, Vec<String>) {
     let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let targets = collect_target_files(&resolved_root, spec, files);
-    let mut findings = Vec::new();
-    let mut checked_rel = Vec::new();
     let go_mod = detect_go_module(&resolved_root);
+    let compiled = CompiledSensorSpec::new(spec);
+    let mut findings = Vec::new();
 
     // 0. Formally required DAG acyclicity check on declared layers
     for cycle_edge in find_layer_dag_cycles(&spec.architecture.layers) {
@@ -195,270 +494,63 @@ pub fn run_project_sensors(
         });
     }
 
-    let secret_patterns: Vec<(&str, Regex)> = vec![
-        (
-            "PRIVATE_KEY_HEADER",
-            Regex::new(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----").unwrap(),
-        ),
-        ("AWS_ACCESS_KEY", Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap()),
-        (
-            "GITHUB_PAT",
-            Regex::new(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b").unwrap(),
-        ),
-        (
-            "ANTHROPIC_KEY",
-            Regex::new(r"\bsk-ant-[A-Za-z0-9\-_]{20,}\b").unwrap(),
-        ),
-        (
-            "OPENAI_KEY",
-            Regex::new(r"\bsk-(?:proj-)?[A-Za-z0-9]{32,}\b").unwrap(),
-        ),
-        (
-            "SLACK_TOKEN",
-            Regex::new(r"\bxox[baprs]-[0-9]{10,}-[A-Za-z0-9\-]{10,}\b").unwrap(),
-        ),
-    ];
+    let arch_active = !spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty();
+    let has_rust = targets.iter().any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("rs")));
+    let mut rust_cache = if arch_active && has_rust {
+        RustAstParseCache::load(&resolved_root, cache_mode)
+    } else {
+        None
+    };
 
-    let py_debug_re = Regex::new(r"\b(?:breakpoint\(\)|pdb\.set_trace\(\))").unwrap();
-    let js_debug_re = Regex::new(r"^\s*debugger\s*;?\s*$").unwrap();
-    let rs_debug_re = Regex::new(r"\bdbg!\s*\(").unwrap();
-
-    let compiled_custom: Vec<_> = spec
-        .invariants
-        .custom_regex_rules
-        .iter()
-        .filter_map(|r| Regex::new(&r.pattern).ok().map(|re| (r, re)))
-        .collect();
-
-    for path in targets {
-        let Some(rel) = rel_posix(&path, &resolved_root) else {
-            continue;
-        };
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| format!(".{}", s.to_lowercase()))
-            .unwrap_or_default();
-        checked_rel.push(rel.clone());
-
-        if !ext.is_empty() && !TEXT_EXTENSIONS.contains(&ext.as_str()) {
-            continue;
+    let worker_count = thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(targets.len().max(1));
+    let mut ordered_results: Vec<Option<FileScanResult>> = (0..targets.len()).map(|_| None).collect();
+    if worker_count <= 1 {
+        for (idx, path) in targets.iter().enumerate() {
+            ordered_results[idx] = Some(scan_single_file(path, &resolved_root, spec, &compiled, go_mod.as_deref(), rust_cache.as_ref()));
         }
-        let Ok(raw_bytes) = fs::read(&path) else {
-            continue;
-        };
-        let probe_len = raw_bytes.len().min(4096);
-        if raw_bytes[..probe_len].contains(&0u8) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&raw_bytes);
-        let lines: Vec<&str> = text.lines().collect();
-
-        // 1. File line budget (code files only)
-        if CODE_EXTENSIONS.contains(&ext.as_str())
-            && lines.len() > spec.architecture.max_file_lines
-            && !matches_any(&rel, &spec.architecture.file_line_exemptions)
-        {
-            findings.push(ProjectFinding {
-                rule: "ARCH_FILE_TOO_LARGE".into(),
-                category: "architecture".into(),
-                severity: "warning".into(),
-                file: Some(rel.clone()),
-                line: Some(lines.len()),
-                message: format!(
-                    "{rel} has {} lines (budget: {}).",
-                    lines.len(),
-                    spec.architecture.max_file_lines
-                ),
-                remediation: format!(
-                    "Split {rel} along cohesive responsibility boundaries or add a justified exemption in architecture.file_line_exemptions."
-                ),
-                details: BTreeMap::new(),
-            });
-        }
-
-        // 2. Architecture layer DAG & forbidden imports
-        if CODE_EXTENSIONS.contains(&ext.as_str())
-            && (!spec.architecture.layers.is_empty()
-                || !spec.architecture.forbidden_imports.is_empty())
-        {
-            let edges = extract_imports_for_file(&path, &resolved_root, go_mod.as_deref());
-            let src_layer = layer_for_path(&rel, &spec.architecture.layers);
-
-            for edge in edges {
-                if let (Some(sl), Some(ref resolved_dst)) = (src_layer, &edge.resolved_path) {
-                    if let Some(dl) = layer_for_path(resolved_dst, &spec.architecture.layers) {
-                        if dl.name != sl.name
-                            && !sl.allowed_dependencies.iter().any(|a| a == &dl.name)
-                        {
-                            let allowed = if sl.allowed_dependencies.is_empty() {
-                                "none".to_string()
-                            } else {
-                                sl.allowed_dependencies.join(", ")
-                            };
-                            let rem = if sl.remediation.is_empty() {
-                                format!(
-                                    "Layer '{}' may only depend on: {allowed}. Move shared types to a lower layer.",
-                                    sl.name
-                                )
-                            } else {
-                                sl.remediation.clone()
-                            };
-                            let mut details = BTreeMap::new();
-                            details.insert("source_layer".into(), json!(sl.name));
-                            details.insert("target_layer".into(), json!(dl.name));
-                            details.insert("target_file".into(), json!(resolved_dst));
-                            details.insert("import".into(), json!(edge.raw));
-                            findings.push(ProjectFinding {
-                                rule: "ARCH_LAYER_VIOLATION".into(),
-                                category: "architecture".into(),
-                                severity: "error".into(),
-                                file: Some(rel.clone()),
-                                line: Some(edge.line),
-                                message: format!(
-                                    "Layer '{}' ({rel}) imports layer '{}' ({resolved_dst}) via `{}`.",
-                                    sl.name, dl.name, edge.raw
-                                ),
-                                remediation: rem,
-                                details,
-                            });
+    } else {
+        let next_idx = AtomicUsize::new(0);
+        let cache_ref = rust_cache.as_ref();
+        let go_mod_ref = go_mod.as_deref();
+        let batches: Vec<Vec<(usize, FileScanResult)>> = thread::scope(|scope| {
+            let handles: Vec<_> = (0..worker_count)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= targets.len() {
+                                break;
+                            }
+                            let res = scan_single_file(&targets[idx], &resolved_root, spec, &compiled, go_mod_ref, cache_ref);
+                            local.push((idx, res));
                         }
-                    }
-                }
-
-                for frule in &spec.architecture.forbidden_imports {
-                    if !matches_any(&rel, &frule.from_globs) {
-                        continue;
-                    }
-                    let target_matched = frule.forbid_patterns.iter().any(|pat| {
-                        fnmatch(&edge.raw, pat)
-                            || edge
-                                .resolved_path
-                                .as_deref()
-                                .map(|rp| fnmatch(rp, pat))
-                                .unwrap_or(false)
-                    });
-                    if target_matched {
-                        let mut details = BTreeMap::new();
-                        details.insert("rule_id".into(), json!(frule.id));
-                        details.insert("import".into(), json!(edge.raw));
-                        findings.push(ProjectFinding {
-                            rule: format!("ARCH_FORBIDDEN_IMPORT:{}", frule.id),
-                            category: "architecture".into(),
-                            severity: "error".into(),
-                            file: Some(rel.clone()),
-                            line: Some(edge.line),
-                            message: format!("{} (found import `{}`)", frule.message, edge.raw),
-                            remediation: frule.remediation.clone(),
-                            details,
-                        });
-                    }
-                }
+                        local
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for batch in batches {
+            for (idx, res) in batch {
+                ordered_results[idx] = Some(res);
             }
         }
+    }
 
-        // 3. Hardcoded secret scan
-        if spec.invariants.forbid_secrets
-            && !matches_any(&rel, &spec.invariants.secret_exempt_globs)
-        {
-            for (idx, line) in lines.iter().enumerate() {
-                for (label, pat) in &secret_patterns {
-                    if pat.is_match(line) {
-                        let mut details = BTreeMap::new();
-                        details.insert("secret_type".into(), json!(label));
-                        findings.push(ProjectFinding {
-                            rule: format!("INVARIANT_SECRET_LEAK:{label}"),
-                            category: "invariant".into(),
-                            severity: "error".into(),
-                            file: Some(rel.clone()),
-                            line: Some(idx + 1),
-                            message: format!(
-                                "Potential hardcoded secret ({label}) detected in {rel}:{}.",
-                                idx + 1
-                            ),
-                            remediation: "Remove the secret immediately, rotate credentials if committed, and read from environment variables instead.".into(),
-                            details,
-                        });
-                    }
-                }
-            }
+    let mut checked_rel = Vec::with_capacity(targets.len());
+    let mut cache_updates = Vec::new();
+    for res in ordered_results.into_iter().flatten() {
+        if let Some(rel) = res.checked_rel {
+            checked_rel.push(rel);
         }
-
-        // 4. Debug leftovers
-        if spec.invariants.forbid_debug_leftovers {
-            for (idx, line) in lines.iter().enumerate() {
-                let hit = if ext == ".py" && py_debug_re.is_match(line) {
-                    Some("PYTHON_BREAKPOINT")
-                } else if matches!(
-                    ext.as_str(),
-                    ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs"
-                ) && js_debug_re.is_match(line)
-                {
-                    Some("JS_DEBUGGER")
-                } else if ext == ".rs" && rs_debug_re.is_match(line) {
-                    Some("RUST_DBG_MACRO")
-                } else {
-                    None
-                };
-                if let Some(label) = hit {
-                    findings.push(ProjectFinding {
-                        rule: format!("INVARIANT_DEBUG_LEFTOVER:{label}"),
-                        category: "invariant".into(),
-                        severity: "error".into(),
-                        file: Some(rel.clone()),
-                        line: Some(idx + 1),
-                        message: format!("Debug leftover ({label}) in {rel}:{}.", idx + 1),
-                        remediation: "Remove debug breakpoints before committing.".into(),
-                        details: BTreeMap::new(),
-                    });
-                }
-            }
+        findings.extend(res.findings);
+        if let Some(entry) = res.cache_entry {
+            cache_updates.push(entry);
         }
-
-        // 5. English-prose invariant
-        if spec.invariants.english_prose_only
-            && !matches_any(&rel, &spec.invariants.prose_exempt_globs)
-        {
-            let is_md = ext == ".md";
-            for (idx, line) in lines.iter().enumerate() {
-                if (is_md || is_comment_line(&ext, line)) && has_cjk(line) {
-                    findings.push(ProjectFinding {
-                        rule: "INVARIANT_NON_ENGLISH_PROSE".into(),
-                        category: "invariant".into(),
-                        severity: "error".into(),
-                        file: Some(rel.clone()),
-                        line: Some(idx + 1),
-                        message: format!("Non-English prose detected in {rel}:{}.", idx + 1),
-                        remediation: "Keep repository documentation and inline comments in English (or exempt intentional multilingual test fixtures in invariants.prose_exempt_globs).".into(),
-                        details: BTreeMap::new(),
-                    });
-                    break;
-                }
-            }
-        }
-
-        // 6. Custom regex rules
-        for (rule, pat) in &compiled_custom {
-            if !matches_any(&rel, &rule.globs) || matches_any(&rel, &rule.exclude_globs) {
-                continue;
-            }
-            for (idx, line) in lines.iter().enumerate() {
-                if pat.is_match(line) {
-                    let mut details = BTreeMap::new();
-                    details.insert("rule_id".into(), json!(rule.id));
-                    findings.push(ProjectFinding {
-                        rule: format!("CUSTOM_REGEX:{}", rule.id),
-                        category: "invariant".into(),
-                        severity: rule.severity.clone(),
-                        file: Some(rel.clone()),
-                        line: Some(idx + 1),
-                        message: rule.message.clone(),
-                        remediation: rule.remediation.clone(),
-                        details,
-                    });
-                }
-            }
-        }
+    }
+    if let Some(ref mut cache) = rust_cache {
+        cache.save_updates(cache_updates);
     }
 
     (findings, checked_rel)
