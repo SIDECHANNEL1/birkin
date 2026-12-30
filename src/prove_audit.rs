@@ -135,7 +135,7 @@ fn audit_single_theorem(
                 "Theorem '{thm}' depends on axiom(s) outside the allowed set: [{}].",
                 forbidden.join(", ")
             ),
-            remediation: "Remove `sorry`, `native_decide`, or custom `axiom` declarations so proofs rely only on allowed axioms, or record the axiom on an `assumed` surface with a reason in spec-coverage.yaml.".into(),
+            remediation: "Remove `sorry`, `native_decide`, or custom `axiom` declarations so proofs rely only on allowed axioms; for an external/non-source-declared axiom genuinely required by a surface, record it on an `assumed` surface with a reason in spec-coverage.yaml (source-declared `axiom`s remain blocked by PROOF_CUSTOM_AXIOM_DECL).".into(),
             details: BTreeMap::new(),
         });
     }
@@ -367,28 +367,29 @@ pub fn verify_lean_project_with_cache(
         && crate::prove_cache::cache_enabled(false)
         && effective_mem.is_none_or(|mb| mb >= 64);
     let lean_ver = allow_cache.then(|| crate::prove_cache::detect_lean_version_in(&dir)).flatten();
-    let snap_before = lean_ver.as_deref().and_then(|ver| {
-        crate::prove_cache::snapshot_lean_project_inputs(
-            &dir, &lp.modules, &lp.theorems,
-            spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
-            effective_mem.unwrap_or(0), ver,
-        )
-    });
+    let snapshot = || {
+        lean_ver.as_deref().and_then(|ver| {
+            crate::prove_cache::snapshot_lean_project_inputs(
+                &dir, &lp.modules, &lp.theorems,
+                spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
+                effective_mem.unwrap_or(0), ver,
+            )
+        })
+    };
+    let snap_before = snapshot();
     if let Some(ref before) = snap_before {
         if let Some(hit) = crate::prove_cache::lookup_proof_cache(&before.0) {
-            let snap_verify = lean_ver.as_deref().and_then(|ver| {
-                crate::prove_cache::snapshot_lean_project_inputs(
-                    &dir, &lp.modules, &lp.theorems,
-                    spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
-                    effective_mem.unwrap_or(0), ver,
-                )
-            });
-            if snap_verify.as_ref() == Some(before) {
+            if snapshot().as_ref() == Some(before) {
+                if !lp.theorems.is_empty() {
+                    audit_lean_project_axioms(&dir, &lp.theorems, &hit.axioms_audited, spec.proofs.require_standard_axioms_only, &mut findings);
+                }
                 axioms_out.extend(hit.axioms_audited);
                 theorems_out.extend(hit.theorems_proved);
-                return (EXIT_PASS, findings, json!({
-                    "name": lp.name, "dir": lp.dir, "status": "PASS", "cached": true,
-                    "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
+                let failed = findings.iter().any(|f| f.severity == "error");
+                let code = if failed { EXIT_STATIC } else { EXIT_PASS };
+                return (code, findings, json!({
+                    "name": lp.name, "dir": lp.dir, "status": if failed { "FAIL" } else { "PASS" },
+                    "cached": !failed, "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
                 }));
             }
         }
@@ -509,11 +510,7 @@ pub fn verify_lean_project_with_cache(
     }
     if code == EXIT_PASS {
         if let (Some(ref before), Some(ref ver)) = (&snap_before, &lean_ver) {
-            let snap_after = crate::prove_cache::snapshot_lean_project_inputs(
-                &dir, &lp.modules, &lp.theorems,
-                spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
-                effective_mem.unwrap_or(0), ver,
-            );
+            let snap_after = snapshot();
             if snap_after.as_ref() == Some(before) {
                 let proj_axioms: BTreeMap<String, Vec<String>> = lp
                     .theorems
