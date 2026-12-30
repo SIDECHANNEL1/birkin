@@ -199,7 +199,7 @@ surfaces:
   - name: Json
     lean_module: BirkinSpec.Json
     rust_counterpart: null
-    status: unproven
+    status: no_theorem
     axioms: []
     oracle_diff: null
     theorems_audited: 0
@@ -209,7 +209,7 @@ surfaces:
   - name: Kernel
     lean_module: BirkinSpec.Kernel
     rust_counterpart: src/lean_kernel.rs
-    status: unproven
+    status: no_theorem
     axioms: []
     oracle_diff: null
     theorems_audited: 0
@@ -296,7 +296,7 @@ surfaces:
   - name: Oracle
     lean_module: BirkinSpec.Oracle
     rust_counterpart: null
-    status: unproven
+    status: no_theorem
     axioms: []
     oracle_diff: tests/lean_oracle_diff.rs
     theorems_audited: 0
@@ -454,13 +454,31 @@ surfaces:
   - name: UnitConvergence
     lean_module: BirkinSpec.UnitConvergence
     rust_counterpart: src/unit_convergence.rs
-    status: unproven
+    status: proven
     axioms: []
     oracle_diff: null
-    theorems_audited: 0
-    theorems: []
+    theorems_audited: 18
+    theorems:
+      - BirkinSpec.unitAccepted_unbound_tree_false
+      - BirkinSpec.unitAccepted_undisclosed_def_false
+      - BirkinSpec.unitAccepted_unreplayed_false
+      - BirkinSpec.unitAccepted_claim_mismatch_false
+      - BirkinSpec.unitAccepted_scope_violation_false
+      - BirkinSpec.unitAccepted_dirty_mutation_false
+      - BirkinSpec.unitAccepted_infra_failure_false
+      - BirkinSpec.unitAccepted_zero_checks_false
+      - BirkinSpec.unitAccepted_failed_checks_false
+      - BirkinSpec.unitAccepted_budget_exceeded_false
+      - BirkinSpec.unitAccepted_missing_review_false
+      - BirkinSpec.unitNextAction_accept_iff
+      - BirkinSpec.unitNextAction_budget_exhausted_stops
+      - BirkinSpec.unitNextAction_repeated_sig_no_blind_retry
+      - BirkinSpec.unitNextAction_stall_no_blind_retry
+      - BirkinSpec.unitAccepted_check_set_changed_false
+      - BirkinSpec.unitNextAction_check_set_changed_no_blind_retry
+      - BirkinSpec.unitNextAction_claim_mismatch_no_blind_retry
     last_checked: 2026-12-16
-    notes: Defines 18 theorems in Lean, none of which are in the audited theorem list in .birkin/config.yaml.
+    notes: All 18 theorems added to .birkin/config.yaml and this map; exact observed axioms pending orchestrator `birkin prove` / `#print axioms` run.
   - name: VerificationSeparationContract
     lean_module: BirkinSpec.VerificationSeparationContract
     rust_counterpart: src/verification_separation.rs

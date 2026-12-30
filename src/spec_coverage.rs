@@ -20,6 +20,7 @@ pub enum SurfaceStatus {
     Proven,
     Assumed,
     Unproven,
+    NoTheorem,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +113,10 @@ fn coverage_finding(rule: &str, message: String, remediation: &str) -> ProjectFi
 /// Enforced invariants (all fail closed):
 /// - Every `assumed` surface carries a non-empty `reason`.
 /// - Non-`assumed` surfaces may not declare non-standard axioms.
+/// - A `no_theorem` surface may not list any theorems (and if `theorems_audited`
+///   is set, it must be `0`).
+/// - When `theorems_audited` is specified on a surface, it must equal the
+///   number of audited theorems listed for that surface.
 /// - Every entry in `allowed_axioms` beyond `STANDARD_AXIOMS` is claimed by at
 ///   least one valid `assumed` surface.
 /// - Every theorem in `expected` resolves to exactly one surface (neither
@@ -122,6 +127,7 @@ pub fn resolve_theorem_axioms(
     expected: &[String],
     findings: &mut Vec<ProjectFinding>,
 ) -> BTreeMap<String, BTreeSet<String>> {
+    let expected_set: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
     let mut claimed_by_assumed: BTreeSet<&str> = BTreeSet::new();
     let mut theorem_owners: BTreeMap<&str, Vec<&SurfaceCoverage>> = BTreeMap::new();
 
@@ -156,6 +162,34 @@ pub fn resolve_theorem_axioms(
             }
         }
 
+        if surface.status == SurfaceStatus::NoTheorem {
+            if !surface.theorems.is_empty() {
+                let listed: Vec<&str> = surface.theorems.iter().map(String::as_str).collect();
+                findings.push(coverage_finding(
+                    "PROOF_COVERAGE_NO_THEOREM_HAS_THEOREMS",
+                    format!(
+                        "Surface '{}' has status 'no_theorem' but lists theorem(s): [{}].",
+                        surface.name,
+                        listed.join(", ")
+                    ),
+                    "Remove entries from surfaces[].theorems or change status from 'no_theorem' to 'proven', 'assumed', or 'unproven'.",
+                ));
+            }
+            if let Some(declared) = surface.theorems_audited {
+                if declared != 0 {
+                    findings.push(coverage_finding(
+                        "PROOF_COVERAGE_THEOREM_COUNT_MISMATCH",
+                        format!(
+                            "Surface '{}' has status 'no_theorem' but declares theorems_audited={declared} (expected 0).",
+                            surface.name
+                        ),
+                        "Set theorems_audited to 0 for 'no_theorem' surfaces or change the surface status.",
+                    ));
+                }
+            }
+            continue;
+        }
+
         let mut seen_in_surface: BTreeSet<&str> = BTreeSet::new();
         for thm in &surface.theorems {
             let name = thm.trim();
@@ -177,6 +211,23 @@ pub fn resolve_theorem_axioms(
                         surface.name
                     ),
                     "List each theorem once under its owning surface.",
+                ));
+            }
+        }
+
+        if let Some(declared) = surface.theorems_audited {
+            let actual_audited = seen_in_surface
+                .iter()
+                .filter(|thm| expected_set.contains(*thm))
+                .count();
+            if declared != actual_audited {
+                findings.push(coverage_finding(
+                    "PROOF_COVERAGE_THEOREM_COUNT_MISMATCH",
+                    format!(
+                        "Surface '{}' declares theorems_audited={declared}, but {actual_audited} of its listed theorem(s) are audited.",
+                        surface.name
+                    ),
+                    "Update surfaces[].theorems_audited to match the number of audited theorems for this surface.",
                 ));
             }
         }
@@ -442,15 +493,56 @@ surfaces:
         let resolved = resolve_theorem_axioms(&cov, &lp.theorems, &mut findings);
         assert!(findings.is_empty(), "repo coverage findings: {findings:?}");
         assert_eq!(resolved.len(), lp.theorems.len());
+        let mut audited_sum = 0;
         for surface in &cov.surfaces {
             if let Some(count) = surface.theorems_audited {
-                assert_eq!(
-                    surface.theorems.len(),
-                    count,
-                    "surface {} theorem count mismatch",
-                    surface.name
-                );
+                assert_eq!(surface.theorems.len(), count, "surface {}", surface.name);
+                audited_sum += count;
             }
+        }
+        assert_eq!(audited_sum, lp.theorems.len());
+        let uc = cov.surfaces.iter().find(|s| s.name == "UnitConvergence").unwrap();
+        assert_eq!((uc.status, uc.theorems_audited, uc.theorems.len()), (SurfaceStatus::Proven, Some(18), 18));
+        for name in ["Json", "Kernel", "Oracle"] {
+            let s = cov.surfaces.iter().find(|s| s.name == name).unwrap();
+            assert_eq!((s.status, s.theorems_audited, s.theorems.is_empty()), (SurfaceStatus::NoTheorem, Some(0), true));
+        }
+    }
+
+    #[test]
+    fn no_theorem_surface_with_empty_theorems_succeeds() {
+        let cov = parse_ok("allowed_axioms: [propext]\nsurfaces:\n  - { name: H, status: no_theorem, axioms: [], theorems_audited: 0, theorems: [] }\n  - { name: P, status: proven, axioms: [propext], theorems_audited: 1, theorems: [Pkg.p] }\n");
+        assert_eq!(cov.surfaces[0].status, SurfaceStatus::NoTheorem);
+        let mut findings = Vec::new();
+        let resolved = resolve_theorem_axioms(&cov, &["Pkg.p".into()], &mut findings);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(resolved.len(), 1);
+    }
+
+    #[test]
+    fn no_theorem_surface_listing_theorem_fails_closed() {
+        let cov_a = parse_ok("allowed_axioms: [propext]\nsurfaces:\n  - { name: E, status: no_theorem, axioms: [], theorems_audited: 0, theorems: [Pkg.t] }\n");
+        let mut fa = Vec::new();
+        resolve_theorem_axioms(&cov_a, &["Pkg.t".into()], &mut fa);
+        assert!(fa.iter().any(|f| f.rule == "PROOF_COVERAGE_NO_THEOREM_HAS_THEOREMS" && f.message.contains("E") && f.message.contains("Pkg.t")), "{fa:?}");
+        assert!(fa.iter().any(|f| f.rule == "PROOF_COVERAGE_UNCLAIMED_THEOREM" && f.message.contains("Pkg.t")), "{fa:?}");
+        let cov_b = parse_ok("allowed_axioms: [propext]\nsurfaces:\n  - { name: H, status: no_theorem, axioms: [], theorems_audited: 0, theorems: [Pkg.extra] }\n  - { name: P, status: proven, axioms: [propext], theorems_audited: 1, theorems: [Pkg.ok] }\n");
+        let mut fb = Vec::new();
+        resolve_theorem_axioms(&cov_b, &["Pkg.ok".into()], &mut fb);
+        assert!(fb.iter().any(|f| f.rule == "PROOF_COVERAGE_NO_THEOREM_HAS_THEOREMS" && f.message.contains("H") && f.message.contains("Pkg.extra")), "{fb:?}");
+    }
+
+    #[test]
+    fn theorems_audited_mismatch_fails_closed() {
+        for (yaml, expected) in [
+            ("allowed_axioms: [propext]\nsurfaces:\n  - { name: A, status: proven, axioms: [propext], theorems_audited: 2, theorems: [Pkg.a] }\n", vec!["Pkg.a".into()]),
+            ("allowed_axioms: [propext]\nsurfaces:\n  - { name: B, status: no_theorem, axioms: [], theorems_audited: 1, theorems: [] }\n", vec![]),
+            ("allowed_axioms: [propext]\nsurfaces:\n  - { name: C, status: proven, axioms: [propext], theorems_audited: 2, theorems: [Pkg.a, Pkg.unaudited] }\n", vec!["Pkg.a".into()]),
+        ] {
+            let cov = parse_ok(yaml);
+            let mut findings = Vec::new();
+            resolve_theorem_axioms(&cov, &expected, &mut findings);
+            assert!(findings.iter().any(|f| f.rule == "PROOF_COVERAGE_THEOREM_COUNT_MISMATCH"), "{yaml}: {findings:?}");
         }
     }
 }
