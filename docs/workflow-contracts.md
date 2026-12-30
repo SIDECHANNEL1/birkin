@@ -110,4 +110,30 @@ Whenever an operational failure occurs in any client session, promote the lesson
 4. **Compress prose**: Remove duplicated natural-language instructions from client skill docs once the binary enforces the rule deterministically.
 5. **Sync and audit clients**: Roll out updated thin adapters with `birkin sync --apply --target-root <dir>` and enforce zero drift across clients with `birkin sync --check --target-root <dir> --json` (`EXIT_DRIFT = 4`).
 
+## 5. Drift Triage
+
+When a verification gate (`prove`, `check`, `lake build`, `cargo test`, or the oracle differential suite) fails, or a row in [lean/spec-coverage.yaml](../lean/spec-coverage.yaml) no longer matches the tree, classify the failure before fixing anything. Work in this order:
+
+1. **Run once, unchanged.** Run the failing gate exactly as CI runs it and record the command, the exit code, and the first error verbatim. No edits before this run exists.
+2. **Read the diff from `sync_commit`.** Diff the failing surface between the commit recorded in `lean/spec-coverage.yaml` and HEAD: the Lean module, its Rust counterpart, and the gate's own inputs (`.birkin/config.yaml`, fixtures, toolchain pins).
+3. **Classify from the diff.** Assign exactly one class from the table below, citing the diff hunk or audit line that proves it. If the evidence fits two classes, the one whose fix is smaller and closer to the failing line wins.
+4. **Fix from the code.** Change the spec or the implementation, whichever the class indicts. Never edit the gate's expected output, the coverage file's axioms, or a test's assertions to make the failure disappear.
+5. **Break the guarded target.** Temporarily reintroduce the failure the gate exists to catch and confirm the gate falls; remove the break and confirm green. A gate that cannot be made to fall is not evidence.
+6. **Commit separately.** Verification-asset updates (`lean/spec-coverage.yaml`, tests, fixtures) and product fixes (spec or implementation) land as separate commits, so either side can be reverted without the other.
+
+| Class | Meaning | Required evidence | Fix lands in |
+| --- | --- | --- | --- |
+| Spec drift | The Lean spec no longer states the intended contract: behaviour changed deliberately, or the spec was written against a contract that never shipped. | The diff shows a deliberate behaviour change (feature commit, docs update) on the Rust side while the spec stayed behind, or the spec contradicts the documented contract. | `lean/BirkinSpec/`, then the coverage map |
+| Implementation bug | The Rust implementation diverges from a spec that still states the intended contract. | The spec is unchanged across the diff window, and a differential/oracle case or a minimal reproduction fails against the implementation. | `src/` only |
+| Proof rot | A theorem statement is unchanged and still intended, but its proof no longer checks: tactic behaviour shifted, or a neighbouring module refactor moved what the proof stands on. | The diff touches proof scripts or their dependencies, not statements; the statement predates the break. | Proof scripts only; statements and axioms untouched |
+| Toolchain-caused | The failure depends on the toolchain, not the tree: it appears under a non-pinned Lean or Rust toolchain, or arrived with a pin change. | The same tree recorded passing under one toolchain and failing under the other, with both version strings noted. | The pin, or a toolchain-compatibility change; never the spec or the implementation's logic |
+
+### Worked example: d9a56db classified as an implementation bug
+
+Commit `d9a56db` ("fix(context): make git dir and guard target detection separator-agnostic", 2026-12-04) repaired the context-poison write guard. Running the triage order over it retroactively:
+
+- The guard's contract, stated by the Lean side (`BirkinSpec.ContextHygieneContract`: a poisoned write to a persistent context file is blocked) and by the guard's own intent, has no platform exception. The spec did not change in the fix commit: the diff touches only `src/hermes_context_guard.rs`, `src/hermes_plugin.rs`, and `tests/context_hygiene_and_plugin.rs`.
+- The implementation resolved the target's basename with host-platform path semantics, so a Windows-style path (`C:\Users\...\MEMORY.md`) parsed on a POSIX host kept its backslashes, matched nothing in the protected-file set, and bypassed the block. The fix splits on both separators, and the same commit adds the regression assertion ("a Windows-style path must be caught on any host").
+- Classification: **implementation bug**. The spec was right and stationary; the implementation diverged from it. Not spec drift (no deliberate behaviour change preceded it), not proof rot (no proof involved), not toolchain-caused (the pinned toolchains agree; the divergence was in path semantics, not in a compiler or kernel version).
+
 For top-level installation and CLI quickstart, see [README.md](../README.md).

@@ -4,15 +4,18 @@ use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::LeanProjectSpec;
 pub use crate::prove_cache::ProcResult;
+pub use crate::spec_coverage::STANDARD_AXIOMS;
+use crate::spec_coverage::{
+    load_spec_coverage, resolve_theorem_axioms, CoverageLoad, COVERAGE_FILENAME,
+};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
 use walkdir::WalkDir;
-
-pub const STANDARD_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 
 pub fn tail_chars(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
@@ -85,42 +88,105 @@ pub fn audit_axioms(
     require_standard_only: bool,
     findings: &mut Vec<ProjectFinding>,
 ) {
+    if require_standard_only {
+        let allowed: BTreeSet<String> =
+            STANDARD_AXIOMS.iter().map(|s| s.to_string()).collect();
+        audit_axioms_against(expected, observed, Some(&allowed), findings);
+    } else {
+        audit_axioms_against(expected, observed, None, findings);
+    }
+}
+
+fn audit_single_theorem(
+    thm: &str,
+    observed: &BTreeMap<String, Vec<String>>,
+    allowed: Option<&BTreeSet<String>>,
+    findings: &mut Vec<ProjectFinding>,
+) {
+    let Some(axioms) = observed.get(thm) else {
+        findings.push(ProjectFinding {
+            rule: "PROOF_THEOREM_UNAUDITED".into(),
+            category: "proof".into(),
+            severity: "error".into(),
+            file: None,
+            line: None,
+            message: format!("Expected theorem '{thm}' missing from Lean #print axioms output."),
+            remediation: "Ensure the theorem compiles and matches the declared fully-qualified name.".into(),
+            details: BTreeMap::new(),
+        });
+        return;
+    };
+    let Some(allowed) = allowed else {
+        return;
+    };
+    let forbidden: Vec<&str> = axioms
+        .iter()
+        .map(String::as_str)
+        .filter(|ax| !allowed.contains(*ax))
+        .collect();
+    if !forbidden.is_empty() {
+        findings.push(ProjectFinding {
+            rule: "PROOF_FORBIDDEN_AXIOM".into(),
+            category: "proof".into(),
+            severity: "error".into(),
+            file: None,
+            line: None,
+            message: format!(
+                "Theorem '{thm}' depends on axiom(s) outside the allowed set: [{}].",
+                forbidden.join(", ")
+            ),
+            remediation: "Remove `sorry`, `native_decide`, or custom `axiom` declarations so proofs rely only on allowed axioms; for an external/non-source-declared axiom genuinely required by a surface, record it on an `assumed` surface with a reason in spec-coverage.yaml (source-declared `axiom`s remain blocked by PROOF_CUSTOM_AXIOM_DECL).".into(),
+            details: BTreeMap::new(),
+        });
+    }
+}
+
+/// Audit theorems against an explicit allowed axiom set (`None` skips the
+/// axiom check but still reports unaudited theorems).
+pub fn audit_axioms_against(
+    expected: &[String],
+    observed: &BTreeMap<String, Vec<String>>,
+    allowed: Option<&BTreeSet<String>>,
+    findings: &mut Vec<ProjectFinding>,
+) {
     for thm in expected {
-        let Some(axioms) = observed.get(thm) else {
+        audit_single_theorem(thm, observed, allowed, findings);
+    }
+}
+
+/// Audit a Lean project's theorems against per-surface axiom sets declared in
+/// `spec-coverage.yaml` when present, and against `STANDARD_AXIOMS` otherwise.
+/// Parse errors and unknown keys in `spec-coverage.yaml` fail closed.
+pub fn audit_lean_project_axioms(
+    project_dir: &Path,
+    expected: &[String],
+    observed: &BTreeMap<String, Vec<String>>,
+    require_standard_only: bool,
+    findings: &mut Vec<ProjectFinding>,
+) {
+    if !require_standard_only {
+        return audit_axioms(expected, observed, false, findings);
+    }
+    match load_spec_coverage(project_dir) {
+        CoverageLoad::Absent => audit_axioms(expected, observed, true, findings),
+        CoverageLoad::Invalid(err) => {
             findings.push(ProjectFinding {
-                rule: "PROOF_THEOREM_UNAUDITED".into(),
+                rule: "PROOF_COVERAGE_INVALID".into(),
                 category: "proof".into(),
                 severity: "error".into(),
-                file: None,
+                file: Some(COVERAGE_FILENAME.into()),
                 line: None,
-                message: format!("Expected theorem '{thm}' missing from Lean #print axioms output."),
-                remediation: "Ensure the theorem compiles and matches the declared fully-qualified name.".into(),
+                message: err,
+                remediation: "Fix spec-coverage.yaml syntax and remove any unknown keys.".into(),
                 details: BTreeMap::new(),
             });
-            continue;
-        };
-        if !require_standard_only {
-            continue;
+            audit_axioms(expected, observed, true, findings);
         }
-        let forbidden: Vec<&str> = axioms
-            .iter()
-            .map(String::as_str)
-            .filter(|ax| !STANDARD_AXIOMS.contains(ax))
-            .collect();
-        if !forbidden.is_empty() {
-            findings.push(ProjectFinding {
-                rule: "PROOF_FORBIDDEN_AXIOM".into(),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: None,
-                line: None,
-                message: format!(
-                    "Theorem '{thm}' depends on non-standard axiom(s): [{}].",
-                    forbidden.join(", ")
-                ),
-                remediation: "Remove `sorry`, `native_decide`, or custom `axiom` declarations so proofs rely only on Lean's standard kernel axioms.".into(),
-                details: BTreeMap::new(),
-            });
+        CoverageLoad::Loaded(coverage) => {
+            let per_theorem = resolve_theorem_axioms(&coverage, expected, findings);
+            for thm in expected {
+                audit_single_theorem(thm, observed, per_theorem.get(thm), findings);
+            }
         }
     }
 }
@@ -301,28 +367,29 @@ pub fn verify_lean_project_with_cache(
         && crate::prove_cache::cache_enabled(false)
         && effective_mem.is_none_or(|mb| mb >= 64);
     let lean_ver = allow_cache.then(|| crate::prove_cache::detect_lean_version_in(&dir)).flatten();
-    let snap_before = lean_ver.as_deref().and_then(|ver| {
-        crate::prove_cache::snapshot_lean_project_inputs(
-            &dir, &lp.modules, &lp.theorems,
-            spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
-            effective_mem.unwrap_or(0), ver,
-        )
-    });
+    let snapshot = || {
+        lean_ver.as_deref().and_then(|ver| {
+            crate::prove_cache::snapshot_lean_project_inputs(
+                &dir, &lp.modules, &lp.theorems,
+                spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
+                effective_mem.unwrap_or(0), ver,
+            )
+        })
+    };
+    let snap_before = snapshot();
     if let Some(ref before) = snap_before {
         if let Some(hit) = crate::prove_cache::lookup_proof_cache(&before.0) {
-            let snap_verify = lean_ver.as_deref().and_then(|ver| {
-                crate::prove_cache::snapshot_lean_project_inputs(
-                    &dir, &lp.modules, &lp.theorems,
-                    spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
-                    effective_mem.unwrap_or(0), ver,
-                )
-            });
-            if snap_verify.as_ref() == Some(before) {
+            if snapshot().as_ref() == Some(before) {
+                if !lp.theorems.is_empty() {
+                    audit_lean_project_axioms(&dir, &lp.theorems, &hit.axioms_audited, spec.proofs.require_standard_axioms_only, &mut findings);
+                }
                 axioms_out.extend(hit.axioms_audited);
                 theorems_out.extend(hit.theorems_proved);
-                return (EXIT_PASS, findings, json!({
-                    "name": lp.name, "dir": lp.dir, "status": "PASS", "cached": true,
-                    "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
+                let failed = findings.iter().any(|f| f.severity == "error");
+                let code = if failed { EXIT_STATIC } else { EXIT_PASS };
+                return (code, findings, json!({
+                    "name": lp.name, "dir": lp.dir, "status": if failed { "FAIL" } else { "PASS" },
+                    "cached": !failed, "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
                 }));
             }
         }
@@ -399,7 +466,8 @@ pub fn verify_lean_project_with_cache(
                 ok: true, stdout, ..
             } => {
                 let parsed = parse_print_axioms(&stdout);
-                audit_axioms(
+                audit_lean_project_axioms(
+                    &dir,
                     &lp.theorems,
                     &parsed,
                     spec.proofs.require_standard_axioms_only,
@@ -442,11 +510,7 @@ pub fn verify_lean_project_with_cache(
     }
     if code == EXIT_PASS {
         if let (Some(ref before), Some(ref ver)) = (&snap_before, &lean_ver) {
-            let snap_after = crate::prove_cache::snapshot_lean_project_inputs(
-                &dir, &lp.modules, &lp.theorems,
-                spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
-                effective_mem.unwrap_or(0), ver,
-            );
+            let snap_after = snapshot();
             if snap_after.as_ref() == Some(before) {
                 let proj_axioms: BTreeMap<String, Vec<String>> = lp
                     .theorems
@@ -463,3 +527,70 @@ pub fn verify_lean_project_with_cache(
     });
     (code, findings, meta)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_audit(yaml: Option<&str>, expected: &[&str], observed: &[(&str, &[&str])]) -> Vec<ProjectFinding> {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(content) = yaml {
+            fs::write(dir.path().join(COVERAGE_FILENAME), content).unwrap();
+        }
+        let exp: Vec<String> = expected.iter().map(|s| (*s).into()).collect();
+        let obs: BTreeMap<String, Vec<String>> = observed
+            .iter()
+            .map(|(k, v)| ((*k).into(), v.iter().map(|a| (*a).into()).collect()))
+            .collect();
+        let mut findings = Vec::new();
+        audit_lean_project_axioms(dir.path(), &exp, &obs, true, &mut findings);
+        findings
+    }
+
+    #[test]
+    fn assumed_surface_does_not_relax_proven_surface_theorem() {
+        let yaml = "allowed_axioms: [propext, Classical.choice, Quot.sound]\nsurfaces:\n  - { name: A, status: assumed, reason: FFI oracle, axioms: [customAx], theorems: [T.a] }\n  - { name: B, status: proven, axioms: [propext], theorems: [T.b] }\n";
+        let ok = run_audit(Some(yaml), &["T.a", "T.b"], &[("T.a", &["propext", "customAx"]), ("T.b", &["propext"])]);
+        assert!(ok.is_empty(), "{ok:?}");
+        let bad = run_audit(Some(yaml), &["T.a", "T.b"], &[("T.a", &["propext", "customAx"]), ("T.b", &["propext", "customAx"])]);
+        assert!(bad.iter().any(|f| f.rule == "PROOF_FORBIDDEN_AXIOM" && f.message.contains("T.b") && f.message.contains("customAx")), "{bad:?}");
+    }
+
+    #[test]
+    fn unclaimed_allowed_axiom_fails_audit_and_names_it() {
+        let yaml = "allowed_axioms: [propext, rogueAx]\nsurfaces:\n  - { name: B, status: proven, axioms: [propext], theorems: [T.b] }\n";
+        let findings = run_audit(Some(yaml), &["T.b"], &[("T.b", &["propext"])]);
+        assert!(findings.iter().any(|f| f.rule == "PROOF_COVERAGE_UNCLAIMED_AXIOM" && f.message.contains("rogueAx")), "{findings:?}");
+    }
+
+    #[test]
+    fn assumed_surface_empty_reason_fails_audit() {
+        let yaml = "allowed_axioms: [propext]\nsurfaces:\n  - { name: A, status: assumed, reason: \"\", axioms: [customAx], theorems: [T.a] }\n";
+        let findings = run_audit(Some(yaml), &["T.a"], &[("T.a", &["propext"])]);
+        assert!(findings.iter().any(|f| f.rule == "PROOF_COVERAGE_ASSUMED_NO_REASON"), "{findings:?}");
+    }
+
+    #[test]
+    fn theorem_unlisted_in_coverage_fails_audit_and_names_it() {
+        let yaml = "allowed_axioms: [propext]\nsurfaces:\n  - { name: B, status: proven, axioms: [propext], theorems: [T.listed] }\n";
+        let findings = run_audit(Some(yaml), &["T.listed", "T.missing"], &[("T.listed", &["propext"]), ("T.missing", &["propext"])]);
+        assert!(findings.iter().any(|f| f.rule == "PROOF_COVERAGE_UNCLAIMED_THEOREM" && f.message.contains("T.missing")), "{findings:?}");
+    }
+
+    #[test]
+    fn no_coverage_file_uses_standard_axioms_only() {
+        let ok = run_audit(None, &["T.std"], &[("T.std", &["propext", "Classical.choice", "Quot.sound"])]);
+        assert!(ok.is_empty(), "{ok:?}");
+        let bad = run_audit(None, &["T.std"], &[("T.std", &["propext", "customAx"])]);
+        assert!(bad.iter().any(|f| f.rule == "PROOF_FORBIDDEN_AXIOM" && f.message.contains("customAx")), "{bad:?}");
+    }
+
+    #[test]
+    fn unknown_key_in_coverage_file_fails_audit() {
+        let yaml = "allowed_axioms: [propext]\nextra_unknown_key: true\nsurfaces:\n  - { name: B, status: proven, axioms: [propext], theorems: [T.b] }\n";
+        let findings = run_audit(Some(yaml), &["T.b"], &[("T.b", &["propext"])]);
+        assert!(findings.iter().any(|f| f.rule == "PROOF_COVERAGE_INVALID" && f.message.contains("extra_unknown_key")), "{findings:?}");
+    }
+}
+
+

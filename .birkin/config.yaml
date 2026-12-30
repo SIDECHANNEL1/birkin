@@ -24,6 +24,7 @@ orientation:
     - LICENSE
     - birkin-policy.example.yaml
     - lean/lakefile.toml
+    - lean/spec-coverage.yaml
   require_committed_spec: true
   max_review_age_days: 90
 
@@ -75,6 +76,7 @@ architecture:
         - "src/rust_ast_imports.rs"
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
+        - "src/spec_coverage.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
         - "src/verification_separation.rs"
@@ -185,6 +187,7 @@ architecture:
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
+        - "src/spec_coverage.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
         - "src/verification_separation.rs"
@@ -295,6 +298,7 @@ invariants:
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
+        - "src/spec_coverage.rs"
         - "src/surface_audit.rs"
         - "src/guides.rs"
         - "src/pre_tool_guard.rs"
