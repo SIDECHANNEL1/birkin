@@ -62,7 +62,12 @@ impl KernelProbeAttempt {
         }
     }
 
-    fn record(path: &Path, spawned_pid: Option<u32>, reaped: bool, outcome: KernelProbeOutcome) -> Self {
+    fn record(
+        path: &Path,
+        spawned_pid: Option<u32>,
+        reaped: bool,
+        outcome: KernelProbeOutcome,
+    ) -> Self {
         Self {
             candidate: path.to_path_buf(),
             spawned_pid,
@@ -205,7 +210,10 @@ fn parse_kernel_info_json(bin: &Path, raw: &str) -> Result<CachedKernelInfo, Str
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("unexpected handshake");
-        return Err(format!("kernel {} rejected info handshake ({err})", bin.display()));
+        return Err(format!(
+            "kernel {} rejected info handshake ({err})",
+            bin.display()
+        ));
     }
     let contract_version = parsed
         .get("contract_version")
@@ -228,13 +236,62 @@ fn parse_kernel_info_json(bin: &Path, raw: &str) -> Result<CachedKernelInfo, Str
             .filter_map(|v| v.as_str().map(ToOwned::to_owned))
             .collect(),
         None => Vec::new(),
-        Some(_) => return Err(format!("kernel {} returned non-array supported_ops", bin.display())),
+        Some(_) => {
+            return Err(format!(
+                "kernel {} returned non-array supported_ops",
+                bin.display()
+            ))
+        }
     };
     Ok(CachedKernelInfo {
         kernel_version,
         contract_version,
         supported_ops,
     })
+}
+
+/// True when an exec failed because the binary is still held open for writing.
+///
+/// On Linux `execve` reports `ETXTBSY` for a file another process has open for
+/// writing. A kernel copied into place moments earlier can be transiently busy:
+/// a concurrent `fork` in this process inherits the copy's descriptor until the
+/// child execs. The condition clears on its own, and it says nothing about the
+/// binary's compatibility, so the probe retries briefly instead of reporting the
+/// kernel as unusable.
+fn is_text_file_busy(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(26)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+/// Spawn a kernel probe process, retrying only while the binary is busy.
+///
+/// The retry is bounded (about 1.6s of backoff in total) so a binary that is
+/// genuinely unusable still fails, and any other spawn error is returned at once.
+fn spawn_probe_with_busy_retry(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    const ATTEMPTS: u32 = 20;
+    let mut delay = std::time::Duration::from_millis(5);
+    let mut last: Option<std::io::Error> = None;
+    for _ in 0..ATTEMPTS {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if is_text_file_busy(&e) => {
+                last = Some(e);
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(std::time::Duration::from_millis(100));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("kernel probe spawn retries exhausted")))
 }
 
 fn probe_kernel_info_observed(
@@ -244,7 +301,10 @@ fn probe_kernel_info_observed(
 ) -> Result<KernelCompatibilityReport, String> {
     if !is_executable_file(bin) {
         attempts.push(KernelProbeAttempt::skipped(bin));
-        return Err(format!("missing or non-executable binary {}", bin.display()));
+        return Err(format!(
+            "missing or non-executable binary {}",
+            bin.display()
+        ));
     }
     let Some(file_id) = kernel_file_identity(bin) else {
         attempts.push(KernelProbeAttempt::skipped(bin));
@@ -256,7 +316,12 @@ fn probe_kernel_info_observed(
         .get(&file_id)
         .cloned()
     {
-        attempts.push(KernelProbeAttempt::record(bin, None, false, KernelProbeOutcome::CacheHit));
+        attempts.push(KernelProbeAttempt::record(
+            bin,
+            None,
+            false,
+            KernelProbeOutcome::CacheHit,
+        ));
         return Ok(cached.to_report(bin));
     }
 
@@ -270,7 +335,7 @@ fn probe_kernel_info_observed(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_probe_with_busy_retry(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             let msg = format!("Failed spawning Lean kernel {}: {e}", bin.display());
@@ -286,7 +351,10 @@ fn probe_kernel_info_observed(
     let child_pid = child.id();
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let reaped = terminate_and_reap_probe_child(&mut child, true);
-        let msg = format!("Failed opening stdio pipes for Lean kernel {}", bin.display());
+        let msg = format!(
+            "Failed opening stdio pipes for Lean kernel {}",
+            bin.display()
+        );
         attempts.push(KernelProbeAttempt::record(
             bin,
             Some(child_pid),
@@ -437,7 +505,10 @@ pub fn select_compatible_kernel_observed(
             ));
         }
         let rep = probe_kernel_info_observed(path, probe_timeout, attempts).map_err(|e| {
-            format!("Explicit Lean kernel {} is incompatible: {e}. {remediation}", path.display())
+            format!(
+                "Explicit Lean kernel {} is incompatible: {e}. {remediation}",
+                path.display()
+            )
         })?;
         if !rep.supports_op(required_op) {
             return Err(format!(
@@ -454,7 +525,11 @@ pub fn select_compatible_kernel_observed(
     let mut seen_ids = BTreeSet::new();
     let mut existing_trusted = Vec::new();
     for p in trusted_candidates {
-        let fid = if is_executable_file(p) { kernel_file_identity(p) } else { None };
+        let fid = if is_executable_file(p) {
+            kernel_file_identity(p)
+        } else {
+            None
+        };
         if let Some(fid) = fid {
             if seen_ids.insert(fid) {
                 existing_trusted.push(p.clone());
@@ -497,7 +572,10 @@ pub fn select_compatible_kernel_observed(
             continue;
         }
         let rep = probe_kernel_info_observed(fb, probe_timeout, attempts).map_err(|e| {
-            format!("Selected fallback Lean kernel {} is incompatible: {e}. {remediation}", fb.display())
+            format!(
+                "Selected fallback Lean kernel {} is incompatible: {e}. {remediation}",
+                fb.display()
+            )
         })?;
         if !rep.supports_op(required_op) {
             return Err(format!(
@@ -567,8 +645,10 @@ pub(crate) fn collect_kernel_candidates() -> (Option<PathBuf>, Vec<PathBuf>, Vec
         .map(PathBuf::from);
     let name = kernel_bin_name();
     let exe = env::current_exe().ok();
-    let trusted =
-        collect_trusted_kernel_candidates(exe.as_deref(), Some(Path::new(env!("CARGO_MANIFEST_DIR"))));
+    let trusted = collect_trusted_kernel_candidates(
+        exe.as_deref(),
+        Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
+    );
     let mut fallbacks = Vec::new();
     if let Some(path_var) = env::var_os("PATH") {
         fallbacks.extend(env::split_paths(&path_var).map(|dir| dir.join(name)));
@@ -581,7 +661,9 @@ pub(crate) fn collect_kernel_candidates() -> (Option<PathBuf>, Vec<PathBuf>, Vec
     (explicit, trusted, fallbacks)
 }
 
-pub fn diagnose_kernel_compatibility(required_op: &str) -> Result<KernelCompatibilityReport, String> {
+pub fn diagnose_kernel_compatibility(
+    required_op: &str,
+) -> Result<KernelCompatibilityReport, String> {
     let (explicit, trusted, fallbacks) = collect_kernel_candidates();
     select_compatible_kernel_from(explicit.as_deref(), &trusted, &fallbacks, Some(required_op))
 }
@@ -590,4 +672,75 @@ pub fn resolve_kernel_bin() -> Result<PathBuf, String> {
     let (explicit, trusted, fallbacks) = collect_kernel_candidates();
     select_compatible_kernel_from(explicit.as_deref(), &trusted, &fallbacks, None)
         .map(|r| r.selected_bin)
+}
+
+#[cfg(all(test, unix))]
+mod busy_retry_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+
+    fn busy_script(dir: &Path, name: &str) -> PathBuf {
+        let script = dir.join(name);
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    // ETXTBSY is a Linux behaviour: on macOS a binary stays executable while a
+    // writer holds it open, so there is no busy window to retry.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_spawn_retries_while_the_binary_is_busy() {
+        let dir = std::env::temp_dir().join(format!("birkin-busy-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = busy_script(&dir, "busy-probe.sh");
+
+        // A writer that lives just long enough to make `exec` report ETXTBSY.
+        let (tx, rx) = mpsc::channel();
+        let holder_path = script.clone();
+        let holder = std::thread::spawn(move || {
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&holder_path)
+                .unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(writer);
+        });
+        rx.recv().unwrap();
+
+        // The condition is real: a plain spawn fails while the writer is open.
+        match std::process::Command::new(&script).spawn() {
+            Err(e) => assert!(
+                is_text_file_busy(&e),
+                "expected ETXTBSY while the script is open for writing, got {e}"
+            ),
+            Ok(mut child) => {
+                let _ = child.wait();
+                panic!("plain spawn unexpectedly succeeded while the script was open for writing");
+            }
+        }
+
+        // The probe retries and succeeds once the writer goes away.
+        let mut cmd = std::process::Command::new(&script);
+        let mut child = spawn_probe_with_busy_retry(&mut cmd)
+            .expect("probe spawn must succeed once the writer closes");
+        child.wait().unwrap();
+        holder.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_spawn_reports_a_missing_binary_without_retrying() {
+        let dir = std::env::temp_dir().join(format!("birkin-missing-probe-{}", std::process::id()));
+        let missing = dir.join("does-not-exist");
+        let mut cmd = std::process::Command::new(&missing);
+        let err = spawn_probe_with_busy_retry(&mut cmd).expect_err("missing binary must fail");
+        assert!(
+            !is_text_file_busy(&err),
+            "missing binary is not a busy binary"
+        );
+    }
 }
