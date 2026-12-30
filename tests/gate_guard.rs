@@ -470,3 +470,77 @@ fn gate_guard_warns_on_detached_checkout_with_no_base_ref() {
     let msg = finding["message"].as_str().unwrap_or("");
     assert!(msg.contains("no base ref"), "unexpected message: {msg}");
 }
+
+#[test]
+fn gate_guard_enforces_protected_paths_in_full_clone() {
+    let repo = GateTestRepo::new();
+    repo.git(&["push", "-q", "origin", "feature/test-guard"]);
+
+    let full = repo.temp.path().join("full");
+    repo.git_in(
+        repo.temp.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--branch",
+            "feature/test-guard",
+            repo.remote.to_str().unwrap(),
+            full.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        repo.git_in(&full, &["rev-parse", "--is-shallow-repository"]),
+        "false"
+    );
+    assert!(
+        !repo
+            .git_cmd_in(&full, &["rev-parse", "--verify", "--quiet", "refs/heads/main"])
+            .output()
+            .unwrap()
+            .status
+            .success(),
+        "full clone on feature branch should not have local main"
+    );
+    assert!(
+        repo.git_cmd_in(&full, &["merge-base", "origin/main", "HEAD"])
+            .output()
+            .unwrap()
+            .status
+            .success(),
+        "full clone must resolve merge-base against origin/main"
+    );
+
+    fs::create_dir_all(full.join(".github/workflows")).unwrap();
+    fs::write(full.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+    repo.git_in(&full, &["add", ".github/workflows/ci.yml"]);
+    repo.git_in(&full, &["commit", "-qm", "ci: touch protected workflow"]);
+
+    let v = repo.check_json_in(&full, 1);
+    let findings = v["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| {
+        f["rule"] == "PROTECTED_PATH_MODIFIED"
+            && f["file"] == ".github/workflows/ci.yml"
+            && f["details"]["source"] == "commit"
+            && f["details"]["trailer_status"] == "missing"
+    }));
+    assert!(!findings
+        .iter()
+        .any(|f| f["rule"] == "PROTECTED_PATH_UNCHECKED"));
+
+    repo.git_in(
+        &full,
+        &[
+            "commit",
+            "--amend",
+            "-qm",
+            &format!("ci: touch protected workflow\n\n{VALID_TRAILER}"),
+        ],
+    );
+    let v = repo.check_json_in(&full, 0);
+    assert_eq!(v["status"], "PASS");
+    let findings = v["findings"].as_array().unwrap();
+    assert!(!findings.iter().any(|f| {
+        f["rule"] == "PROTECTED_PATH_MODIFIED" || f["rule"] == "PROTECTED_PATH_UNCHECKED"
+    }));
+}
