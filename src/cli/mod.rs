@@ -1,26 +1,37 @@
 //! CLI parser and dispatcher for Birkin — native Rust engine & Hermes runtime verifier.
 
+pub mod falsify;
+pub mod hook;
+pub mod loop_cmd;
+pub mod ops;
+pub mod project;
+pub mod workflow;
+pub mod workflow_ops;
+pub mod workflow_stage;
+pub mod workflow_unit;
+pub mod workflow_unit_eval;
+
 use crate::config_utils::{canonical_config_sha256, load_policy, load_yaml_mapping};
 use crate::constants::{
     combine_exit_codes, default_hermes_home, EXIT_PASS, EXIT_TOOL_ERROR,
 };
 use crate::drift::verify_drift;
-use crate::falsify_cli::{handle_falsify, FalsifyArgs};
-use crate::hook_cli::{dispatch_hook, HookAction};
+use crate::cli::falsify::{handle_falsify, FalsifyArgs};
+use crate::cli::hook::{dispatch_hook, HookAction};
 use crate::live::verify_live;
-use crate::loop_cli::{handle_loop, LoopArgs};
+use crate::cli::loop_cmd::{handle_loop, LoopArgs};
 use crate::model_sync::{format_model_sync_human, sync_provider_models, ModelSyncMode};
 use crate::models::RuntimePolicy;
-use crate::ops_cli::{
+use crate::cli::ops::{
     handle_gc, handle_install_hooks, handle_prove, handle_receipt_verify, handle_steer,
     handle_sync, SyncArgs,
 };
-use crate::project_cli::{
+use crate::cli::project::{
     handle_audit, handle_check, handle_eval_rules, handle_guide, handle_init, handle_review,
 };
 use crate::report::{format_human, write_state_atomic};
 use crate::static_check::verify_static_with_plugins;
-use crate::workflow_cli::{dispatch_workflow, WorkflowCommand};
+use crate::cli::workflow::{dispatch_workflow, WorkflowCommand};
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Map, Value};

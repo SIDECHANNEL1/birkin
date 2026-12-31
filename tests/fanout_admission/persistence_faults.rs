@@ -15,7 +15,7 @@ use birkin::ledger::{
     receipt_hash, verify_chain,
 };
 use birkin::project_models::load_project_spec;
-use birkin::workflow_cli::{
+use birkin::cli::workflow::{
     handle_review_closure_verify_with_io, handle_unit_admit_with_io, handle_unit_cancel_with_io,
     UnitAdmitArgs, UnitCancelArgs, WorkflowRepoArgs,
 };

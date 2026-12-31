@@ -10,7 +10,7 @@ use crate::review_closure::verify_review_closure;
 use crate::stage_contract::{
     parse_test_counts, verify_sawyer, verify_stage_admission, verify_toolchain_pins, SawyerPhase,
 };
-use crate::workflow_cli::{
+use crate::cli::workflow::{
     emit_output, emit_tool_error, format_findings, load_workflow_repo, maybe_certify,
     record_workflow_receipt, workflow_finding, WorkflowRepoArgs,
 };

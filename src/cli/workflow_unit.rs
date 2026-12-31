@@ -1,7 +1,7 @@
 //! CLI handlers for `birkin unit admit` and `birkin unit cancel` — atomic pre-spawn
 //! fan-out/authority admission and fail-closed reservation cancellation (Layer 5 `cli`).
 
-pub use crate::workflow_unit_eval_cli::{handle_unit_evaluate, UnitEvaluateArgs};
+pub use crate::cli::workflow_unit_eval::{handle_unit_evaluate, UnitEvaluateArgs};
 use crate::authority_contract::verify_dispatch_checked;
 use crate::config_utils::{load_policy, sha256_hex};
 use crate::constants::{EXIT_PASS, EXIT_STATIC};
@@ -24,7 +24,7 @@ use crate::ledger::{preflight_ledger_writable, VerifiedLedgerSnapshot};
 use crate::plan_contract::{
     parse_plan_for_admit_str, verify_plan_dispatch_checked_with_protected_paths,
 };
-use crate::workflow_cli::{
+use crate::cli::workflow::{
     emit_output, emit_tool_error, format_findings, load_workflow_repo,
     record_workflow_receipt_with_io, workflow_finding, WorkflowRepoArgs,
 };

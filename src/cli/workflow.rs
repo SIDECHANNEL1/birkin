@@ -17,9 +17,9 @@ use crate::project_models::{
 use crate::review_closure::verify_review_closure_checked;
 use crate::scope_contract::{check_declared_checkout_root, collect_git_changed_paths, verify_task_scope_checked, PathAuthority};
 use crate::workflow_models::{ActiveUnitRecord, ReviewStateDocument, REVIEW_CLOSURE_RECEIPT_COMMAND};
-use crate::workflow_ops_cli::{handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction, CutoverAction, DeliveryAction};
-use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
-pub use crate::workflow_unit_cli::{
+use crate::cli::workflow_ops::{handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction, CutoverAction, DeliveryAction};
+use crate::cli::workflow_stage::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
+pub use crate::cli::workflow_unit::{
     handle_unit_admit, handle_unit_admit_with_io, handle_unit_cancel, handle_unit_cancel_with_io,
     handle_unit_evaluate, UnitAdmitArgs, UnitCancelArgs, UnitEvaluateArgs,
 };
