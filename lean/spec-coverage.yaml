@@ -431,7 +431,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: UiPhilosophy
     lean_module: BirkinSpec.UiPhilosophy
-    rust_counterpart: src/prove_ui_audit.rs
+    rust_counterpart: src/prove/ui/audit.rs
     status: proven
     axioms: [propext]
     oracle_diff: null
