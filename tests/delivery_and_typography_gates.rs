@@ -5,7 +5,7 @@ use birkin::delivery_contract::{eval_delivery, KernelDeliveryRequest};
 use birkin::models::RuntimeGuardsPolicy;
 use birkin::pre_tool_guard::evaluate_pre_tool_call_with_policy;
 use birkin::project_models::load_project_spec;
-use birkin::typography_audit::{audit_web_ui_typography, eval_typography, KernelTypographyRequest};
+use birkin::sensors::typography::{audit_web_ui_typography, eval_typography, KernelTypographyRequest};
 use serde_json::json;
 use std::fs;
 use std::io::Write;

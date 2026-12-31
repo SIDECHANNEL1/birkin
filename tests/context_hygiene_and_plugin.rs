@@ -15,7 +15,7 @@ use birkin::hooks::{install_hermes_plugin, render_hermes_plugin_init_py};
 use birkin::models::{ContextHygienePolicy, RuntimePolicy, UiPhilosophyPolicy};
 use birkin::project_models::ProjectSpec;
 use birkin::static_check::verify_static_with_plugins;
-use birkin::surface_audit::audit_ui_philosophy_contract;
+use birkin::sensors::surface::audit_ui_philosophy_contract;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;

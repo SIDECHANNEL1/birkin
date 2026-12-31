@@ -3,7 +3,7 @@
 
 use birkin::constants::{EXIT_LIVE_CONTRACT, EXIT_LIVE_TRANSIENT, EXIT_PASS, EXIT_STATIC};
 use birkin::project_models::{ProjectSpec, SemanticRule};
-use birkin::semantic::{evaluate_semantic_rules, run_semantic_review};
+use birkin::sensors::semantic::{evaluate_semantic_rules, run_semantic_review};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};

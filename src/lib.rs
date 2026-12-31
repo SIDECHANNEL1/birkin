@@ -4,7 +4,7 @@
 //!   0. core: constants, glob
 //!   1. models: models, project_models, proof_models, workflow_models
 //!   2. utils: config_utils, imports_parser, ledger
-//!   3. engines: static_check, live, model_sync, drift, guides, project_init, prove, sensors, semantic, verify,
+//!   3. engines: static_check, live, model_sync, drift, guides, project_init, prove, sensors, verify,
 //!      plan_contract, scope_contract, authority_contract, stage_contract, review_closure
 //!   4. orchestration: client_sync, gc, steer, hooks, report
 //!   5. cli: project_cli, ops_cli, workflow_cli, workflow_stage_cli, cli, lib, main
@@ -70,14 +70,11 @@ pub mod review_closure;
 pub mod rust_ast_imports;
 pub mod scope_contract;
 pub mod script_guard;
-pub mod semantic;
 pub mod sensors;
 pub mod skill_routing_contract;
 pub mod stage_contract;
 pub mod static_check;
 pub mod steer;
-pub mod surface_audit;
-pub mod typography_audit;
 pub mod unit_convergence;
 pub mod unit_models;
 pub mod unit_runner;

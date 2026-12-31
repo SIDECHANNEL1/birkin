@@ -7,7 +7,7 @@ use crate::project_init::{detect_project_spec, render_agent_guide, render_spec_y
 use crate::project_models::{
     find_repo_root, find_spec_file, load_project_spec, ProjectFinding, ProjectSpec,
 };
-use crate::semantic::{evaluate_semantic_rules, run_semantic_review};
+use crate::sensors::semantic::{evaluate_semantic_rules, run_semantic_review};
 use crate::sensors::{evaluate_regex_rules, run_project_sensors};
 use crate::steer::analyze_telemetry;
 use crate::verify::run_verify_commands;

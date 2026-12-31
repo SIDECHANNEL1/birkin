@@ -79,8 +79,8 @@ architecture:
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
         - "src/prove/coverage.rs"
-        - "src/surface_audit.rs"
-        - "src/typography_audit.rs"
+        - "src/sensors/surface.rs"
+        - "src/sensors/typography.rs"
         - "src/verification_separation.rs"
       allowed_dependencies:
         - core
@@ -117,8 +117,9 @@ architecture:
         - "src/prove/ui/audit.rs"
         - "src/prove/ui/slop.rs"
         - "src/scope_contract.rs"
-        - "src/sensors.rs"
-        - "src/semantic.rs"
+        - "src/sensors/mod.rs"
+        - "src/sensors/deterministic.rs"
+        - "src/sensors/semantic.rs"
         - "src/unit_convergence.rs"
         - "src/unit_runner.rs"
         - "src/verify.rs"
@@ -192,8 +193,8 @@ architecture:
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
         - "src/prove/coverage.rs"
-        - "src/surface_audit.rs"
-        - "src/typography_audit.rs"
+        - "src/sensors/surface.rs"
+        - "src/sensors/typography.rs"
         - "src/verification_separation.rs"
         - "src/glob.rs"
         - "src/models.rs"
@@ -227,7 +228,7 @@ architecture:
         - "reqwest*"
         - "hyper*"
       message: "Pure static, schema, and parser modules must stay offline and never import HTTP clients."
-      remediation: "Keep network I/O isolated to src/live.rs or src/semantic.rs."
+      remediation: "Keep network I/O isolated to src/live.rs or src/sensors/semantic.rs."
 
 verify:
   commands:
@@ -261,7 +262,7 @@ invariants:
   forbid_secrets: true
   secret_exempt_globs:
     - "tests/**"
-    - "src/sensors.rs"
+    - "src/sensors/deterministic.rs"
   english_prose_only: true
   prose_exempt_globs:
     - "tests/**"
@@ -295,7 +296,8 @@ invariants:
         - "src/fanout_state_lock.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
-        - "src/sensors.rs"
+        - "src/sensors/mod.rs"
+        - "src/sensors/deterministic.rs"
         - "src/gate_audit.rs"
         - "src/git/**"
         - "src/hermes_context_guard.rs"
@@ -306,7 +308,8 @@ invariants:
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
         - "src/prove/coverage.rs"
-        - "src/surface_audit.rs"
+        - "src/sensors/surface.rs"
+        - "src/sensors/typography.rs"
         - "src/guides.rs"
         - "src/pre_tool_guard.rs"
         - "src/prove/mod.rs"
@@ -324,7 +327,7 @@ invariants:
         - "src/ops_contract.rs"
         - "src/plan_contract.rs"
         - "src/scope_contract.rs"
-        - "src/semantic.rs"
+        - "src/sensors/semantic.rs"
         - "src/ledger.rs"
         - "src/rust_ast_imports.rs"
         - "src/client_sync.rs"
@@ -547,7 +550,7 @@ semantic:
       globs:
         - "src/live.rs"
         - "src/model_sync.rs"
-        - "src/semantic.rs"
+        - "src/sensors/semantic.rs"
       threshold: 0.75
       action: fix_now
       remediation: "Return EXIT_LIVE_CONTRACT or EXIT_LIVE_TRANSIENT and emit a finding; errors are never approval."

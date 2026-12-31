@@ -9,7 +9,7 @@ use crate::constants::{EXIT_PASS, EXIT_STATIC};
 use crate::guides::audit_guides;
 use crate::ledger::append_receipt;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectFinding};
-use crate::semantic::run_semantic_review;
+use crate::sensors::semantic::run_semantic_review;
 use crate::sensors::run_project_sensors;
 use serde_json::{json, Map, Value};
 use std::fs;
