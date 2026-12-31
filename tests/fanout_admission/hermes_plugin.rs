@@ -1,5 +1,5 @@
 use crate::common::{birkin_bin, find_python3_abs, write_test_policy};
-use birkin::hermes_plugin::install_hermes_plugin;
+use birkin::sidechannel::hermes_plugin::install_hermes_plugin;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;

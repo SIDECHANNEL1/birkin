@@ -1,0 +1,8 @@
+[package]
+name = "birkin-rules"
+version = "0.1.0"
+edition = "2021"
+description = "The boundary a project's own rules implement on top of the birkin engine."
+license = "MIT"
+
+[dependencies]
