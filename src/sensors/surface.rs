@@ -19,7 +19,7 @@ const FRONTEND_SOURCE_EXTENSIONS: &[&str] = &[
 ];
 const DEFAULT_SKIP_DIRS: &[&str] = &[
     ".git", "node_modules", "dist", "build", ".next", ".nuxt", ".svelte-kit",
-    "out", "target", "coverage", ".birkin", ".lake",
+    "out", "target", "coverage", ".birkin", ".lake", ".build", ".swiftpm",
 ];
 
 fn rel_posix(path: &Path, root: &Path) -> Option<String> {
@@ -61,7 +61,7 @@ pub fn is_public_surface_path(norm_path: &str) -> bool {
     matches!(
         base,
         "readme.md" | "readme.txt" | "package.json" | "cargo.toml" | "pyproject.toml"
-            | "manifest.json" | "site.webmanifest" | "tauri.conf.json"
+            | "package.swift" | "manifest.json" | "site.webmanifest" | "tauri.conf.json"
             | "robots.txt" | "sitemap.xml"
     )
 }

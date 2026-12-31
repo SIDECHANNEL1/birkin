@@ -73,6 +73,24 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
         });
     }
 
+    if repo_root.join("Package.swift").is_file() {
+        languages.push("swift".into());
+        commands.push(VerifyCommand {
+            name: "swift-build".into(),
+            cmd: "swift build".into(),
+            kind: "build".into(),
+            timeout_seconds: 300,
+            diagnostics_format: None,
+        });
+        commands.push(VerifyCommand {
+            name: "swift-test".into(),
+            cmd: "swift test".into(),
+            kind: "test".into(),
+            timeout_seconds: 300,
+            diagnostics_format: None,
+        });
+    }
+
     let mut lean_projects: Vec<LeanProjectSpec> = Vec::new();
     if repo_root.join("lakefile.toml").is_file()
         || repo_root.join("lakefile.lean").is_file()
@@ -190,6 +208,7 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
                 "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx",
                 "**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx",
                 "**/tests.rs", "**/*_test.rs", "**/*_tests.rs",
+                "**/Tests/**", "**/*Tests.swift",
             ].into_iter().map(String::from).collect(),
             ..ArchitectureSpec::default()
         },

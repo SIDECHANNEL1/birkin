@@ -181,6 +181,29 @@ impl CompiledGlobSet {
         }
     }
 
+    /// Compile layer path globs along with derived directory roots (`Sources/Foo/**` -> `Sources/Foo`,
+    /// `Sources/Foo/**/*.swift` -> `Sources/Foo`) so directory-level module targets (SwiftPM, Go)
+    /// match identically on source and destination paths without per-edge probing.
+    pub fn for_layer_paths(patterns: &[String]) -> Self {
+        let mut expanded = Vec::with_capacity(patterns.len() * 2);
+        for raw in patterns {
+            let pat = raw.trim().trim_start_matches("./");
+            if pat.is_empty() {
+                continue;
+            }
+            expanded.push(pat.to_string());
+            let prefix = pat
+                .strip_suffix("/**")
+                .or_else(|| pat.strip_suffix("/*"))
+                .or_else(|| pat.rsplit_once("/**/*.").and_then(|(p, ext)| (!ext.contains('/')).then_some(p)))
+                .or_else(|| pat.rsplit_once("/*.").and_then(|(p, ext)| (!ext.contains('/')).then_some(p)));
+            if let Some(dir_root) = prefix.map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) {
+                expanded.push(dir_root.to_string());
+            }
+        }
+        Self::new(&expanded)
+    }
+
     pub fn is_match(&self, rel_posix: &str) -> bool {
         self.literals.contains(rel_posix) || self.regexes.is_match(rel_posix)
     }

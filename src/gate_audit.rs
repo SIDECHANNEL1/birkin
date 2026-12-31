@@ -253,11 +253,12 @@ pub fn extract_verify_like_ci_commands(repo_root: &Path) -> Vec<(String, String)
     const SKIPS: &[&str] = &[
         "pip install", "npm ci", "npm install", "pnpm install", "yarn install", "bun install",
         "cargo fetch", "go mod download", "apt-get", "brew install", "uv sync",
-        "elan default", "elan toolchain",
+        "elan default", "elan toolchain", "swift package resolve", "swift package reset",
     ];
     const TOKENS: &[&str] = &[
         "pytest", "ruff", "mypy", "pyright", "go test", "go vet", "golangci-lint",
         "cargo test", "cargo clippy", "cargo check", "lake build", "lake exe",
+        "swift build", "swift test", "swiftlint", "swiftformat",
         "npm test", "npm run lint", "npm run test", "npm run typecheck",
         "pnpm test", "pnpm run", "bun test", "bun run ", "vitest", "jest", "eslint", "tsc",
     ];

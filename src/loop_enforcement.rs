@@ -29,7 +29,7 @@ struct LoopEditState {
 }
 
 const FRONTEND_EXTS: &[&str] = &[".tsx", ".jsx", ".svelte", ".vue", ".html", ".htm", ".ts", ".js"];
-const BACKEND_EXTS: &[&str] = &[".rs", ".go", ".py", ".ts", ".js", ".mjs", ".cjs"];
+const BACKEND_EXTS: &[&str] = &[".rs", ".go", ".py", ".ts", ".js", ".mjs", ".cjs", ".swift"];
 const SELF_EXEMPT_GUARDS: &[&str] = &[
     "src/sensors/deterministic.rs", "src/sensors/surface.rs", "src/loop_enforcement.rs",
     "src/pre_tool_guard.rs", "src/script_guard.rs", "src/gate_audit.rs",
@@ -145,7 +145,7 @@ pub fn is_test_source_path(rel: &str) -> bool {
     if dirs.iter().any(|d| low.starts_with(d) || low.contains(&format!("/{d}"))) { return true; }
     let base = low.rsplit('/').next().unwrap_or(low.as_str());
     base == "conftest.py" || (base.starts_with("test_") && base.ends_with(".py"))
-        || base.ends_with("_test.go") || base.ends_with("_test.rs")
+        || base.ends_with("_test.go") || base.ends_with("_test.rs") || base.ends_with("tests.swift")
         || base.contains(".test.") || base.contains(".spec.") || base.contains("_spec.") || base.contains(".stories.")
 }
 
@@ -166,7 +166,7 @@ pub fn production_subsystem(rel: &str) -> Option<String> {
     if clean.is_empty() || is_bootstrap_or_plan_path(clean) || is_test_source_path(clean) { return None; }
     let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
     if segs.len() <= 1 { return Some("root".to_string()); }
-    const CONTAINERS: &[&str] = &["src", "app", "apps", "packages", "services", "crates", "cmd", "internal", "pkg", "lib"];
+    const CONTAINERS: &[&str] = &["src", "sources", "app", "apps", "packages", "services", "crates", "cmd", "internal", "pkg", "lib"];
     let seg0 = segs[0].to_ascii_lowercase();
     if segs.len() >= 3 && CONTAINERS.contains(&seg0.as_str()) { return Some(format!("{seg0}/{}", segs[1].to_ascii_lowercase())); }
     Some(seg0)
@@ -377,12 +377,13 @@ fn scan_backend_floor_content(
         || !is_backend_path(rel) || is_test_source_path(rel) || is_self_exempt_guard(rel, is_birkin_repo)
     { return hits; }
     let low = rel.to_ascii_lowercase();
-    let (is_rs, is_go, is_py) = (low.ends_with(".rs"), low.ends_with(".go"), low.ends_with(".py"));
+    let (is_rs, is_go, is_py, is_sw) = (low.ends_with(".rs"), low.ends_with(".go"), low.ends_with(".py"), low.ends_with(".swift"));
     let is_js = low.ends_with(".ts") || low.ends_with(".js") || low.ends_with(".mjs") || low.ends_with(".cjs");
-    static RE: std::sync::OnceLock<[Regex; 8]> = std::sync::OnceLock::new();
-    let [rs_stub, py_stub, go_stub, js_stub, go_http, py_req, timeout_kw, cfg_test] = RE.get_or_init(|| [
+    static RE: std::sync::OnceLock<[Regex; 9]> = std::sync::OnceLock::new();
+    let [rs_stub, py_stub, go_stub, js_stub, sw_stub, go_http, py_req, timeout_kw, cfg_test] = RE.get_or_init(|| [
         Regex::new(r"\b(?:todo|unimplemented)!\s*\(").unwrap(), Regex::new(r"\braise\s+NotImplementedError\b").unwrap(),
         Regex::new(r#"\bpanic\s*\(\s*"(?i:todo|not implemented|unimplemented|stub)"#).unwrap(), Regex::new(r#"\bthrow\s+new\s+Error\s*\(\s*['"](?i:todo|not implemented|unimplemented|stub)"#).unwrap(),
+        Regex::new(r#"\bfatalError\s*\(\s*"(?i:todo|not implemented|unimplemented|stub)"#).unwrap(),
         Regex::new(r"(?:\bhttp\.(?:Get|Post|PostForm|Head)\s*\(|&\s*http\.Client\s*\{\s*\})").unwrap(), Regex::new(r"\brequests\.(?:get|post|put|patch|delete|head|request)\s*\([^)]*\)").unwrap(),
         Regex::new(r"\btimeout\s*=").unwrap(), Regex::new(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap(),
     ]);
@@ -393,7 +394,7 @@ fn scan_backend_floor_content(
         if t.is_empty() || t.starts_with("//") || t.starts_with('#') || t.starts_with('*') || t.starts_with("/*") { continue; }
         let ln = idx + 1;
         let stub_count = if is_rs { rs_stub.find_iter(line).count() } else if is_py { py_stub.find_iter(line).count() }
-            else if is_go { go_stub.find_iter(line).count() } else if is_js { js_stub.find_iter(line).count() } else { 0 };
+            else if is_go { go_stub.find_iter(line).count() } else if is_js { js_stub.find_iter(line).count() } else if is_sw { sw_stub.find_iter(line).count() } else { 0 };
         for _ in 0..stub_count {
             hits.push(((if pretool { "PRETOOL_BACKEND_PROD_STUB" } else { "BACKEND_PROD_STUB" }).into(), ln,
                 format!("Production stub / unimplemented placeholder found in {rel}:{ln}."), "Implement real production behavior or return a typed domain error instead of shipping stubs.".into()));

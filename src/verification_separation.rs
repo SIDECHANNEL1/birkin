@@ -84,6 +84,7 @@ pub fn is_verification_surface_path(path: &Path) -> bool {
             || fname.ends_with("_test.rs")
             || fname.ends_with("_test.go")
             || fname.ends_with("_test.py")
+            || fname.ends_with("tests.swift")
             || fname.starts_with("test_")
             || *fname == "birkin-policy.yaml"
         {

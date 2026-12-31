@@ -36,7 +36,7 @@ fn default_max_file_lines() -> usize { 600 }
 fn default_verify_kind() -> String { "test".into() }
 fn default_verify_timeout() -> u64 { 300 }
 fn default_all_globs() -> Vec<String> { vec!["**/*".into()] }
-fn default_secret_exempt() -> Vec<String> { vec!["tests/**".into(), "**/*_test.*".into(), "**/*.test.*".into()] }
+fn default_secret_exempt() -> Vec<String> { vec!["tests/**".into(), "Tests/**".into(), "**/*_test.*".into(), "**/*.test.*".into(), "**/*Tests.swift".into()] }
 fn default_threshold() -> f64 { 0.75 }
 fn default_advisory() -> String { "advisory".into() }
 fn default_semantic_url() -> String { "http://127.0.0.1:3425/v1".into() }
@@ -52,7 +52,7 @@ fn default_stale_min_runs() -> usize { 20 }
 fn default_exclude_globs() -> Vec<String> {
     [
         ".git/**", "**/.git/**", "**/.venv/**", "**/venv/**", "**/node_modules/**",
-        "**/target/**", "**/.lake/**", "**/dist/**", "**/build/**", "**/__pycache__/**",
+        "**/target/**", "**/.lake/**", "**/.build/**", "**/.swiftpm/**", "**/dist/**", "**/build/**", "**/__pycache__/**",
         "**/*.pyc", "**/.pytest_cache/**", "**/.ruff_cache/**", "**/*.egg-info/**",
         "**/.birkin/ledger/**", "**/.birkin/cache/**",
     ]
@@ -378,7 +378,7 @@ impl Default for ProjectSpec {
 impl ProjectSpec {
     /// Fail-closed validation of numeric and enum bounds.
     pub fn validate(&self) -> Result<(), String> {
-        const VALID_LANGS: [&str; 6] = ["python", "go", "rust", "lean", "typescript", "javascript"];
+        const VALID_LANGS: [&str; 7] = ["python", "go", "rust", "lean", "typescript", "javascript", "swift"];
         for lang in &self.project.languages {
             if !VALID_LANGS.contains(&lang.as_str()) {
                 return Err(format!("Unsupported language '{lang}' in project.languages"));

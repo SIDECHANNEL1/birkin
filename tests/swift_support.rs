@@ -1,7 +1,8 @@
 //! Integration and unit suite for Swift / SwiftPM support and `PROOF_ARCH_NO_EDGES`.
 
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
-use birkin::gate_audit::{audit_gate_integrity, extract_verify_like_ci_commands};
+use birkin::gate_audit::extract_verify_like_ci_commands;
+use birkin::guides::audit_guides;
 use birkin::imports_parser::extract_imports_for_file;
 use birkin::project_init::detect_project_spec;
 use birkin::project_models::load_project_spec;
@@ -397,7 +398,8 @@ fn swift_language_is_accepted_detected_and_enforces_prose_secrets_and_ci_parity(
     fs::write(&swift_test, "let testKey = \"ghp_123456789012345678901234567890123456\"\n").unwrap();
 
     let mut spec = detected;
-    spec.verify.commands.clear();
+    spec.invariants.english_prose_only = true;
+    spec.verify.commands.retain(|c| c.name != "swift-test");
     spec.verify.check_ci_parity = true;
     let (findings, _) = run_project_sensors(root, &spec, None);
     let rules: Vec<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
@@ -413,6 +415,6 @@ fn swift_language_is_accepted_detected_and_enforces_prose_secrets_and_ci_parity(
 
     let verify_like = extract_verify_like_ci_commands(root);
     assert!(verify_like.iter().any(|(_, c)| c.contains("swift test")), "{verify_like:?}");
-    let ci_findings = audit_gate_integrity(root, &spec, &verify_like);
-    assert!(ci_findings.iter().any(|f| f.rule == "ADMISSION_CI_LOCAL_DRIFT"), "{ci_findings:?}");
+    let guide_findings = audit_guides(root, &spec, None);
+    assert!(guide_findings.iter().any(|f| f.rule == "ADMISSION_CI_LOCAL_DRIFT"), "{guide_findings:?}");
 }

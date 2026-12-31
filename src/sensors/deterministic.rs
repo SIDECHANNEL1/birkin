@@ -7,6 +7,7 @@ use crate::glob::{CompiledFnmatchSet, CompiledGlobSet};
 use crate::imports_parser::{detect_go_module, extract_imports_for_file_with_content};
 use crate::project_models::{ForbiddenImportRule, LayerSpec, ProjectFinding, ProjectSpec, RegexRule};
 use crate::rust_ast_imports::{CachedRustFileEntry, ParseCacheMode, RustAstParseCache};
+use crate::swiftpm::SwiftPackageIndex;
 use regex::{Regex, RegexSet};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,11 +19,11 @@ use std::thread;
 use walkdir::WalkDir;
 
 const CODE_EXTENSIONS: &[&str] = &[
-    ".py", ".go", ".rs", ".lean", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".py", ".go", ".rs", ".lean", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
 ];
 const TEXT_EXTENSIONS: &[&str] = &[
-    ".py", ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".lean", ".md", ".yaml",
-    ".yml", ".toml", ".json", ".sh", ".bash", ".zsh", ".txt",
+    ".py", ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".lean", ".swift", ".md",
+    ".yaml", ".yml", ".toml", ".json", ".sh", ".bash", ".zsh", ".txt",
 ];
 
 fn rel_posix(path: &Path, root: &Path) -> Option<String> {
@@ -84,7 +85,7 @@ impl<'a> CompiledSensorSpec<'a> {
     fn new(spec: &'a ProjectSpec) -> Self {
         Self {
             file_line_exemptions: CompiledGlobSet::new(&spec.architecture.file_line_exemptions),
-            layers: spec.architecture.layers.iter().map(|l| (l, CompiledGlobSet::new(&l.paths))).collect(),
+            layers: spec.architecture.layers.iter().map(|l| (l, CompiledGlobSet::for_layer_paths(&l.paths))).collect(),
             forbidden_imports: spec.architecture.forbidden_imports.iter()
                 .map(|r| (r, CompiledGlobSet::new(&r.from_globs), CompiledFnmatchSet::new(&r.forbid_patterns)))
                 .collect(),
@@ -206,7 +207,7 @@ fn is_comment_line(ext: &str, line: &str) -> bool {
     }
     if matches!(
         ext,
-        ".go" | ".rs" | ".ts" | ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs"
+        ".go" | ".rs" | ".swift" | ".ts" | ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs"
     ) {
         return stripped.starts_with("//") || stripped.starts_with("/*") || stripped.starts_with('*');
     }
@@ -238,6 +239,7 @@ fn scan_single_file(
     compiled: &CompiledSensorSpec<'_>,
     go_mod: Option<&str>,
     rust_cache: Option<&RustAstParseCache>,
+    swift_pkg: Option<&SwiftPackageIndex>,
 ) -> FileScanResult {
     let mut findings = Vec::new();
     let Some(rel) = rel_posix(path, resolved_root) else {
@@ -287,7 +289,7 @@ fn scan_single_file(
     // 2. Architecture layer DAG & forbidden imports
     if is_code && (!spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty()) {
         let (edges, new_entry) =
-            extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache, None);
+            extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache, swift_pkg);
         cache_entry = new_entry;
         let src_layer = compiled.layer_for_path(&rel);
         let matching_forbidden: Vec<_> = compiled
@@ -496,6 +498,14 @@ pub fn run_project_sensors_with_cache_mode(
 
     let arch_active = !spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty();
     let has_rust = targets.iter().any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("rs")));
+    let has_swift = targets.iter().any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("swift")));
+    let swift_pkg = (arch_active && has_swift).then(|| {
+        if files.is_none() { SwiftPackageIndex::from_files(&resolved_root, &targets) }
+        else { SwiftPackageIndex::discover(&resolved_root, &CompiledGlobSet::new(&spec.project.exclude_globs)) }
+    });
+    if !spec.architecture.layers.is_empty() {
+        if let Some(ref pkg) = swift_pkg { findings.extend(pkg.ambiguity_findings("ARCH_SWIFTPM_MANIFEST_AMBIGUOUS", "architecture")); }
+    }
     let mut rust_cache = if arch_active && has_rust {
         RustAstParseCache::load(&resolved_root, cache_mode)
     } else {
@@ -506,12 +516,11 @@ pub fn run_project_sensors_with_cache_mode(
     let mut ordered_results: Vec<Option<FileScanResult>> = (0..targets.len()).map(|_| None).collect();
     if worker_count <= 1 {
         for (idx, path) in targets.iter().enumerate() {
-            ordered_results[idx] = Some(scan_single_file(path, &resolved_root, spec, &compiled, go_mod.as_deref(), rust_cache.as_ref()));
+            ordered_results[idx] = Some(scan_single_file(path, &resolved_root, spec, &compiled, go_mod.as_deref(), rust_cache.as_ref(), swift_pkg.as_ref()));
         }
     } else {
         let next_idx = AtomicUsize::new(0);
-        let cache_ref = rust_cache.as_ref();
-        let go_mod_ref = go_mod.as_deref();
+        let (cache_ref, go_mod_ref, swift_ref) = (rust_cache.as_ref(), go_mod.as_deref(), swift_pkg.as_ref());
         let batches: Vec<Vec<(usize, FileScanResult)>> = thread::scope(|scope| {
             let handles: Vec<_> = (0..worker_count)
                 .map(|_| {
@@ -522,7 +531,7 @@ pub fn run_project_sensors_with_cache_mode(
                             if idx >= targets.len() {
                                 break;
                             }
-                            let res = scan_single_file(&targets[idx], &resolved_root, spec, &compiled, go_mod_ref, cache_ref);
+                            let res = scan_single_file(&targets[idx], &resolved_root, spec, &compiled, go_mod_ref, cache_ref, swift_ref);
                             local.push((idx, res));
                         }
                         local

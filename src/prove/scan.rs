@@ -14,6 +14,7 @@ use crate::prove::scan_cache::{
     LeanSourceAuditCache, ProveCacheMode, ProveImportCache,
 };
 use crate::rust_ast_imports::{parse_rust_ast_items, resolve_cached_items};
+use crate::swiftpm::SwiftPackageIndex;
 use regex::Regex;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -23,7 +24,7 @@ use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 const CODE_EXTENSIONS: &[&str] = &[
-    ".py", ".go", ".rs", ".lean", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".py", ".go", ".rs", ".lean", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
 ];
 
 fn rel_posix(path: &Path, root: &Path) -> Option<String> {
@@ -72,7 +73,8 @@ fn layer_for_rel<'a>(rel: &str, compiled_layers: &'a [(&'a LayerSpec, CompiledGl
 }
 
 fn resolve_cached_import_items(
-    payload: &CachedFileItems, path: &Path, rel: &str, resolved_root: &Path, go_mod: Option<&str>,
+    payload: &CachedFileItems, path: &Path, rel: &str, resolved_root: &Path,
+    go_mod: Option<&str>, swift_pkg: Option<&SwiftPackageIndex>,
 ) -> Vec<ImportEdge> {
     match payload {
         CachedFileItems::Rust(rust_items) => resolve_cached_items(rust_items, path, resolved_root)
@@ -93,6 +95,10 @@ fn resolve_cached_import_items(
             source_file: rel.to_string(), line: it.line, raw: it.target.clone(),
             resolved_path: resolve_lean_import(&it.target, path, resolved_root),
         }).collect(),
+        CachedFileItems::Swift(items) => items.iter().map(|it| ImportEdge {
+            source_file: rel.to_string(), line: it.line, raw: it.target.clone(),
+            resolved_path: swift_pkg.and_then(|pkg| pkg.resolve_raw_import(&it.target)),
+        }).collect(),
     }
 }
 
@@ -101,6 +107,13 @@ fn resolve_cached_import_items(
 pub fn extract_imports_from_bytes_with_sha(
     path: &Path, rel: &str, bytes: &[u8], content_sha256: Option<String>,
     resolved_root: &Path, go_mod: Option<&str>,
+) -> (Vec<ImportEdge>, Option<CachedImportFileEntry>) {
+    extract_imports_from_bytes_with_context(path, rel, bytes, content_sha256, resolved_root, go_mod, None)
+}
+
+fn extract_imports_from_bytes_with_context(
+    path: &Path, rel: &str, bytes: &[u8], content_sha256: Option<String>,
+    resolved_root: &Path, go_mod: Option<&str>, swift_pkg: Option<&SwiftPackageIndex>,
 ) -> (Vec<ImportEdge>, Option<CachedImportFileEntry>) {
     let Ok(text) = std::str::from_utf8(bytes) else { return (Vec::new(), None); };
     let ext = lower_ext(path);
@@ -117,15 +130,16 @@ pub fn extract_imports_from_bytes_with_sha(
             });
             return (edges, entry);
         }
-        let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None, None);
+        let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None, swift_pkg);
         return (edges, None);
     }
-    let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None, None);
+    let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None, swift_pkg);
     let entry = content_sha256.and_then(|sha| {
         let targets = || edges.iter().map(|e| CachedLineTarget { line: e.line, target: e.raw.clone() }).collect();
         let payload = match ext.as_str() {
             ".go" => CachedFileItems::Go(targets()),
             ".lean" => CachedFileItems::Lean(targets()),
+            ".swift" => CachedFileItems::Swift(targets()),
             ".ts" | ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs" => CachedFileItems::Ts(targets()),
             _ => return None,
         };
@@ -145,27 +159,52 @@ type CodebaseFacts = (
 /// Extract concrete import-graph facts and counterexamples using precompiled globs,
 /// parallel per-file extraction, single-read hashing, and live resolution over an
 /// external unresolved-import cache.
+pub(crate) type DetailedCodebaseFacts = (
+    Vec<LayerEdgeFact>,
+    Vec<ScopedImportFact>,
+    Vec<String>,
+    usize,
+    usize,
+    Vec<ProjectFinding>,
+);
+
+/// Extract concrete import-graph facts and counterexamples using precompiled globs,
+/// parallel per-file extraction, single-read hashing, and live resolution over an
+/// external unresolved-import cache.
 pub fn extract_codebase_facts_with_cache_mode(
     repo_root: &Path, spec: &ProjectSpec, cache_mode: ProveCacheMode<'_>,
 ) -> CodebaseFacts {
+    let (layer_edges, scoped_imports, checked, total_edges, _, counterexamples) =
+        extract_codebase_facts_detailed(repo_root, spec, cache_mode);
+    (layer_edges, scoped_imports, checked, total_edges, counterexamples)
+}
+
+pub(crate) fn extract_codebase_facts_detailed(
+    repo_root: &Path, spec: &ProjectSpec, cache_mode: ProveCacheMode<'_>,
+) -> DetailedCodebaseFacts {
     let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let targets = collect_prove_target_files(&resolved_root, spec);
     let go_mod = detect_go_module(&resolved_root);
 
     let mut checked = Vec::with_capacity(targets.len());
     let mut code_files: Vec<(usize, PathBuf, String, String)> = Vec::new();
-    for path in targets {
-        let Some(rel) = rel_posix(&path, &resolved_root) else { continue; };
+    let mut has_swift = false;
+    for path in &targets {
+        let Some(rel) = rel_posix(path, &resolved_root) else { continue; };
         checked.push(rel.clone());
-        let ext = lower_ext(&path);
+        let ext = lower_ext(path);
         if CODE_EXTENSIONS.contains(&ext.as_str()) {
+            if ext == ".swift" { has_swift = true; }
             let idx = code_files.len();
-            code_files.push((idx, path, rel, ext));
+            code_files.push((idx, path.clone(), rel, ext));
         }
     }
+    let arch_active = !spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty();
+    let swift_pkg = (arch_active && has_swift).then(|| SwiftPackageIndex::from_files(&resolved_root, &targets));
 
     let mut cache = ProveImportCache::load(&resolved_root, cache_mode);
-    let (cache_ref, root_ref, go_mod_ref, files_ref) = (cache.as_ref(), &resolved_root, go_mod.as_deref(), &code_files);
+    let (cache_ref, root_ref, go_mod_ref, swift_ref, files_ref) =
+        (cache.as_ref(), &resolved_root, go_mod.as_deref(), swift_pkg.as_ref(), &code_files);
     let next_idx = AtomicUsize::new(0);
     let n_workers = worker_count_for(code_files.len());
 
@@ -188,18 +227,20 @@ pub fn extract_codebase_facts_with_cache_mode(
                         if let Some(c) = cache_ref {
                             let sha = sha256_hex(&bytes);
                             if let Some(hit_items) = c.get(rel, &sha) {
-                                let edges = resolve_cached_import_items(hit_items, path, rel, root_ref, go_mod_ref);
+                                let edges = resolve_cached_import_items(hit_items, path, rel, root_ref, go_mod_ref, swift_ref);
                                 local.push((orig_idx, edges, None));
                                 continue;
                             }
-                            let (edges, entry) = extract_imports_from_bytes_with_sha(
-                                path, rel, &bytes, Some(sha), root_ref, go_mod_ref,
+                            let (edges, entry) = extract_imports_from_bytes_with_context(
+                                path, rel, &bytes, Some(sha), root_ref, go_mod_ref, swift_ref,
                             );
                             local.push((orig_idx, edges, entry));
                             continue;
                         }
                     }
-                    let (edges, _) = extract_imports_from_bytes_with_sha(path, rel, &bytes, None, root_ref, go_mod_ref);
+                    let (edges, _) = extract_imports_from_bytes_with_context(
+                        path, rel, &bytes, None, root_ref, go_mod_ref, swift_ref,
+                    );
                     local.push((orig_idx, edges, None));
                 }
                 local
@@ -225,19 +266,27 @@ pub fn extract_codebase_facts_with_cache_mode(
     }
 
     let compiled_layers: Vec<(&LayerSpec, CompiledGlobSet)> = spec.architecture.layers.iter()
-        .map(|l| (l, CompiledGlobSet::new(&l.paths))).collect();
+        .map(|l| (l, CompiledGlobSet::for_layer_paths(&l.paths))).collect();
     let compiled_frules: Vec<(&ForbiddenImportRule, CompiledGlobSet, CompiledFnmatchSet)> = spec
         .architecture.forbidden_imports.iter()
         .map(|r| (r, CompiledGlobSet::new(&r.from_globs), CompiledFnmatchSet::new(&r.forbid_patterns)))
         .collect();
 
-    let (mut layer_edges, mut scoped_imports, mut counterexamples, mut total_edges) =
-        (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    let (mut layer_edges, mut scoped_imports, mut counterexamples, mut total_edges, mut layered_code_files) =
+        (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize);
+    if !spec.architecture.layers.is_empty() {
+        if let Some(ref pkg) = swift_pkg {
+            counterexamples.extend(pkg.ambiguity_findings("PROOF_SWIFTPM_MANIFEST_AMBIGUOUS", "proof"));
+        }
+    }
 
     for (idx, edges, _) in extracted {
         let rel = &code_files[idx].2;
         total_edges += edges.len();
         let src_layer = layer_for_rel(rel, &compiled_layers);
+        if src_layer.is_some() {
+            layered_code_files += 1;
+        }
         let active_frules: Vec<(&ForbiddenImportRule, &CompiledFnmatchSet)> = compiled_frules
             .iter()
             .filter(|(_, from_set, _)| from_set.is_match(rel))
@@ -279,7 +328,7 @@ pub fn extract_codebase_facts_with_cache_mode(
         }
     }
 
-    (layer_edges, scoped_imports, checked, total_edges, counterexamples)
+    (layer_edges, scoped_imports, checked, total_edges, layered_code_files, counterexamples)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

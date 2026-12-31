@@ -127,8 +127,8 @@ pub fn detect_fragment_only_handoff_for_mode(
     }
 
     let file_or_commit_markers = [
-        ".rs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".lean", ".md", ".yaml", ".yml",
-        ".json", ".toml", ".sh", ".css", ".html", ".vue", ".svelte", "src/", "tests/", "commit",
+        ".rs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".lean", ".swift", ".md", ".yaml", ".yml",
+        ".json", ".toml", ".sh", ".css", ".html", ".vue", ".svelte", "src/", "sources/", "tests/", "package.swift", "commit",
         "changed files", "modified", "変更ファイル", "コミット",
     ];
     let has_file_or_commit = file_or_commit_markers
@@ -136,7 +136,7 @@ pub fn detect_fragment_only_handoff_for_mode(
         .any(|m| low.contains(m) || trimmed.contains(m));
 
     let verify_markers = [
-        "exit", "pass", "cargo", "npm", "pnpm", "pytest", "lake", "birkin", "test", "clippy",
+        "exit", "pass", "cargo", "npm", "pnpm", "pytest", "lake", "swift", "birkin", "test", "clippy",
         "検証", "終了コード",
     ];
     let has_verify_evidence = verify_markers
