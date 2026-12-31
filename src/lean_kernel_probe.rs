@@ -258,7 +258,7 @@ fn parse_kernel_info_json(bin: &Path, raw: &str) -> Result<CachedKernelInfo, Str
 /// child execs. The condition clears on its own, and it says nothing about the
 /// binary's compatibility, so the probe retries briefly instead of reporting the
 /// kernel as unusable.
-fn is_text_file_busy(err: &std::io::Error) -> bool {
+pub(crate) fn is_text_file_busy(err: &std::io::Error) -> bool {
     #[cfg(unix)]
     {
         err.raw_os_error() == Some(26)
@@ -274,7 +274,7 @@ fn is_text_file_busy(err: &std::io::Error) -> bool {
 ///
 /// The retry is bounded (about 1.6s of backoff in total) so a binary that is
 /// genuinely unusable still fails, and any other spawn error is returned at once.
-fn spawn_probe_with_busy_retry(
+pub(crate) fn spawn_probe_with_busy_retry(
     cmd: &mut std::process::Command,
 ) -> std::io::Result<std::process::Child> {
     const ATTEMPTS: u32 = 20;
