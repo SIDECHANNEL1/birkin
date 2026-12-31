@@ -34,6 +34,11 @@ open BirkinSpec.ClaimGate
 #print axioms postaudit_clean
 #print axioms postaudit_records_violation
 #print axioms evidence_is_external
+#print axioms gate_accepts_cited
+#print axioms gate_accepts_labelled_hypothesis
+#print axioms gate_rejects_uncited_zmk
+#print axioms gate_rejects_uncited_manual
+#print axioms gate_rejects_clarify_only
 
 def requiredTheorems : List String := [
   "gate_admit_no_uncited",
