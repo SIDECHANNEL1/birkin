@@ -27,7 +27,8 @@ use crate::cli::ops::{
     handle_sync, SyncArgs,
 };
 use crate::cli::project::{
-    handle_audit, handle_check, handle_eval_rules, handle_guide, handle_init, handle_review,
+    handle_audit, handle_check, handle_eval_rules, handle_guide, handle_init, handle_rev,
+    handle_review,
 };
 use crate::report::{format_human, write_state_atomic};
 use crate::static_check::verify_static_with_plugins;
@@ -105,6 +106,8 @@ pub enum Commands {
     Guide(ProjectCommonArgs),
     /// Run 6-axis repository readiness audit
     Audit(ProjectCommonArgs),
+    /// Print the current git head and working-tree digest (the value a handoff claims)
+    Rev(ProjectCommonArgs),
     /// Run deterministic sensors and optional canonical verify commands
     Check {
         #[command(flatten)]
@@ -421,6 +424,7 @@ pub fn dispatch(cli: Cli) -> i32 {
         } => handle_init(&path, write, force, as_json),
         Commands::Guide(c) => handle_guide(&c.path, c.spec.as_deref(), c.as_json),
         Commands::Audit(c) => handle_audit(&c.path, c.spec.as_deref(), c.as_json),
+        Commands::Rev(c) => handle_rev(&c.path, c.as_json),
         Commands::Check {
             common,
             files,

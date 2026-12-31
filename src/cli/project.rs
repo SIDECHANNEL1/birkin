@@ -531,3 +531,31 @@ pub fn handle_eval_rules(
     emit(&report, as_json, &lines.join("\n"));
     exit_code
 }
+
+/// Print the current git head and working-tree digest - the value `birkin unit evaluate`
+/// expects in a handoff's `claimed_tree_digest`, and which no other command exposes.
+pub fn handle_rev(path: &Path, as_json: bool) -> i32 {
+    let rev = crate::ledger::git_revision_state(path, None);
+    let Some(tree_digest) = rev.tree_digest.clone() else {
+        eprintln!("ERROR: cannot snapshot the working tree at {}", path.display());
+        return EXIT_TOOL_ERROR;
+    };
+    if as_json {
+        println!(
+            "{}",
+            json!({
+                "command": "rev",
+                "repo": path.display().to_string(),
+                "head": rev.git_head,
+                "tree_digest": tree_digest,
+                "dirty": rev.git_dirty,
+                "is_git": rev.is_git,
+            })
+        );
+    } else {
+        println!("head: {}", rev.git_head.unwrap_or_else(|| "(none)".to_string()));
+        println!("tree_digest: {tree_digest}");
+        println!("dirty: {}", rev.git_dirty);
+    }
+    EXIT_PASS
+}
