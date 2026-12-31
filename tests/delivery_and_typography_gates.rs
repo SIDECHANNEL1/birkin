@@ -1,7 +1,7 @@
 //! End-to-end tests for global Lean-backed PR delivery workflow and EN+JA self-hosted typography gates.
 
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
-use birkin::delivery_contract::{eval_delivery, KernelDeliveryRequest};
+use birkin::contracts::delivery::{eval_delivery, KernelDeliveryRequest};
 use birkin::models::RuntimeGuardsPolicy;
 use birkin::pre_tool_guard::evaluate_pre_tool_call_with_policy;
 use birkin::project_models::load_project_spec;
@@ -414,7 +414,7 @@ fn pre_tool_and_git_hooks_enforce_global_pr_workflow() {
     // Marker-only broken pre-push hook is refused by installer
     let broken_hook = no_spec.join(".git/hooks/pre-push");
     fs::write(&broken_hook, "#!/bin/sh\n# birkin-managed-pre-push\n").unwrap();
-    assert!(birkin::delivery_contract::install_git_pre_push_hook(no_spec).is_err());
+    assert!(birkin::contracts::delivery::install_git_pre_push_hook(no_spec).is_err());
 
     // Explicit missing BIRKIN_POLICY_PATH fails closed (non-zero)
     let missing_pol = Command::new(bin)

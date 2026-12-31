@@ -1,7 +1,7 @@
 use crate::common::{
     find_python3_abs, run_birkin_with_policy, workspace_kernel_bin, write_test_policy,
 };
-use birkin::fanout_contract::DELEGATE_RUNTIME_ENV;
+use birkin::contracts::fanout::DELEGATE_RUNTIME_ENV;
 use birkin::lean_kernel::{
     collect_trusted_kernel_candidates, select_compatible_kernel_from,
     select_compatible_kernel_observed, KernelProbeOutcome, DEFAULT_KERNEL_PROBE_TIMEOUT,

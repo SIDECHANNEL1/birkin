@@ -1,7 +1,7 @@
 //! Hardening tests covering protected-path list reductions, merge net diffs,
 //! synthetic PR merge commits, subdirectory projects, and intermediate-dir overlaps.
 
-use birkin::plan_contract::{
+use birkin::contracts::plan::{
     validate_plan_document_with_protected_paths,
     verify_plan_dispatch_checked_with_protected_paths,
 };

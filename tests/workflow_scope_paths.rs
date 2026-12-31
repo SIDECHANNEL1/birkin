@@ -1,4 +1,4 @@
-use birkin::scope_contract::{collect_git_changed_paths, verify_task_scope, PathAuthority};
+use birkin::contracts::scope::{collect_git_changed_paths, verify_task_scope, PathAuthority};
 use birkin::workflow_models::PlanTaskSpec;
 use std::fs;
 use std::path::Path;

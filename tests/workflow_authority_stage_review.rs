@@ -1,9 +1,9 @@
 //! Compare workflow decisions with Lean and exercise their evidence adapters on real inputs.
 mod common;
 
-use birkin::authority_contract::verify_dispatch;
+use birkin::contracts::authority::verify_dispatch;
 use birkin::review_closure::verify_review_closure;
-use birkin::stage_contract::{
+use birkin::contracts::stage::{
     parse_test_counts, stage_admitted, verify_sawyer, verify_toolchain_pins, SawyerPhase,
     TestCounts,
 };

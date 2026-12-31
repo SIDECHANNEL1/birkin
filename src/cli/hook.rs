@@ -2,10 +2,10 @@
 
 use crate::autonomy_guard::evaluate_autonomy_stop_guard;
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use crate::delivery_contract::{
+use crate::contracts::delivery::{
     evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
 };
-use crate::loop_contract::{evaluate_pr_loop, query_github_pr_status_hybrid, LoopOptions};
+use crate::contracts::loop_convergence::{evaluate_pr_loop, query_github_pr_status_hybrid, LoopOptions};
 use crate::loop_enforcement::{
     audit_unspecced_repo_files, load_global_policy_or_default, load_global_policy_strict,
 };
@@ -334,7 +334,7 @@ pub fn handle_hook_pre_push(
     if targets.is_empty() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         let mut buf = String::new();
         if std::io::stdin().read_to_string(&mut buf).is_ok() {
-            for (sha, branch) in crate::delivery_contract::parse_pre_push_updates(&buf) {
+            for (sha, branch) in crate::contracts::delivery::parse_pre_push_updates(&buf) {
                 if !branch.is_empty() {
                     targets.push(branch);
                 }
@@ -344,7 +344,7 @@ pub fn handle_hook_pre_push(
             }
         }
     }
-    let eval = match crate::delivery_contract::evaluate_delivery_push_with_commits(
+    let eval = match crate::contracts::delivery::evaluate_delivery_push_with_commits(
         &repo_root,
         &spec,
         &targets,

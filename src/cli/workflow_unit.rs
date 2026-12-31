@@ -2,14 +2,14 @@
 //! fan-out/authority admission and fail-closed reservation cancellation (Layer 5 `cli`).
 
 pub use crate::cli::workflow_unit_eval::{handle_unit_evaluate, UnitEvaluateArgs};
-use crate::authority_contract::verify_dispatch_checked;
+use crate::contracts::authority::verify_dispatch_checked;
 use crate::config_utils::{load_policy, sha256_hex};
 use crate::constants::{EXIT_PASS, EXIT_STATIC};
 use crate::fanout_cancel::{
     evaluate_unit_cancel, resolve_candidate_provenance_and_policy_model, CandidatePolicyInput,
     UnitCancelCheckInput,
 };
-use crate::fanout_contract::{
+use crate::contracts::fanout::{
     canonicalize_model_slug, canonicalize_runtime_slug, certify_unit_admit_triple,
     evaluate_plan_fanout_admission_for_keys, PlanFanoutEvalInput,
 };
@@ -21,7 +21,7 @@ use crate::fanout_kanban::{
 use crate::fanout_state::{terminal_plan_task_ids, FanoutPlanLock};
 use crate::lean_certify::attach_attestation;
 use crate::ledger::{preflight_ledger_writable, VerifiedLedgerSnapshot};
-use crate::plan_contract::{
+use crate::contracts::plan::{
     parse_plan_for_admit_str, verify_plan_dispatch_checked_with_protected_paths,
 };
 use crate::cli::workflow::{

@@ -1,4 +1,4 @@
-use birkin::plan_contract::{load_plan_document, validate_plan_document};
+use birkin::contracts::plan::{load_plan_document, validate_plan_document};
 use birkin::workflow_models::PlanDocument;
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
@@ -10,7 +10,7 @@ fn portable_plan() -> Value {
         "outcome": "Validate incoming plans.",
         "non_goals": [],
         "constraints": ["Use the existing loader."],
-        "evidence": ["src/plan_contract.rs"],
+        "evidence": ["src/contracts/plan.rs"],
         "questions": [{"id": "follow-up", "question": "Who maintains the fixtures?", "blocks": []}],
         "tasks": [{
             "id": "loader",

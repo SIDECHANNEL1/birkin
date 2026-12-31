@@ -1,4 +1,4 @@
-use birkin::fanout_contract::{
+use birkin::contracts::fanout::{
     KernelFanoutRequest, KernelFanoutWorkerLink, KernelVerifierGroup, DELEGATE_RUNTIME_ENV,
 };
 #[cfg(unix)]

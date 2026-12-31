@@ -192,7 +192,7 @@ pub fn run_post_edit_hook(
 pub fn run_pre_commit_hook(repo_root: &Path) -> Result<(i32, Vec<ProjectFinding>, String), String> {
     let resolved = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     if find_spec_file(&resolved).is_none() {
-        let delivery_findings = crate::delivery_contract::pre_commit_delivery_findings(
+        let delivery_findings = crate::contracts::delivery::pre_commit_delivery_findings(
             &resolved,
             &crate::project_models::ProjectSpec::default(),
         );
@@ -227,7 +227,7 @@ pub fn run_pre_commit_hook(repo_root: &Path) -> Result<(i32, Vec<ProjectFinding>
     {
         findings.extend(audit_guides(&resolved, &spec, None));
     }
-    findings.extend(crate::delivery_contract::pre_commit_delivery_findings(&resolved, &spec));
+    findings.extend(crate::contracts::delivery::pre_commit_delivery_findings(&resolved, &spec));
 
     let dur_ms = t0.elapsed().as_millis();
     let has_errors = findings.iter().any(|f| f.severity == "error");

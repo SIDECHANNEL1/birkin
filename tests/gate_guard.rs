@@ -1,6 +1,6 @@
 //! Plan-admission and end-to-end Git change-set tests for `workflow.protected_paths`.
 
-use birkin::plan_contract::{
+use birkin::contracts::plan::{
     validate_plan_document_with_protected_paths,
     verify_plan_dispatch_checked_with_protected_paths,
 };

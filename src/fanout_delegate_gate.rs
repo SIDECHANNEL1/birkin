@@ -5,7 +5,7 @@
 //! default), while a finite value bounds `active + pending + candidate` for
 //! constrained callers. Limits never arrive through tool arguments.
 
-use crate::fanout_contract::eval_fanout;
+use crate::contracts::fanout::eval_fanout;
 use crate::pre_tool_guard::PreToolDecision;
 use crate::workflow_models::{DelegateRuntimeEnvelope, KernelFanoutRequest};
 use serde::Deserialize;

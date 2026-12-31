@@ -7,7 +7,7 @@ use crate::lean_certify::{
     attach_attestation, certify_obligation, CertObligation, CertificationOutcome,
 };
 use crate::ledger::{append_receipt_durable_with_io, DurableReceiptRequest};
-use crate::plan_contract::{
+use crate::contracts::plan::{
     build_plan_kernel_request, load_plan_document, validate_plan_document_with_protected_paths,
 };
 use crate::project_init::detect_project_spec;
@@ -15,7 +15,7 @@ use crate::project_models::{
     find_repo_root, find_spec_file, load_project_spec, ProjectFinding, ProjectSpec,
 };
 use crate::review_closure::verify_review_closure_checked;
-use crate::scope_contract::{check_declared_checkout_root, collect_git_changed_paths, verify_task_scope_checked, PathAuthority};
+use crate::contracts::scope::{check_declared_checkout_root, collect_git_changed_paths, verify_task_scope_checked, PathAuthority};
 use crate::workflow_models::{ActiveUnitRecord, ReviewStateDocument, REVIEW_CLOSURE_RECEIPT_COMMAND};
 use crate::cli::workflow_ops::{handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction, CutoverAction, DeliveryAction};
 use crate::cli::workflow_stage::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};

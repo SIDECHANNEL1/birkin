@@ -3,7 +3,7 @@ use crate::common::{
     plan_cards_with_verifiers, run_birkin_with_policy, setup_fake_hermes_paths,
     setup_fake_hermes_paths_with_python, write_json, write_test_policy,
 };
-use birkin::fanout_contract::canonical_repo_plan_keys;
+use birkin::contracts::fanout::canonical_repo_plan_keys;
 use birkin::fanout_kanban::query_kanban_card;
 use birkin::fanout_state::{plan_state_file_path, resolve_fanout_state_dir, FanoutPlanLock};
 use birkin::ledger::{git_revision_state, read_receipts};

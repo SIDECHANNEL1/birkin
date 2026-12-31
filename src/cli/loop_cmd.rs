@@ -2,7 +2,7 @@
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::ledger::append_receipt;
-use crate::loop_contract::{evaluate_pr_loop, repo_head_sha, repo_is_clean, LoopOptions};
+use crate::contracts::loop_convergence::{evaluate_pr_loop, repo_head_sha, repo_is_clean, LoopOptions};
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
 use clap::Args;

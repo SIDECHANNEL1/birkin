@@ -5,24 +5,21 @@
 //!   1. models: models, project_models, proof_models, workflow_models
 //!   2. utils: config_utils, imports_parser, ledger
 //!   3. engines: static_check, live, model_sync, drift, guides, project_init, prove, sensors, verify,
-//!      plan_contract, scope_contract, authority_contract, stage_contract, review_closure
+//!      contracts, review_closure
 //!   4. orchestration: client_sync, gc, steer, hooks, report
 //!   5. cli: cli, lib, main
 
-pub mod authority_contract;
 pub mod autonomy_guard;
-pub mod cadence_contract;
 pub mod cli;
 pub mod client_sync;
 pub mod config_utils;
 pub mod constants;
 pub mod context_hygiene;
-pub mod delivery_contract;
+pub mod contracts;
 pub mod drift;
 pub mod falsify;
 pub mod fanout_cancel;
 pub mod fanout_certificate;
-pub mod fanout_contract;
 pub mod fanout_delegate_gate;
 pub mod fanout_io;
 pub mod fanout_journal;
@@ -48,13 +45,10 @@ pub mod lean_kernel;
 pub mod lean_kernel_probe;
 pub mod ledger;
 pub mod live;
-pub mod loop_contract;
 pub mod loop_enforcement;
 pub mod loop_github;
 pub mod model_sync;
 pub mod models;
-pub mod ops_contract;
-pub mod plan_contract;
 pub mod pre_tool_guard;
 pub mod project_init;
 pub mod project_models;
@@ -63,11 +57,8 @@ pub mod prove;
 pub mod report;
 pub mod review_closure;
 pub mod rust_ast_imports;
-pub mod scope_contract;
 pub mod script_guard;
 pub mod sensors;
-pub mod skill_routing_contract;
-pub mod stage_contract;
 pub mod static_check;
 pub mod steer;
 pub mod unit_convergence;

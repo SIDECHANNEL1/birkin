@@ -4,7 +4,7 @@
 use crate::constants::{EXIT_PASS, EXIT_STATIC};
 use crate::fanout_io::AcquiredCanonicalPlan;
 use crate::lean_certify::{attach_attestation, CertificationOutcome};
-use crate::plan_contract::parse_plan_document_str;
+use crate::contracts::plan::parse_plan_document_str;
 use crate::unit_convergence::{
     certify_unit_convergence, evaluate_unit_convergence, resolve_certified_verdict,
     ChecksManifest, UnitEvaluateOptions, WorkerHandoffDocument,

@@ -1,7 +1,7 @@
 //! Integration and differential Lean-kernel tests for `birkin loop` and hybrid GitHub PR lookups.
 
 use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use birkin::loop_contract::{
+use birkin::contracts::loop_convergence::{
     eval_loop, parse_github_repo_slug, percent_encode_query_component,
     resolve_push_remote_and_ref, KernelLoopRequest,
 };

@@ -12,7 +12,7 @@ allowed_axioms:
 surfaces:
   - name: AuthorityContract
     lean_module: BirkinSpec.AuthorityContract
-    rust_counterpart: src/authority_contract.rs
+    rust_counterpart: src/contracts/authority.rs
     status: proven
     axioms: [propext]
     oracle_diff: null
@@ -54,7 +54,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: CadenceContract
     lean_module: BirkinSpec.CadenceContract
-    rust_counterpart: src/cadence_contract.rs
+    rust_counterpart: src/contracts/cadence.rs
     status: proven
     axioms: [propext]
     oracle_diff: null
@@ -103,7 +103,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: DeliveryWorkflow
     lean_module: BirkinSpec.DeliveryWorkflow
-    rust_counterpart: src/delivery_contract.rs
+    rust_counterpart: src/contracts/delivery.rs
     status: proven
     axioms: [propext]
     oracle_diff: null
@@ -159,7 +159,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: FanoutAdmission
     lean_module: BirkinSpec.FanoutAdmission
-    rust_counterpart: src/fanout_contract.rs
+    rust_counterpart: src/contracts/fanout.rs
     status: proven
     axioms: [Classical.choice, Quot.sound, propext]
     oracle_diff: null
@@ -228,7 +228,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: LoopConvergence
     lean_module: BirkinSpec.LoopConvergence
-    rust_counterpart: src/loop_contract.rs
+    rust_counterpart: src/contracts/loop_convergence.rs
     status: proven
     axioms: [Classical.choice, Quot.sound, propext]
     oracle_diff: null
@@ -274,7 +274,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: OpsAdmission
     lean_module: BirkinSpec.OpsAdmission
-    rust_counterpart: src/ops_contract.rs
+    rust_counterpart: src/contracts/ops.rs
     status: proven
     axioms: [propext]
     oracle_diff: null
@@ -305,7 +305,7 @@ surfaces:
     notes: Lean reference oracle (birkin-oracle root); defines no theorems. Rust runtime is differentially tested against it.
   - name: PlanContract
     lean_module: BirkinSpec.PlanContract
-    rust_counterpart: src/plan_contract.rs
+    rust_counterpart: src/contracts/plan.rs
     status: proven
     axioms: [Classical.choice, Quot.sound, propext]
     oracle_diff: null
@@ -348,7 +348,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: ScopeContract
     lean_module: BirkinSpec.ScopeContract
-    rust_counterpart: src/scope_contract.rs
+    rust_counterpart: src/contracts/scope.rs
     status: proven
     axioms: [Classical.choice, Quot.sound, propext]
     oracle_diff: null
@@ -376,7 +376,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: SkillRoutingContract
     lean_module: BirkinSpec.SkillRoutingContract
-    rust_counterpart: src/skill_routing_contract.rs
+    rust_counterpart: src/contracts/skill_routing.rs
     status: proven
     axioms: [propext]
     oracle_diff: null
@@ -403,7 +403,7 @@ surfaces:
     last_checked: 2026-12-16
   - name: StageAdmission
     lean_module: BirkinSpec.StageAdmission
-    rust_counterpart: src/stage_contract.rs
+    rust_counterpart: src/contracts/stage.rs
     status: proven
     axioms: [propext]
     oracle_diff: null
