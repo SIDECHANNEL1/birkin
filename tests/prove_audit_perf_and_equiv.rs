@@ -184,7 +184,25 @@ const GOLDEN_BIRKIN_SPEC_THEOREMS: &[&str] = &[
     "BirkinSpec.unitNextAction_budget_exhausted_stops", "BirkinSpec.unitNextAction_repeated_sig_no_blind_retry",
     "BirkinSpec.unitNextAction_stall_no_blind_retry", "BirkinSpec.unitAccepted_check_set_changed_false",
     "BirkinSpec.unitNextAction_check_set_changed_no_blind_retry", "BirkinSpec.unitNextAction_claim_mismatch_no_blind_retry",
-];
+
+    "BirkinSpec.ClaimGate.gate_admit_no_uncited",
+    "BirkinSpec.ClaimGate.gate_admit_means_checked",
+    "BirkinSpec.ClaimGate.gate_state_report_needs_action",
+    "BirkinSpec.ClaimGate.gate_append_uncited_rejected",
+    "BirkinSpec.ClaimGate.gate_prepend_uncited_rejected",
+    "BirkinSpec.ClaimGate.gate_prose_prefix_neutral",
+    "BirkinSpec.ClaimGate.gate_clarify_only_rejected",
+    "BirkinSpec.ClaimGate.gate_hypothesis_needs_settle",
+    "BirkinSpec.ClaimGate.postaudit_cannot_send",
+    "BirkinSpec.ClaimGate.rejected_never_sent",
+    "BirkinSpec.ClaimGate.postaudit_clean",
+    "BirkinSpec.ClaimGate.postaudit_records_violation",
+    "BirkinSpec.ClaimGate.evidence_is_external",
+    "BirkinSpec.ClaimGate.gate_accepts_cited",
+    "BirkinSpec.ClaimGate.gate_accepts_labelled_hypothesis",
+    "BirkinSpec.ClaimGate.gate_rejects_uncited_zmk",
+    "BirkinSpec.ClaimGate.gate_rejects_uncited_manual",
+    "BirkinSpec.ClaimGate.gate_rejects_clarify_only",];
 
 fn timing_budget_scale() -> Option<f64> {
     if let Ok(skip) = env::var("BIRKIN_SKIP_TIMING_GUARD") {
@@ -233,7 +251,7 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     // Unconditional golden theorem-set and equivalence assertions.
     let expected_spec: BTreeSet<&str> = GOLDEN_BIRKIN_SPEC_THEOREMS.iter().copied().collect();
     let expected_gen: BTreeSet<&str> = GOLDEN_GENERATED_THEOREMS.iter().copied().collect();
-    assert_eq!(expected_spec.len(), 246);
+    assert_eq!(expected_spec.len(), 264);
     assert_eq!(expected_gen.len(), 11);
 
     let warm_spec_proved: BTreeSet<&str> = warm
@@ -265,8 +283,8 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     assert_eq!(warm_spec_audited, expected_spec);
     assert_eq!(warm_gen_proved, expected_gen);
     assert_eq!(warm_gen_audited, expected_gen);
-    assert_eq!(cold.custom_projects[0]["theorems_audited"], 246);
-    assert_eq!(warm.custom_projects[0]["theorems_audited"], 246);
+    assert_eq!(cold.custom_projects[0]["theorems_audited"], 264);
+    assert_eq!(warm.custom_projects[0]["theorems_audited"], 264);
     assert_eq!(cold.axioms_audited, warm.axioms_audited);
     assert_eq!(cold.files_checked, warm.files_checked);
     assert_eq!(cold.total_import_edges, warm.total_import_edges);
