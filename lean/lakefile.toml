@@ -1,6 +1,6 @@
 name = "birkin-spec"
 version = "0.8.2"
-defaultTargets = ["BirkinSpec", "birkin-kernel", "birkin-oracle"]
+defaultTargets = ["BirkinSpec", "birkin-kernel", "birkin-oracle", "claimgate-gate", "claimgate-audit"]
 
 [[lean_lib]]
 name = "BirkinSpec"
@@ -12,3 +12,11 @@ root = "BirkinSpec.Kernel"
 [[lean_exe]]
 name = "birkin-oracle"
 root = "BirkinSpec.Oracle"
+
+[[lean_exe]]
+name = "claimgate-gate"
+root = "BirkinSpec.ClaimGate.Gate"
+
+[[lean_exe]]
+name = "claimgate-audit"
+root = "BirkinSpec.ClaimGate.Audit"

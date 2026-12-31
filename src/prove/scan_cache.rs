@@ -21,7 +21,7 @@ use tempfile::Builder;
 
 pub const PROVE_IMPORT_CACHE_VERSION: u32 = 2;
 pub const PROVE_IMPORT_CACHE_FILENAME: &str = "prove-imports-v2.json";
-pub const LEAN_AUDIT_CACHE_VERSION: u32 = 1;
+pub const LEAN_AUDIT_CACHE_VERSION: u32 = 2;
 pub const LEAN_AUDIT_CACHE_FILENAME: &str = "prove-lean-audit-v1.json";
 const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 

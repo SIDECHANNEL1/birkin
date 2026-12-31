@@ -858,6 +858,24 @@ proofs:
         - BirkinSpec.unitAccepted_check_set_changed_false
         - BirkinSpec.unitNextAction_check_set_changed_no_blind_retry
         - BirkinSpec.unitNextAction_claim_mismatch_no_blind_retry
+        - BirkinSpec.ClaimGate.gate_admit_no_uncited
+        - BirkinSpec.ClaimGate.gate_admit_means_checked
+        - BirkinSpec.ClaimGate.gate_state_report_needs_action
+        - BirkinSpec.ClaimGate.gate_append_uncited_rejected
+        - BirkinSpec.ClaimGate.gate_prepend_uncited_rejected
+        - BirkinSpec.ClaimGate.gate_prose_prefix_neutral
+        - BirkinSpec.ClaimGate.gate_clarify_only_rejected
+        - BirkinSpec.ClaimGate.gate_hypothesis_needs_settle
+        - BirkinSpec.ClaimGate.postaudit_cannot_send
+        - BirkinSpec.ClaimGate.rejected_never_sent
+        - BirkinSpec.ClaimGate.postaudit_clean
+        - BirkinSpec.ClaimGate.postaudit_records_violation
+        - BirkinSpec.ClaimGate.evidence_is_external
+        - BirkinSpec.ClaimGate.gate_accepts_cited
+        - BirkinSpec.ClaimGate.gate_accepts_labelled_hypothesis
+        - BirkinSpec.ClaimGate.gate_rejects_uncited_zmk
+        - BirkinSpec.ClaimGate.gate_rejects_uncited_manual
+        - BirkinSpec.ClaimGate.gate_rejects_clarify_only
 
 workflow:
   enabled_contracts:
