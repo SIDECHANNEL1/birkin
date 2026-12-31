@@ -194,10 +194,15 @@ fn kernel_session_slot() -> &'static Mutex<Option<KernelSession>> {
 }
 
 fn spawn_kernel_session(bin: &Path) -> Result<KernelSession, String> {
-    let mut child = Command::new(bin)
-        .arg("--serve")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn()
+    // A kernel copied into place moments ago can be transiently busy on Linux
+    // (`ETXTBSY`); reuse the probe's bounded retry so a live session is not
+    // refused for a condition that clears on its own.
+    let mut cmd = Command::new(bin);
+    cmd.arg("--serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = crate::lean_kernel_probe::spawn_probe_with_busy_retry(&mut cmd)
         .map_err(|e| format!("Failed spawning Lean kernel {}: {e}", bin.display()))?;
     let stdin = child.stdin.take().ok_or_else(|| format!("Failed opening stdin for Lean kernel {}", bin.display()))?;
     let stdout = child.stdout.take().ok_or_else(|| format!("Failed opening stdout for Lean kernel {}", bin.display()))?;
