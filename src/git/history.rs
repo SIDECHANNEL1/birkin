@@ -1,7 +1,7 @@
 //! Git-history, net-diff, subdirectory-prefix, and base-list-reduction checks
 //! for `workflow.protected_paths`.
 
-use crate::gate_guard::{
+use super::guard::{
     dedup_globs, git_path, guard_error_finding, guard_warning_finding, is_shallow_repo,
     is_spec_rel, matching_protected_glob, normalize_project_prefix, normalize_rel_path,
     parse_gate_change_justification, parse_nul_project_paths, read_protected_paths_at_rev,
