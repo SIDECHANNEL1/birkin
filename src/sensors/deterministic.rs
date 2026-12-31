@@ -7,7 +7,7 @@ use crate::glob::{CompiledFnmatchSet, CompiledGlobSet};
 use crate::imports_parser::{detect_go_module, extract_imports_for_file_with_content};
 use crate::project_models::{ForbiddenImportRule, LayerSpec, ProjectFinding, ProjectSpec, RegexRule};
 use crate::rust_ast_imports::{CachedRustFileEntry, ParseCacheMode, RustAstParseCache};
-use crate::swiftpm::SwiftPackageIndex;
+use crate::swiftpm::{maybe_arch_no_edges_finding, SwiftPackageIndex};
 use regex::{Regex, RegexSet};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -226,10 +226,14 @@ fn has_cjk(s: &str) -> bool {
     })
 }
 
+#[derive(Default)]
 struct FileScanResult {
     checked_rel: Option<String>,
     findings: Vec<ProjectFinding>,
     cache_entry: Option<CachedRustFileEntry>,
+    is_layered_code: bool,
+    resolved_layer_edges: usize,
+    import_edges: usize,
 }
 
 fn scan_single_file(
@@ -243,29 +247,25 @@ fn scan_single_file(
 ) -> FileScanResult {
     let mut findings = Vec::new();
     let Some(rel) = rel_posix(path, resolved_root) else {
-        return FileScanResult { checked_rel: None, findings, cache_entry: None };
+        return FileScanResult::default();
     };
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| format!(".{}", s.to_lowercase()))
-        .unwrap_or_default();
+    let ext = path.extension().and_then(|e| e.to_str()).map(|s| format!(".{}", s.to_lowercase())).unwrap_or_default();
     let checked_rel = Some(rel.clone());
 
     if !ext.is_empty() && !TEXT_EXTENSIONS.contains(&ext.as_str()) {
-        return FileScanResult { checked_rel, findings, cache_entry: None };
+        return FileScanResult { checked_rel, ..Default::default() };
     }
     let Ok(raw_bytes) = fs::read(path) else {
-        return FileScanResult { checked_rel, findings, cache_entry: None };
+        return FileScanResult { checked_rel, ..Default::default() };
     };
     let probe_len = raw_bytes.len().min(4096);
     if raw_bytes[..probe_len].contains(&0u8) {
-        return FileScanResult { checked_rel, findings, cache_entry: None };
+        return FileScanResult { checked_rel, ..Default::default() };
     }
     let text = String::from_utf8_lossy(&raw_bytes);
     let lines: Vec<&str> = text.lines().collect();
     let is_code = CODE_EXTENSIONS.contains(&ext.as_str());
-    let mut cache_entry = None;
+    let (mut cache_entry, mut is_layered_code, mut resolved_layer_edges, mut import_edges) = (None, false, 0, 0);
 
     // 1. File line budget (code files only)
     if is_code
@@ -292,6 +292,8 @@ fn scan_single_file(
             extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache, swift_pkg);
         cache_entry = new_entry;
         let src_layer = compiled.layer_for_path(&rel);
+        is_layered_code = src_layer.is_some();
+        import_edges = edges.len();
         let matching_forbidden: Vec<_> = compiled
             .forbidden_imports
             .iter()
@@ -301,6 +303,7 @@ fn scan_single_file(
         for edge in edges {
             if let (Some(sl), Some(ref resolved_dst)) = (src_layer, &edge.resolved_path) {
                 if let Some(dl) = compiled.layer_for_path(resolved_dst) {
+                    resolved_layer_edges += 1;
                     if dl.name != sl.name && !sl.allowed_dependencies.iter().any(|a| a == &dl.name) {
                         let allowed = if sl.allowed_dependencies.is_empty() {
                             "none".to_string()
@@ -459,7 +462,7 @@ fn scan_single_file(
         }
     }
 
-    FileScanResult { checked_rel, findings, cache_entry }
+    FileScanResult { checked_rel, findings, cache_entry, is_layered_code, resolved_layer_edges, import_edges }
 }
 
 pub fn run_project_sensors(
@@ -547,16 +550,18 @@ pub fn run_project_sensors_with_cache_mode(
         }
     }
 
-    let mut checked_rel = Vec::with_capacity(targets.len());
-    let mut cache_updates = Vec::new();
+    let (mut checked_rel, mut cache_updates) = (Vec::with_capacity(targets.len()), Vec::new());
+    let (mut layered_files, mut resolved_layer_edges, mut total_import_edges) = (0usize, 0usize, 0usize);
     for res in ordered_results.into_iter().flatten() {
-        if let Some(rel) = res.checked_rel {
-            checked_rel.push(rel);
-        }
+        if let Some(rel) = res.checked_rel { checked_rel.push(rel); }
+        if res.is_layered_code { layered_files += 1; }
+        resolved_layer_edges += res.resolved_layer_edges;
+        total_import_edges += res.import_edges;
         findings.extend(res.findings);
-        if let Some(entry) = res.cache_entry {
-            cache_updates.push(entry);
-        }
+        if let Some(entry) = res.cache_entry { cache_updates.push(entry); }
+    }
+    if files.is_none() {
+        findings.extend(maybe_arch_no_edges_finding(spec, layered_files, resolved_layer_edges, total_import_edges, "architecture"));
     }
     if let Some(ref mut cache) = rust_cache {
         cache.save_updates(cache_updates);

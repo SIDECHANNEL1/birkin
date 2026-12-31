@@ -553,11 +553,41 @@ impl SwiftPackageIndex {
 
 /// Shared builder for `PROOF_ARCH_NO_EDGES` keeping `deterministic.rs` and `prove/mod.rs` under 600 lines.
 pub fn maybe_arch_no_edges_finding(
-    _spec: &ProjectSpec,
-    _layered_code_files: usize,
-    _resolved_layer_edges: usize,
-    _total_import_edges: usize,
-    _category: &str,
+    spec: &ProjectSpec,
+    layered_code_files: usize,
+    resolved_layer_edges: usize,
+    total_import_edges: usize,
+    category: &str,
 ) -> Option<ProjectFinding> {
-    None
+    let n_layers = spec.architecture.layers.len();
+    if n_layers == 0 {
+        return None;
+    }
+    let vacuous = layered_code_files == 0 || (n_layers >= 2 && resolved_layer_edges == 0);
+    if !vacuous {
+        return None;
+    }
+    let langs = if spec.project.languages.is_empty() {
+        "none".to_string()
+    } else {
+        spec.project.languages.join(", ")
+    };
+    Some(ProjectFinding {
+        rule: "PROOF_ARCH_NO_EDGES".into(),
+        category: category.into(),
+        severity: "error".into(),
+        file: None,
+        line: None,
+        message: format!(
+            "Declared architecture.layers ({n_layers} layers) resolved zero dependency edges across {layered_code_files} layered code file(s) ({total_import_edges} total import edges; languages: {langs})."
+        ),
+        remediation: "Check that architecture.layers[].paths match source files, ensure package manifests (Package.swift, go.mod, Cargo.toml, etc.) are present so imports resolve, or simplify unused multi-layer declarations.".into(),
+        details: BTreeMap::from([
+            ("layers".into(), json!(n_layers)),
+            ("layered_code_files".into(), json!(layered_code_files)),
+            ("resolved_layer_edges".into(), json!(resolved_layer_edges)),
+            ("total_import_edges".into(), json!(total_import_edges)),
+            ("languages".into(), json!(spec.project.languages)),
+        ]),
+    })
 }
