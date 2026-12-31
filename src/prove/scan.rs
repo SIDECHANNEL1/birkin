@@ -117,10 +117,10 @@ pub fn extract_imports_from_bytes_with_sha(
             });
             return (edges, entry);
         }
-        let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None);
+        let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None, None);
         return (edges, None);
     }
-    let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None);
+    let (edges, _) = extract_imports_for_file_with_content(path, resolved_root, rel, text, go_mod, None, None);
     let entry = content_sha256.and_then(|sha| {
         let targets = || edges.iter().map(|e| CachedLineTarget { line: e.line, target: e.raw.clone() }).collect();
         let payload = match ext.as_str() {

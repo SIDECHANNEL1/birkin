@@ -287,7 +287,7 @@ fn scan_single_file(
     // 2. Architecture layer DAG & forbidden imports
     if is_code && (!spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty()) {
         let (edges, new_entry) =
-            extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache);
+            extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache, None);
         cache_entry = new_entry;
         let src_layer = compiled.layer_for_path(&rel);
         let matching_forbidden: Vec<_> = compiled
