@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+# The workflow only reads the repository. Pin the actions to commits so a
+# retagged or repointed tag cannot change what runs here.
+permissions:
+  contents: read
+  # The spec-coverage freshness step lists the PR files through gh api.
+  pull-requests: read
+
 jobs:
   verify-unix:
     strategy:
@@ -13,10 +20,10 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable, 2026-12-31
         with:
           components: clippy
       - name: Install elan (Lean 4)
@@ -48,19 +55,26 @@ jobs:
       - name: Calibrate Birkin rules
         run: cargo run --quiet -- eval-rules
       - name: Run Birkin self-check
-        run: cargo run --quiet -- check --no-receipt
+        run: cargo run --quiet -- check
       # Axiom gate: `prove` fails the job when any audited theorem depends on
       # an axiom outside the allowed set in lean/spec-coverage.yaml.
       - name: Run Birkin formal proofs
-        run: cargo run --quiet -- prove --no-receipt
+        run: cargo run --quiet -- prove
+      # The checks above append hash-chained receipts to the ledger. Verifying
+      # them in the same job proves the evidence the run leaves behind matches
+      # the tree it just tested, instead of trusting the exit code alone.
+      - name: Verify the receipts the checks produced
+        run: cargo run --quiet -- receipt verify --require check,prove
+      - name: Record the revision digest
+        run: cargo run --quiet -- rev --json
 
   verify-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable, 2026-12-31
         with:
           components: clippy
       - name: Install elan (Lean 4)
