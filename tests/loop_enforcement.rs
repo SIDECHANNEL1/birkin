@@ -8,7 +8,7 @@
 //! 7. Rendered Hermes plugin syntax check and delegation marker interop with Rust guards
 
 use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use birkin::hermes_plugin::{render_hermes_plugin_init_py, render_hermes_plugin_yaml};
+use birkin::sidechannel::hermes_plugin::{render_hermes_plugin_init_py, render_hermes_plugin_yaml};
 use birkin::loop_enforcement::{
     audit_global_backend_floor_repo, audit_global_ui_anti_slop_repo,
     check_global_backend_floor_edit, check_global_ui_anti_slop_edit,

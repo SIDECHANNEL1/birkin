@@ -8,11 +8,11 @@
 //! - Lightweight silent-streak nudge tracking via `on_interim_message` + `transform_tool_result`
 //!   so long silent tool chains are gently prompted to report progress before the final bulk reply.
 
-use crate::hermes_context_guard::{render_hermes_context_guard_py, render_hermes_plugin_support_py};
-use crate::hermes_delegate_guard::render_hermes_delegate_guard_py;
-use crate::hermes_delegate_reconcile::render_hermes_delegate_reconcile_py;
-use crate::hermes_skill_router::render_hermes_skill_router_py;
-use crate::hermes_stagnation::render_hermes_stagnation_py;
+use crate::sidechannel::hermes_context_guard::{render_hermes_context_guard_py, render_hermes_plugin_support_py};
+use crate::sidechannel::hermes_delegate_guard::render_hermes_delegate_guard_py;
+use crate::sidechannel::hermes_delegate_reconcile::render_hermes_delegate_reconcile_py;
+use crate::sidechannel::hermes_skill_router::render_hermes_skill_router_py;
+use crate::sidechannel::hermes_stagnation::render_hermes_stagnation_py;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
