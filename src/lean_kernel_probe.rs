@@ -674,7 +674,7 @@ pub fn resolve_kernel_bin() -> Result<PathBuf, String> {
         .map(|r| r.selected_bin)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod busy_retry_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -688,8 +688,8 @@ mod busy_retry_tests {
     }
 
     // ETXTBSY is a Linux behaviour: on macOS a binary stays executable while a
-    // writer holds it open, so there is no busy window to retry.
-    #[cfg(target_os = "linux")]
+    // writer holds it open, so there is no busy window to retry. This module is
+    // therefore Linux-only, which also keeps its imports used on every target.
     #[test]
     fn probe_spawn_retries_while_the_binary_is_busy() {
         let dir = std::env::temp_dir().join(format!("birkin-busy-probe-{}", std::process::id()));
@@ -731,6 +731,11 @@ mod busy_retry_tests {
         holder.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[cfg(all(test, unix))]
+mod missing_binary_tests {
+    use super::*;
 
     #[test]
     fn probe_spawn_reports_a_missing_binary_without_retrying() {
