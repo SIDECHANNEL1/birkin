@@ -64,9 +64,21 @@ def claimsOf : List Utterance → List Claim
   | .claim c :: rest => c :: claimsOf rest
   | _ :: rest => claimsOf rest
 
+/-- A reference the reader can re-check has to say something: a blank string is
+not evidence, and neither is one made only of whitespace. -/
+def nonblank (s : String) : Bool := !s.toList.all Char.isWhitespace
+
+/-- The reference string inside one piece of evidence. -/
+def evidenceRef : Evidence → String
+  | .logLine r => r
+  | .binaryString r => r
+  | .sourceUrl r => r
+  | .messageId r => r
+  | .commitHash r => r
+
 def cited : Claim → Bool
   | ⟨_, []⟩ => false
-  | ⟨_, _ :: _⟩ => true
+  | ⟨_, e :: _⟩ => nonblank (evidenceRef e)
 
 def allCited : List Utterance → Bool
   | [] => true
@@ -74,7 +86,7 @@ def allCited : List Utterance → Bool
   | _ :: rest => allCited rest
 
 /-- An unverified label only counts when it names the step that would settle it. -/
-def settled (s : String) : Bool := decide (s.length > 0)
+def settled (s : String) : Bool := nonblank s
 
 def labelled : List Utterance → Bool
   | [] => true
@@ -196,8 +208,8 @@ theorem allCited_true_imp (us : List Utterance) (h : allCited us = true) :
           simp only [claimsOf, List.mem_cons] at hc
           rcases hc with rfl | hc
           · simp at he
-          · simp only [allCited, cited] at h
-            exact ih h ⟨c, hc, he⟩
+          · simp only [allCited, cited, Bool.and_eq_true] at h
+            exact ih h.2 ⟨c, hc, he⟩
 
 /-! ## Theorem 1: an admitted message carries no uncited claim -/
 
@@ -276,7 +288,7 @@ theorem gate_hypothesis_needs_settle (inb : Inbound) (t : String)
     (us : List Utterance) (h : gate inb (Utterance.hypothesis t "" :: us) = .admit) :
     False := by
   have hlab : labelled (Utterance.hypothesis t "" :: us) = false := by
-    simp [labelled, settled]
+    simp [labelled, settled, nonblank]
   have hc : allCited (Utterance.hypothesis t "" :: us) = true :=
     gate_admit_means_checked inb _ h
   simp [gate, hc, hlab] at h

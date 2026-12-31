@@ -312,15 +312,34 @@ fn sorry_regex() -> &'static Regex {
 }
 
 /// `admit` is the unproved-goal tactic only when it stands on its own. A
-/// constructor declaration (`| admit`) or projection (`Decision.admit`) is a
-/// name, and reading either as the tactic turned a file with no `sorry` into
-/// false positives. The tactic never follows a `.` or a `|`.
-fn has_unproved_goal(line: &str) -> bool {
+/// constructor declaration (`| admit` inside an `inductive` block) or a
+/// projection (`Decision.admit`) is a name, and reading either as the tactic
+/// turned a file with no `sorry` into false positives.
+///
+/// A leading `|` on its own is not enough to clear the line: `by first | admit`
+/// and a `| sorry` alternative are tactics, so the exemption only applies while
+/// the enclosing declaration is an `inductive`.
+fn has_unproved_goal(line: &str, in_inductive: bool) -> bool {
     sorry_regex().find_iter(line).any(|m| {
         let prefix = &line[..m.start()];
         let trimmed = prefix.trim_end();
-        !(prefix.ends_with('.') || trimmed.ends_with('|'))
+        if prefix.ends_with('.') {
+            return false;
+        }
+        !(in_inductive && trimmed.ends_with('|'))
     })
+}
+
+/// True when this line opens an `inductive` declaration, which is the only
+/// place a `| name` line declares a constructor rather than a tactic branch.
+fn opens_inductive(line: &str) -> bool {
+    let t = line.trim_start();
+    let t = t
+        .strip_prefix("private ")
+        .or_else(|| t.strip_prefix("protected "))
+        .or_else(|| t.strip_prefix("noncomputable "))
+        .unwrap_or(t);
+    t.starts_with("inductive ") || t.starts_with("mutual inductive ")
 }
 
 fn axiom_regex() -> &'static Regex {
@@ -349,8 +368,15 @@ fn audit_lean_file_content(rel: &str, raw: &str, opts: LeanSourceAuditOptions) -
     let mut findings = Vec::new();
     if opts.require_zero_sorry || opts.require_standard_axioms_only {
         let axiom_re = axiom_regex();
+        let mut in_inductive = false;
         for (idx, line) in cleaned.lines().enumerate() {
-            if opts.require_zero_sorry && has_unproved_goal(line) {
+            if opens_inductive(line) {
+                in_inductive = true;
+            } else if !line.trim().is_empty() && !line.starts_with(char::is_whitespace) {
+                // A new top-level declaration ends the inductive block.
+                in_inductive = false;
+            }
+            if opts.require_zero_sorry && has_unproved_goal(line, in_inductive) {
                 findings.push(proof_finding(
                     "PROOF_LEAN_SORRY".into(), rel, idx + 1,
                     format!("Unproved `sorry`/`admit` found in {rel}:{}.", idx + 1),
