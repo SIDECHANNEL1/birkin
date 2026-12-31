@@ -81,6 +81,7 @@ architecture:
         - "src/prove/coverage.rs"
         - "src/sensors/surface.rs"
         - "src/sensors/typography.rs"
+        - "src/swiftpm.rs"
         - "src/verification_separation.rs"
       allowed_dependencies:
         - core
@@ -196,6 +197,7 @@ architecture:
         - "src/prove/coverage.rs"
         - "src/sensors/surface.rs"
         - "src/sensors/typography.rs"
+        - "src/swiftpm.rs"
         - "src/verification_separation.rs"
         - "src/glob.rs"
         - "src/models.rs"
@@ -207,6 +209,7 @@ architecture:
         - "src/workflow_models.rs"
         - "src/imports_parser.rs"
         - "src/rust_ast_imports.rs"
+        - "src/swiftpm.rs"
         - "src/lean_kernel.rs"
         - "src/lean_kernel_probe.rs"
         - "src/lean_certify.rs"
@@ -331,6 +334,7 @@ invariants:
         - "src/sensors/semantic.rs"
         - "src/ledger.rs"
         - "src/rust_ast_imports.rs"
+        - "src/swiftpm.rs"
         - "src/client_sync.rs"
         - "src/steer.rs"
         - "src/gc.rs"

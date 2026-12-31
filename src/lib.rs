@@ -61,6 +61,7 @@ pub mod script_guard;
 pub mod sensors;
 pub mod static_check;
 pub mod steer;
+pub mod swiftpm;
 pub mod unit_convergence;
 pub mod unit_models;
 pub mod unit_runner;
