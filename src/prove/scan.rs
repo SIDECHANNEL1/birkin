@@ -311,6 +311,18 @@ fn sorry_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b(?:sorry|admit)\b").unwrap())
 }
 
+/// `admit` is the unproved-goal tactic only when it stands on its own. A
+/// constructor declaration (`| admit`) or projection (`Decision.admit`) is a
+/// name, and reading either as the tactic turned a file with no `sorry` into
+/// false positives. The tactic never follows a `.` or a `|`.
+fn has_unproved_goal(line: &str) -> bool {
+    sorry_regex().find_iter(line).any(|m| {
+        let prefix = &line[..m.start()];
+        let trimmed = prefix.trim_end();
+        !(prefix.ends_with('.') || trimmed.ends_with('|'))
+    })
+}
+
 fn axiom_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^\s*(?:(?:private|protected|local)\s+)*axiom\b").unwrap())
@@ -336,9 +348,9 @@ fn audit_lean_file_content(rel: &str, raw: &str, opts: LeanSourceAuditOptions) -
     let cleaned = crate::prove::audit::strip_lean_comments(raw);
     let mut findings = Vec::new();
     if opts.require_zero_sorry || opts.require_standard_axioms_only {
-        let (sorry_re, axiom_re) = (sorry_regex(), axiom_regex());
+        let axiom_re = axiom_regex();
         for (idx, line) in cleaned.lines().enumerate() {
-            if opts.require_zero_sorry && sorry_re.is_match(line) {
+            if opts.require_zero_sorry && has_unproved_goal(line) {
                 findings.push(proof_finding(
                     "PROOF_LEAN_SORRY".into(), rel, idx + 1,
                     format!("Unproved `sorry`/`admit` found in {rel}:{}.", idx + 1),
