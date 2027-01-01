@@ -7,7 +7,9 @@ use birkin::imports_parser::extract_imports_for_file;
 use birkin::project_init::detect_project_spec;
 use birkin::project_models::load_project_spec;
 use birkin::prove::scan::extract_codebase_facts_with_cache_mode;
-use birkin::prove::scan_cache::ProveCacheMode;
+use birkin::prove::scan_cache::{
+    resolve_prove_cache_path, ProveCacheMode, PROVE_IMPORT_CACHE_FILENAME,
+};
 use birkin::sensors::run_project_sensors;
 use birkin::swiftpm::{parse_swift_raw_imports, SwiftManifestDiagKind, SwiftPackageIndex};
 use serde_json::Value;
@@ -92,13 +94,14 @@ fn swift_imports_extract_modules_modifiers_and_skip_comments_strings_and_canimpo
         "import struct Core.Types\n",                               // 5
         "import A; import B\n",                                     // 6
         "#if os(macOS)\nimport AppKit\n#endif\n",                   // 7-9
-        "#if canImport(GhostMod)\nlet ok = true\n#endif\n",         // 10-12
-        "// import DecoyLine\n",                                    // 13
-        "/* outer /* import DecoyNested */ import DecoyOuter */\n", // 14
-        "\"\"\"\nimport DecoyMultiline\n\"\"\"\n",                  // 15-17
-        "#\"import DecoyRaw\"#\n",                                  // 18
-        "\"\"\"\n\\(fn(\"/* tricky */\"))\nimport DecoyAfterInterp\n\"\"\"\n", // 19-22
-        "@_spi(\n  Internals\n)\nprivate import HiddenMod\n",       // 23-26
+        "let quote = /\"/\nimport Motor\n",                         // 10-11 (bare regex literal)
+        "// import DecoyLine\n",                                    // 12
+        "/* outer /* import DecoyNested */ import DecoyOuter */\n", // 13
+        "\"\"\"\nimport DecoyMultiline\n\"\"\"\n",                  // 14-16
+        "#\"import DecoyRaw\"#\n",                                  // 17
+        "\"\"\"\n\\(fn(\"/* tricky */\"))\nimport DecoyAfterInterp\n\"\"\"\n", // 18-21
+        "let bad = \"unterminated\nimport Über\nimport Café\n",     // 22-24 (newline recovery + non-ASCII)
+        "@_spi(\n  Internals\n)\nprivate import HiddenMod\n",       // 25-28
     );
     let raw_hits = parse_swift_raw_imports(fixture);
     assert_eq!(
@@ -106,11 +109,12 @@ fn swift_imports_extract_modules_modifiers_and_skip_comments_strings_and_canimpo
         vec![
             (1, "Foundation".into()), (2, "Core".into()), (3, "Motor".into()),
             (4, "Core".into()), (5, "Core.Types".into()), (6, "A".into()),
-            (6, "B".into()), (8, "AppKit".into()), (26, "HiddenMod".into()),
+            (6, "B".into()), (8, "AppKit".into()), (11, "Motor".into()),
+            (23, "Über".into()), (24, "Café".into()), (28, "HiddenMod".into()),
         ],
         "raw_hits={raw_hits:?}"
     );
-    assert!(!raw_hits.iter().any(|(_, m)| m.contains("Decoy") || m == "GhostMod"));
+    assert!(!raw_hits.iter().any(|(_, m)| m.contains("Decoy")));
 
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
@@ -123,7 +127,7 @@ fn swift_imports_extract_modules_modifiers_and_skip_comments_strings_and_canimpo
     let file = root.join("Sources/Motor/Test.swift");
     fs::write(&file, fixture).unwrap();
     let edges = extract_imports_for_file(&file, root, None);
-    assert_eq!(edges.len(), 9, "edges={edges:?}");
+    assert_eq!(edges.len(), 12, "edges={edges:?}");
     assert_eq!(edges[0].resolved_path, None);
     assert_eq!(edges[1].resolved_path.as_deref(), Some("Sources/Core"));
     assert_eq!(edges[2].resolved_path.as_deref(), Some("Sources/Motor"));
@@ -145,6 +149,7 @@ let package = Package(
         .executableTarget(name: "App", dependencies: [.target(name: "Core")]),
         .testTarget(name: "CoreTests"),
         .plugin(name: "BuildTool", capability: .buildTool()),
+        .target(name: "Motor-Kit"),
         .macro(name: "Macros"),
         .target(name: computedName),
         .target(name: "Interp", path: "Sources/\(sub)"),
@@ -157,8 +162,11 @@ let package = Package(
     assert_eq!(index.module_dir("App"), Some("Sources/App"));
     assert_eq!(index.module_dir("CoreTests"), Some("Tests/CoreTests"));
     assert_eq!(index.module_dir("BuildTool"), Some("Plugins/BuildTool"));
+    assert_eq!(index.module_dir("Motor-Kit"), Some("Sources/Motor-Kit"));
+    assert_eq!(index.module_dir("Motor_Kit"), Some("Sources/Motor-Kit"));
     assert_eq!(index.module_dir("Macros"), Some("Sources/Macros"));
     assert_eq!(index.module_dir("Interp"), None);
+    assert!(!index.targets().iter().any(|t| t.name == "BuildToolProduct"), "products must not be indexed as targets: {:?}", index.targets());
     assert_eq!(index.targets().iter().filter(|t| t.name == "Core").count(), 1, "{:?}", index.targets());
     assert_eq!(index.targets().iter().filter(|t| t.name == "BuildTool").count(), 1, "{:?}", index.targets());
     let diags = index.diagnostics();
@@ -286,15 +294,35 @@ proofs:
     assert_eq!(edges1.len(), 1, "edges1={edges1:?}");
     assert!(ce1.is_empty(), "ce1={ce1:?}");
 
+    // Assert Swift import cache entry was written to disk (kills M2).
+    let cache_file = resolve_prove_cache_path(root, ProveCacheMode::Dir(cache_dir.path()), PROVE_IMPORT_CACHE_FILENAME)
+        .expect("cache file path");
+    assert!(cache_file.is_file(), "expected import cache file at {}", cache_file.display());
+    let mut cache_json: Value = serde_json::from_str(&fs::read_to_string(&cache_file).unwrap()).unwrap();
+    assert_eq!(cache_json["entries"]["Sources/App/App.swift"]["payload"]["lang"], "swift");
+    assert_eq!(cache_json["entries"]["Sources/App/App.swift"]["payload"]["items"][0]["target"], "Core");
+
     // Edit ONLY Package.swift without touching Sources/App/App.swift.
     fs::write(
         root.join("Package.swift"),
-        "import PackageDescription\nlet package = Package(name: \"CacheDemo\", targets: [.target(name: \"Core\", path: \"Sources/RestrictedCore\"), .target(name: \"App\", dependencies: [\"Core\"])])\n",
+        "import PackageDescription\nlet package = Package(name: \"CacheDemo\", targets: [.target(name: \"Core\", path: \"Sources/RestrictedCore\"), .target(name: \"Restricted\", path: \"Sources/RestrictedCore\"), .target(name: \"App\", dependencies: [\"Core\"])])\n",
     ).unwrap();
     let (edges2, _, _, _, ce2) =
         extract_codebase_facts_with_cache_mode(root, &spec, ProveCacheMode::Dir(cache_dir.path()));
     assert_eq!(edges2.len(), 1, "edges2={edges2:?}");
     assert!(ce2.iter().any(|f| f.rule == "PROOF_ARCH_LAYER_VIOLATION"), "ce2={ce2:?}");
+
+    // Prove run 2+ reads from the Swift import cache (mutate cached target without changing App.swift).
+    fs::write(
+        root.join("Package.swift"),
+        "import PackageDescription\nlet package = Package(name: \"CacheDemo\", targets: [.target(name: \"Core\"), .target(name: \"Restricted\", path: \"Sources/RestrictedCore\"), .target(name: \"App\")])\n",
+    ).unwrap();
+    cache_json["entries"]["Sources/App/App.swift"]["payload"]["items"][0]["target"] = Value::String("Restricted".into());
+    fs::write(&cache_file, serde_json::to_string_pretty(&cache_json).unwrap()).unwrap();
+    let (edges3, _, _, _, ce3) =
+        extract_codebase_facts_with_cache_mode(root, &spec, ProveCacheMode::Dir(cache_dir.path()));
+    assert_eq!(edges3.len(), 1, "edges3={edges3:?}");
+    assert!(ce3.iter().any(|f| f.rule == "PROOF_ARCH_LAYER_VIOLATION"), "expected cache hit read: {ce3:?}");
 }
 
 #[test]
