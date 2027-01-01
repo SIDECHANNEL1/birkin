@@ -1,0 +1,16 @@
+MSG|rmk-cited
+STATE|chat
+CLAIM|bin:strings cornix_right.uf2 | grep -c GPREGRET = 0|出荷ファームはRMK
+MSG|ble-dfu-hyp
+STATE|chat
+HYP|ベンダーバイナリのSoftDevice配置を確認|右側はBLE DFUで入れる可能性
+MSG|zmk-uncited
+STATE|chat
+CLAIM|-|出荷はZMK
+MSG|manual-uncited
+STATE|chat
+PROSE|ごめん
+CLAIM|-|公式マニュアル記載
+MSG|state-clarify-only
+STATE|report
+CLARIFY|確認いる?

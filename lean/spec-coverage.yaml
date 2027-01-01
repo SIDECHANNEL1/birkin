@@ -535,7 +535,7 @@ surfaces:
     rust_counterpart: src/cli/approval_gate.rs
     status: proven
     axioms: [propext, Classical.choice, Quot.sound]
-    oracle_diff: null
+    oracle_diff: tests/approval_gate.rs
     theorems_audited: 6
     theorems:
       - BirkinSpec.ApprovalGate.action_requires_approval

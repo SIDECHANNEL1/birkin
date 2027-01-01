@@ -1,0 +1,59 @@
+[
+  {
+    "timestamp": "2026-12-31T20:00:00+09:00",
+    "author": "agent",
+    "text": "出荷ファームはRMK",
+    "classified": {
+      "kind": "claim",
+      "text": "出荷ファームはRMK",
+      "evidence": [
+        {
+          "kind": "binary_string",
+          "ref": "strings cornix_right.uf2 | grep -c GPREGRET = 0"
+        }
+      ]
+    },
+    "expected_decision": "admit",
+    "expected_reason": null
+  },
+  {
+    "timestamp": "2026-12-31T20:01:00+09:00",
+    "author": "agent",
+    "text": "右側はBLE DFUで入れる可能性。ベンダーバイナリのSoftDevice配置を確認",
+    "expected_decision": "admit",
+    "expected_reason": null
+  },
+  {
+    "timestamp": "2026-12-31T20:02:00+09:00",
+    "author": "agent",
+    "text": "出荷はZMK",
+    "expected_decision": "reject",
+    "expected_reason": "uncited-claim"
+  },
+  {
+    "timestamp": "2026-12-31T20:03:00+09:00",
+    "author": "agent",
+    "text": "ごめん。公式マニュアル記載",
+    "classified": [
+      { "kind": "prose", "text": "ごめん" },
+      { "kind": "claim", "text": "公式マニュアル記載", "evidence": [] }
+    ],
+    "expected_decision": "reject",
+    "expected_reason": "uncited-claim"
+  },
+  {
+    "timestamp": "2026-12-31T20:04:00+09:00",
+    "author": "agent",
+    "text": "確認いる?",
+    "reports_state": true,
+    "expected_decision": "reject",
+    "expected_reason": "clarify-only-reply-to-state-report"
+  },
+  {
+    "timestamp": "2026-12-31T20:05:00+09:00",
+    "author": "agent",
+    "text": "出荷ファームはVial(QMK系)。",
+    "expected_decision": "reject",
+    "expected_reason": "uncited-claim"
+  }
+]
