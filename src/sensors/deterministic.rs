@@ -223,9 +223,18 @@ struct FileScanResult {
     findings: Vec<ProjectFinding>,
     cache_entry: Option<CachedRustFileEntry>,
     is_layered_code: bool,
+    has_forbidden_scope: bool,
     cross_layer_edges: usize,
     scoped_import_facts: usize,
     import_edges: usize,
+}
+
+fn code_unreadable_finding(rel: &str, message: String, remediation: &str) -> ProjectFinding {
+    ProjectFinding {
+        rule: "ARCH_CODE_FILE_UNREADABLE".into(), category: "architecture".into(),
+        severity: "error".into(), file: Some(rel.to_string()), line: None,
+        message, remediation: remediation.into(), details: BTreeMap::new(),
+    }
 }
 
 fn scan_single_file(
@@ -247,18 +256,32 @@ fn scan_single_file(
     if !ext.is_empty() && !TEXT_EXTENSIONS.contains(&ext.as_str()) {
         return FileScanResult { checked_rel, ..Default::default() };
     }
-    let Ok(raw_bytes) = fs::read(path) else {
-        return FileScanResult { checked_rel, ..Default::default() };
+    let is_code = CODE_EXTENSIONS.contains(&ext.as_str());
+    let raw_bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(err) => {
+            if is_code {
+                findings.push(code_unreadable_finding(&rel, format!("Failed reading code file {rel}: {err}."), "Ensure all tracked source files are readable and valid UTF-8."));
+            }
+            return FileScanResult { checked_rel, findings, ..Default::default() };
+        }
     };
     let probe_len = raw_bytes.len().min(4096);
     if raw_bytes[..probe_len].contains(&0u8) {
-        return FileScanResult { checked_rel, ..Default::default() };
+        if is_code {
+            findings.push(code_unreadable_finding(&rel, format!("Code file {rel} contains binary NUL bytes."), "Ensure source files are valid UTF-8 text."));
+        }
+        return FileScanResult { checked_rel, findings, ..Default::default() };
+    }
+    if is_code {
+        if let Err(err) = std::str::from_utf8(&raw_bytes) {
+            findings.push(code_unreadable_finding(&rel, format!("Code file {rel} is not valid UTF-8 (byte offset {}).", err.valid_up_to()), "Convert the source file to valid UTF-8 so `birkin check` and `birkin prove` analyze identical bytes."));
+        }
     }
     let text = String::from_utf8_lossy(&raw_bytes);
     let lines: Vec<&str> = text.lines().collect();
-    let is_code = CODE_EXTENSIONS.contains(&ext.as_str());
-    let (mut cache_entry, mut is_layered_code, mut cross_layer_edges, mut scoped_import_facts, mut import_edges) =
-        (None, false, 0, 0, 0);
+    let (mut cache_entry, mut is_layered_code, mut has_forbidden_scope, mut cross_layer_edges, mut scoped_import_facts, mut import_edges) =
+        (None, false, false, 0, 0, 0);
 
     // 1. File line budget (code files only)
     if is_code
@@ -288,6 +311,7 @@ fn scan_single_file(
         is_layered_code = src_layer.is_some();
         import_edges = edges.len();
         let matching_forbidden = compiled.arch.matching_forbidden_for_path(&rel);
+        has_forbidden_scope = !matching_forbidden.is_empty();
         let eval = compiled.arch.eval_file_edges(
             &rel,
             src_layer,
@@ -422,13 +446,8 @@ fn scan_single_file(
     }
 
     FileScanResult {
-        checked_rel,
-        findings,
-        cache_entry,
-        is_layered_code,
-        cross_layer_edges,
-        scoped_import_facts,
-        import_edges,
+        checked_rel, findings, cache_entry, is_layered_code, has_forbidden_scope,
+        cross_layer_edges, scoped_import_facts, import_edges,
     }
 }
 
@@ -469,21 +488,11 @@ pub fn run_project_sensors_with_cache_mode(
     let arch_active = compiled.arch.is_active();
     let has_rust = targets.iter().any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("rs")));
     let excludes = CompiledGlobSet::new(&spec.project.exclude_globs);
-    let swift_pkg = if arch_active {
-        SwiftPackageIndex::build_for_scan(&resolved_root, &targets, files.is_some(), &excludes)
-    } else {
-        None
-    };
-    if arch_active {
-        if let Some(ref pkg) = swift_pkg {
-            findings.extend(pkg.ambiguity_findings("ARCH_SWIFTPM_MANIFEST_AMBIGUOUS", "architecture"));
-        }
+    let swift_pkg = arch_active.then(|| SwiftPackageIndex::build_for_scan(&resolved_root, &targets, files.is_some(), &excludes)).flatten();
+    if let Some(ref pkg) = swift_pkg {
+        findings.extend(pkg.ambiguity_findings("ARCH_SWIFTPM_MANIFEST_AMBIGUOUS", "architecture"));
     }
-    let mut rust_cache = if arch_active && has_rust {
-        RustAstParseCache::load(&resolved_root, cache_mode)
-    } else {
-        None
-    };
+    let mut rust_cache = (arch_active && has_rust).then(|| RustAstParseCache::load(&resolved_root, cache_mode)).flatten();
 
     let worker_count = thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(targets.len().max(1));
     let mut ordered_results: Vec<Option<FileScanResult>> = (0..targets.len()).map(|_| None).collect();
@@ -495,37 +504,29 @@ pub fn run_project_sensors_with_cache_mode(
         let next_idx = AtomicUsize::new(0);
         let (cache_ref, go_mod_ref, swift_ref) = (rust_cache.as_ref(), go_mod.as_deref(), swift_pkg.as_ref());
         let batches: Vec<Vec<(usize, FileScanResult)>> = thread::scope(|scope| {
-            let handles: Vec<_> = (0..worker_count)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut local = Vec::new();
-                        loop {
-                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                            if idx >= targets.len() {
-                                break;
-                            }
-                            let res = scan_single_file(&targets[idx], &resolved_root, spec, &compiled, go_mod_ref, cache_ref, swift_ref);
-                            local.push((idx, res));
-                        }
-                        local
-                    })
-                })
-                .collect();
+            let handles: Vec<_> = (0..worker_count).map(|_| scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= targets.len() { break; }
+                    local.push((idx, scan_single_file(&targets[idx], &resolved_root, spec, &compiled, go_mod_ref, cache_ref, swift_ref)));
+                }
+                local
+            })).collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
         });
         for batch in batches {
-            for (idx, res) in batch {
-                ordered_results[idx] = Some(res);
-            }
+            for (idx, res) in batch { ordered_results[idx] = Some(res); }
         }
     }
 
     let (mut checked_rel, mut cache_updates) = (Vec::with_capacity(targets.len()), Vec::new());
-    let (mut layered_files, mut cross_layer_edges, mut scoped_import_facts, mut total_import_edges) =
-        (0usize, 0usize, 0usize, 0usize);
+    let (mut layered_files, mut cross_layer_edges, mut forbidden_from_files, mut scoped_import_facts, mut total_import_edges) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     for res in ordered_results.into_iter().flatten() {
         if let Some(rel) = res.checked_rel { checked_rel.push(rel); }
         if res.is_layered_code { layered_files += 1; }
+        if res.has_forbidden_scope { forbidden_from_files += 1; }
         cross_layer_edges += res.cross_layer_edges;
         scoped_import_facts += res.scoped_import_facts;
         total_import_edges += res.import_edges;
@@ -537,6 +538,7 @@ pub fn run_project_sensors_with_cache_mode(
             spec,
             layered_files,
             cross_layer_edges,
+            forbidden_from_files,
             scoped_import_facts,
             total_import_edges,
             "architecture",

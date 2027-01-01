@@ -125,14 +125,15 @@ type CodebaseFacts = (
 /// Extract concrete import-graph facts and counterexamples using precompiled globs,
 /// parallel per-file extraction, single-read hashing, and live resolution over an
 /// external unresolved-import cache.
-pub(crate) type DetailedCodebaseFacts = (
-    Vec<LayerEdgeFact>,
-    Vec<ScopedImportFact>,
-    Vec<String>,
-    usize,
-    usize,
-    Vec<ProjectFinding>,
-);
+pub(crate) struct DetailedCodebaseFacts {
+    pub layer_edges: Vec<LayerEdgeFact>,
+    pub scoped_imports: Vec<ScopedImportFact>,
+    pub checked: Vec<String>,
+    pub total_edges: usize,
+    pub layered_code_files: usize,
+    pub forbidden_from_files: usize,
+    pub counterexamples: Vec<ProjectFinding>,
+}
 
 /// Extract concrete import-graph facts and counterexamples using precompiled globs,
 /// parallel per-file extraction, single-read hashing, and live resolution over an
@@ -140,9 +141,8 @@ pub(crate) type DetailedCodebaseFacts = (
 pub fn extract_codebase_facts_with_cache_mode(
     repo_root: &Path, spec: &ProjectSpec, cache_mode: ProveCacheMode<'_>,
 ) -> CodebaseFacts {
-    let (layer_edges, scoped_imports, checked, total_edges, _, counterexamples) =
-        extract_codebase_facts_detailed(repo_root, spec, cache_mode);
-    (layer_edges, scoped_imports, checked, total_edges, counterexamples)
+    let d = extract_codebase_facts_detailed(repo_root, spec, cache_mode);
+    (d.layer_edges, d.scoped_imports, d.checked, d.total_edges, d.counterexamples)
 }
 
 pub(crate) fn extract_codebase_facts_detailed(
@@ -177,8 +177,8 @@ pub(crate) fn extract_codebase_facts_detailed(
     let next_idx = AtomicUsize::new(0);
     let n_workers = worker_count_for(code_files.len());
 
-    let mut extracted: Vec<(usize, Vec<ImportEdge>, Option<CachedImportFileEntry>)> =
-        Vec::with_capacity(code_files.len());
+    type WorkerItem = (usize, Vec<ImportEdge>, Option<CachedImportFileEntry>, Option<ProjectFinding>);
+    let mut extracted: Vec<WorkerItem> = Vec::with_capacity(code_files.len());
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..n_workers).map(|_| {
             let idx_ref = &next_idx;
@@ -188,29 +188,48 @@ pub(crate) fn extract_codebase_facts_detailed(
                     let i = idx_ref.fetch_add(1, Ordering::Relaxed);
                     if i >= files_ref.len() { break; }
                     let (orig_idx, ref path, ref rel, ref ext) = files_ref[i];
-                    let Ok(bytes) = fs::read(path) else {
-                        local.push((orig_idx, Vec::new(), None));
-                        continue;
+                    let bytes = match fs::read(path) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            local.push((orig_idx, Vec::new(), None, Some(ProjectFinding {
+                                rule: "PROOF_CODE_FILE_UNREADABLE".into(), category: "proof".into(),
+                                severity: "error".into(), file: Some(rel.clone()), line: None,
+                                message: format!("Failed reading code file {rel}: {err}."),
+                                remediation: "Ensure all tracked source files are readable and valid UTF-8.".into(),
+                                details: BTreeMap::new(),
+                            })));
+                            continue;
+                        }
                     };
+                    if let Err(err) = std::str::from_utf8(&bytes) {
+                        local.push((orig_idx, Vec::new(), None, Some(ProjectFinding {
+                            rule: "PROOF_CODE_FILE_UNREADABLE".into(), category: "proof".into(),
+                            severity: "error".into(), file: Some(rel.clone()), line: None,
+                            message: format!("Code file {rel} is not valid UTF-8 (byte offset {}): cannot extract verified imports.", err.valid_up_to()),
+                            remediation: "Convert the source file to valid UTF-8 so `birkin check` and `birkin prove` analyze identical bytes.".into(),
+                            details: BTreeMap::new(),
+                        })));
+                        continue;
+                    }
                     if ext != ".py" {
                         if let Some(c) = cache_ref {
                             let sha = sha256_hex(&bytes);
                             if let Some(hit_items) = c.get(rel, &sha) {
                                 let edges = resolve_cached_import_items(hit_items, path, rel, root_ref, go_mod_ref, swift_ref);
-                                local.push((orig_idx, edges, None));
+                                local.push((orig_idx, edges, None, None));
                                 continue;
                             }
                             let (edges, entry) = extract_imports_from_bytes_with_context(
                                 path, rel, &bytes, Some(sha), root_ref, go_mod_ref, swift_ref,
                             );
-                            local.push((orig_idx, edges, entry));
+                            local.push((orig_idx, edges, entry, None));
                             continue;
                         }
                     }
                     let (edges, _) = extract_imports_from_bytes_with_context(
                         path, rel, &bytes, None, root_ref, go_mod_ref, swift_ref,
                     );
-                    local.push((orig_idx, edges, None));
+                    local.push((orig_idx, edges, None, None));
                 }
                 local
             })
@@ -220,9 +239,9 @@ pub(crate) fn extract_codebase_facts_detailed(
         }
     });
 
-    extracted.sort_by_key(|(idx, _, _)| *idx);
+    extracted.sort_by_key(|(idx, _, _, _)| *idx);
     let mut updates = Vec::new();
-    for (_, _, upd) in &mut extracted {
+    for (_, _, upd, _) in &mut extracted {
         if let Some(entry) = upd.take() { updates.push(entry); }
     }
     if let Some(ref mut c) = cache {
@@ -234,23 +253,30 @@ pub(crate) fn extract_codebase_facts_detailed(
         c.save_updates(updates, &active);
     }
 
-    let (mut layer_edges, mut scoped_imports, mut counterexamples, mut total_edges, mut layered_code_files) =
-        (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize);
+    let (mut layer_edges, mut scoped_imports, mut counterexamples, mut total_edges, mut layered_code_files, mut forbidden_from_files) =
+        (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize, 0usize);
     if arch.is_active() {
         if let Some(ref pkg) = swift_pkg {
             counterexamples.extend(pkg.ambiguity_findings("PROOF_SWIFTPM_MANIFEST_AMBIGUOUS", "proof"));
         }
     }
 
-    for (idx, edges, _) in extracted {
+    for (idx, edges, _, read_err) in extracted {
         let rel = &code_files[idx].2;
         let ext = &code_files[idx].3;
+        if let Some(err_finding) = read_err {
+            counterexamples.push(err_finding);
+            continue;
+        }
         total_edges += edges.len();
         let src_layer = arch.layer_for_path(rel);
         if src_layer.is_some() {
             layered_code_files += 1;
         }
         let active_frules = arch.matching_forbidden_for_path(rel);
+        if !active_frules.is_empty() {
+            forbidden_from_files += 1;
+        }
         let eval = arch.eval_file_edges(
             rel,
             src_layer,
@@ -288,7 +314,15 @@ pub(crate) fn extract_codebase_facts_detailed(
         }
     }
 
-    (layer_edges, scoped_imports, checked, total_edges, layered_code_files, counterexamples)
+    DetailedCodebaseFacts {
+        layer_edges,
+        scoped_imports,
+        checked,
+        total_edges,
+        layered_code_files,
+        forbidden_from_files,
+        counterexamples,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

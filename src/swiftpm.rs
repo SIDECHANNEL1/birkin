@@ -1,7 +1,7 @@
 //! SwiftPM manifest indexing (`Package.swift` and `Package@swift-*.swift`), c99name module
 //! resolution, filesystem source-root probing, and unresolved-import safety net (Layer 2: `utils`).
 
-use crate::glob::{fnmatch, CompiledFnmatchSet, CompiledGlobSet};
+use crate::glob::{fnmatch, CompiledGlobSet};
 use crate::project_models::{ForbiddenImportRule, ProjectFinding};
 use crate::swift_lex::{
     find_matching, is_kw, lex_swift, parse_labeled_args, single_string, split_top_level, step_depth,
@@ -39,6 +39,7 @@ pub enum SwiftManifestDiagKind {
     UnresolvedTargetsExpr { ident: String },
     UnrecognizedTargetElement { expr: String },
     MalformedPackageCall,
+    UnreadableManifest { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,7 +491,10 @@ impl SwiftPackageIndex {
         manifests.sort_by(|a, b| a.0.cmp(&b.0));
         let mut merged = Self::default();
         for (rel, path) in manifests {
-            if let Ok(src) = fs::read_to_string(&path) { merged.merge(Self::parse_manifest(&rel, &src)); }
+            match fs::read_to_string(&path) {
+                Ok(src) => merged.merge(Self::parse_manifest(&rel, &src)),
+                Err(err) => { merged.manifest_dirs.insert(manifest_dir_of(&rel)); merged.diag(&rel, 1, SwiftManifestDiagKind::UnreadableManifest { reason: err.to_string() }); }
+            }
         }
         merged.resolve_dirs_and_source_roots(resolved_root);
         merged
@@ -540,6 +544,7 @@ impl SwiftPackageIndex {
                 SwiftManifestDiagKind::UnresolvedTargetsExpr { ident } => ("unresolved_targets_expr", format!("SwiftPM `targets:` expression '{ident}' in {}:{} cannot be resolved statically.", d.manifest_rel, d.line)),
                 SwiftManifestDiagKind::UnrecognizedTargetElement { expr } => ("unrecognized_target_element", format!("SwiftPM target element '{expr}' in {}:{} is not a recognized Target constructor.", d.manifest_rel, d.line)),
                 SwiftManifestDiagKind::MalformedPackageCall => ("malformed_package_call", format!("SwiftPM manifest {}:{} has a malformed or missing `Package(...)` declaration.", d.manifest_rel, d.line)),
+                SwiftManifestDiagKind::UnreadableManifest { reason } => ("unreadable_manifest", format!("SwiftPM manifest {} could not be read as UTF-8: {reason}.", d.manifest_rel)),
             };
             ProjectFinding {
                 rule: rule.to_string(), category: category.to_string(), severity: "error".into(),
@@ -560,7 +565,7 @@ impl SwiftPackageIndex {
     /// Safety net for unresolved Swift imports (`resolved_path == None`) when architecture rules are active.
     pub fn unresolved_import_finding(
         &self, file_rel: &str, line: usize, raw: &str,
-        active_forbidden: &[(&ForbiddenImportRule, &CompiledFnmatchSet)], rule: &str, category: &str,
+        active_forbidden: &[(&ForbiddenImportRule, &CompiledGlobSet)], rule: &str, category: &str,
     ) -> Option<ProjectFinding> {
         let mod_name = raw.split('.').next().unwrap_or(raw).trim();
         let mod_c99 = swift_c99_name(mod_name);
@@ -573,6 +578,7 @@ impl SwiftPackageIndex {
         });
         let forbidden_match = active_forbidden.iter().any(|(frule, forbid_set)| {
             forbid_set.is_match(raw) || forbid_set.is_match(mod_name) || forbid_set.is_match(&mod_c99)
+                || ["Sources", "Source", "src"].iter().any(|p| forbid_set.is_match(&format!("{p}/{mod_name}")) || forbid_set.is_match(&format!("{p}/{mod_c99}")))
                 || frule.forbid_patterns.iter().any(|p| pattern_matches_module_path(p, mod_name, &mod_c99))
         });
         let reason = if let Some(d) = dir_hit { format!("local directory '{d}' matches module '{mod_name}'") }

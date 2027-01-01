@@ -41,33 +41,43 @@ fn fnmatch_to_regex_str(pattern: &str) -> String {
     regex_str
 }
 
-fn glob_to_regex_str(pat: &str) -> String {
-    if !pat.contains("**") {
-        return fnmatch_to_regex_str(pat);
-    }
-    let bytes = pat.as_bytes();
-    let mut regex_parts = String::from("^");
-    let mut i = 0;
-    let n = bytes.len();
+fn glob_to_regex_str(pat: &str) -> String { path_glob_to_regex_str(pat, false) }
+
+fn path_glob_to_regex_str(pat: &str, segment_exact: bool) -> String {
+    if !segment_exact && !pat.contains("**") { return fnmatch_to_regex_str(pat); }
+    let (mut out, mut i, n) = (String::from("^"), 0usize, pat.len());
     while i < n {
         if pat[i..].starts_with("**/") {
-            regex_parts.push_str("(?:.*/)?");
+            out.push_str("(?:.*/)?");
             i += 3;
         } else if pat[i..].starts_with("**") {
-            regex_parts.push_str(".*");
+            out.push_str(".*");
             i += 2;
         } else {
             let ch = pat[i..].chars().next().unwrap();
             match ch {
-                '*' => regex_parts.push_str("[^/]*"),
-                '?' => regex_parts.push_str("[^/]"),
-                c => regex_parts.push_str(&regex::escape(&c.to_string())),
+                '*' => out.push_str("[^/]*"),
+                '?' => out.push_str("[^/]"),
+                '[' if segment_exact => {
+                    if let Some(end) = pat[i + 1..].find(']') {
+                        let inner = &pat[i + 1..i + 1 + end];
+                        if let Some(neg) = inner.strip_prefix('!') {
+                            out.push_str(&format!("[^/{}]", escape_char_class(neg)));
+                        } else {
+                            out.push_str(&format!("[{}]", escape_char_class(inner)));
+                        }
+                        i += end + 2;
+                        continue;
+                    }
+                    out.push_str("\\[");
+                }
+                c => out.push_str(&regex::escape(&c.to_string())),
             }
             i += ch.len_utf8();
         }
     }
-    regex_parts.push('$');
-    regex_parts
+    out.push('$');
+    out
 }
 
 enum CompiledRegexes {
@@ -154,6 +164,34 @@ pub fn matches_any(rel_posix: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pat| match_glob(rel_posix, pat))
 }
 
+/// Derive a directory-level pattern when a layer/forbidden glob selects files under a directory
+/// (e.g. `Sources/Foo/**`, `**/Motor/**`, `Sources/Mo*/**`, `Sources/Foo/*.swift` -> `Sources/Foo`,
+/// `**/Motor`, `Sources/Mo*`), without deriving parent directories of wildcard segments
+/// (`Sources/Lib*/**` does not match `Sources`) or catch-alls (`**/*.test.ts`, `*/*.py`, `**/*.swift`, `*.ts`).
+pub fn derive_layer_dir_pattern(raw: &str) -> Option<String> {
+    let pat = raw.trim().trim_start_matches("./");
+    if pat.is_empty() || is_literal_glob(pat) { return None; }
+    let segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.is_empty() || !segs.last()?.contains(['*', '?', '[']) { return None; }
+    let mut end = segs.len() - 1;
+    while end > 0 && matches!(segs[end - 1], "**" | "*") { end -= 1; }
+    let last = (end > 0).then(|| segs[end - 1])?;
+    if matches!(last, "*" | "**" | "?") || !last.chars().any(|c| !matches!(c, '*' | '?')) { return None; }
+    Some(segs[..end].join("/"))
+}
+
+/// Expand raw globs with any derived directory-level patterns (preserving original globs).
+pub fn expand_layer_dir_patterns(patterns: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(patterns.len() * 2);
+    for raw in patterns {
+        let pat = raw.trim().trim_start_matches("./");
+        if pat.is_empty() { continue; }
+        out.push(pat.to_string());
+        if let Some(dir_pat) = derive_layer_dir_pattern(pat) { out.push(dir_pat); }
+    }
+    out
+}
+
 /// Precompiled set of repo-relative POSIX globs matching `matches_any` semantics.
 pub struct CompiledGlobSet {
     literals: HashSet<String>,
@@ -161,51 +199,27 @@ pub struct CompiledGlobSet {
 }
 
 impl CompiledGlobSet {
-    pub fn new(patterns: &[String]) -> Self {
-        let mut literals = HashSet::new();
-        let mut regexes = Vec::new();
-        for pattern in patterns {
-            let pat = pattern.trim().trim_start_matches("./");
-            if pat.is_empty() {
-                continue;
-            }
-            if is_literal_glob(pat) {
-                literals.insert(pat.to_string());
-            } else {
-                regexes.push(glob_to_regex_str(pat));
-            }
-        }
-        Self {
-            literals,
-            regexes: build_compiled_regexes(regexes, None),
-        }
-    }
-
-    /// Compile layer path globs along with derived directory roots from literal prefixes
-    /// (e.g. `Sources/Foo/**`, `Sources/Foo/*`, `Sources/Foo/**/*.swift`, `Sources/Foo/*.swift`
-    /// -> `Sources/Foo`, while `**/*.test.ts`, `*/*.py`, `**/*.swift`, `*.ts` derive nothing)
-    /// so directory-level module targets (SwiftPM, Go) match without altering wildcard rules.
-    pub fn for_layer_paths(patterns: &[String]) -> Self {
-        let mut expanded = Vec::with_capacity(patterns.len() * 2);
+    fn build(patterns: &[String], derive_dirs: bool) -> Self {
+        let (mut literals, mut regexes) = (HashSet::new(), Vec::new());
         for raw in patterns {
             let pat = raw.trim().trim_start_matches("./");
-            if pat.is_empty() {
-                continue;
-            }
-            expanded.push(pat.to_string());
-            let segs: Vec<&str> = pat.split('/').collect();
-            if let Some(first_wild) = segs.iter().position(|s| s.contains(['*', '?', '['])) {
-                if first_wild > 0 {
-                    let prefix = segs[..first_wild].join("/");
-                    let dir_root = prefix.trim_matches('/');
-                    if !dir_root.is_empty() {
-                        expanded.push(dir_root.to_string());
-                    }
+            if pat.is_empty() { continue; }
+            if is_literal_glob(pat) { literals.insert(pat.to_string()); } else { regexes.push(glob_to_regex_str(pat)); }
+            if derive_dirs {
+                if let Some(dir_pat) = derive_layer_dir_pattern(pat) {
+                    if is_literal_glob(&dir_pat) { literals.insert(dir_pat); } else { regexes.push(path_glob_to_regex_str(&dir_pat, true)); }
                 }
             }
         }
-        Self::new(&expanded)
+        Self { literals, regexes: build_compiled_regexes(regexes, None) }
     }
+
+    pub fn new(patterns: &[String]) -> Self { Self::build(patterns, false) }
+
+    /// Compile layer/forbidden path globs along with segment-exact derived directory patterns
+    /// so directory-level module targets (SwiftPM, Go) match even when a wildcard precedes the
+    /// target directory (`**/Motor/**`, `Sources/Mo*/**`) without hijacking parent directories.
+    pub fn for_layer_paths(patterns: &[String]) -> Self { Self::build(patterns, true) }
 
     pub fn is_match(&self, rel_posix: &str) -> bool {
         self.literals.contains(rel_posix) || self.regexes.is_match(rel_posix)

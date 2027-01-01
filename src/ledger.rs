@@ -512,16 +512,17 @@ fn receipt_satisfies_base(entry: &Map<String, Value>, req: &str, spec: &ProjectS
     {
         return false;
     }
-    if req == "prove" && spec.proofs.prove_architecture && !spec.architecture.layers.is_empty() {
-        if meta.and_then(|m| m.get("architecture_dag_proved")).and_then(Value::as_bool) == Some(false) {
+    if req == "prove" && spec.proofs.prove_architecture {
+        let (n_layers, has_forb) = (spec.architecture.layers.len(), !spec.architecture.forbidden_imports.is_empty());
+        let dag_ok = meta.and_then(|m| m.get("architecture_dag_proved")).and_then(Value::as_bool) == Some(true);
+        let cross = meta.and_then(|m| m.get("cross_layer_edges_proved")).and_then(Value::as_u64).unwrap_or(0);
+        let forb = meta.and_then(|m| m.get("forbidden_imports_proved")).and_then(Value::as_u64).unwrap_or(0);
+        if (n_layers >= 2 && (!dag_ok || cross == 0))
+            || (n_layers == 1 && (!dag_ok || !has_forb || forb == 0))
+            || (n_layers == 0 && has_forb && forb == 0)
+        {
             return false;
         }
-        let cross_zero = meta
-            .and_then(|m| m.get("cross_layer_edges_proved").or_else(|| m.get("layer_edges_proved")))
-            .and_then(Value::as_u64) == Some(0);
-        let forbidden_active = !spec.architecture.forbidden_imports.is_empty()
-            && meta.and_then(|m| m.get("forbidden_imports_proved")).and_then(Value::as_u64).unwrap_or(0) > 0;
-        if cross_zero && !forbidden_active { return false; }
     }
     true
 }

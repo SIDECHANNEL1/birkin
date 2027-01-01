@@ -1,7 +1,7 @@
 //! Language-agnostic architecture layer/forbidden-import matching and vacuity guard
 //! shared by `birkin check` and `birkin prove` (Layer 2: `utils`, imports core + models only).
 
-use crate::glob::{CompiledFnmatchSet, CompiledGlobSet};
+use crate::glob::CompiledGlobSet;
 use crate::project_models::{ForbiddenImportRule, LayerSpec, ProjectFinding, ProjectSpec};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 /// Precompiled architecture layers and forbidden-import rules.
 pub struct CompiledArchRules<'a> {
     pub layers: Vec<(&'a LayerSpec, CompiledGlobSet)>,
-    pub forbidden: Vec<(&'a ForbiddenImportRule, CompiledGlobSet, CompiledFnmatchSet)>,
+    pub forbidden: Vec<(&'a ForbiddenImportRule, CompiledGlobSet, CompiledGlobSet)>,
 }
 
 /// Output of evaluating one file's extracted import edges against `CompiledArchRules`.
@@ -31,7 +31,7 @@ pub struct ArchEvalStyle {
 }
 
 impl<'a> CompiledArchRules<'a> {
-    /// Compile all `architecture.layers` (with literal-prefix directory roots) and `forbidden_imports`.
+    /// Compile all `architecture.layers` and `forbidden_imports` with directory-root matching.
     pub fn new(spec: &'a ProjectSpec) -> Self {
         Self {
             layers: spec
@@ -48,7 +48,7 @@ impl<'a> CompiledArchRules<'a> {
                     (
                         r,
                         CompiledGlobSet::new(&r.from_globs),
-                        CompiledFnmatchSet::new(&r.forbid_patterns),
+                        CompiledGlobSet::for_layer_paths(&r.forbid_patterns),
                     )
                 })
                 .collect(),
@@ -69,7 +69,7 @@ impl<'a> CompiledArchRules<'a> {
     pub fn matching_forbidden_for_path(
         &self,
         rel: &str,
-    ) -> Vec<(&'a ForbiddenImportRule, &CompiledFnmatchSet)> {
+    ) -> Vec<(&'a ForbiddenImportRule, &CompiledGlobSet)> {
         self.forbidden
             .iter()
             .filter(|(_, from_set, _)| from_set.is_match(rel))
@@ -83,7 +83,7 @@ impl<'a> CompiledArchRules<'a> {
         &self,
         rel: &str,
         src_layer: Option<&'a LayerSpec>,
-        matching_forbidden: &[(&'a ForbiddenImportRule, &CompiledFnmatchSet)],
+        matching_forbidden: &[(&'a ForbiddenImportRule, &CompiledGlobSet)],
         edges: I,
         style: ArchEvalStyle,
     ) -> FileArchEval
@@ -173,25 +173,37 @@ impl<'a> CompiledArchRules<'a> {
 
 /// Shared fail-closed vacuity guard (`PROOF_ARCH_NO_EDGES`) used by both `check` and `prove`.
 ///
-/// A configuration declaring `architecture.layers` is vacuous when either:
-/// - `layered_code_files == 0` (no code file matched any layer glob), or
-/// - `cross_layer_edges == 0` AND it does not declare `forbidden_imports` with at least one
-///   extracted `ScopedImportFact`.
+/// Fails closed when:
+/// - `n_layers >= 2` and (`layered_code_files == 0` or `cross_layer_edges == 0`, or `forbidden_imports` matched 0 files),
+/// - `n_layers == 1` and (`layered_code_files == 0`, no `forbidden_imports`, `forbidden_from_files == 0`, or `scoped_import_facts == 0`), or
+/// - `n_layers == 0` with `forbidden_imports` declared and (`forbidden_from_files == 0` or `scoped_import_facts == 0`).
 pub fn maybe_arch_no_edges_finding(
     spec: &ProjectSpec,
     layered_code_files: usize,
     cross_layer_edges: usize,
+    forbidden_from_files: usize,
     scoped_import_facts: usize,
     total_import_edges: usize,
     category: &str,
 ) -> Option<ProjectFinding> {
     let n_layers = spec.architecture.layers.len();
-    if n_layers == 0 {
+    let n_forbidden = spec.architecture.forbidden_imports.len();
+    if n_layers == 0 && n_forbidden == 0 {
         return None;
     }
-    let has_active_forbidden =
-        !spec.architecture.forbidden_imports.is_empty() && scoped_import_facts > 0;
-    let vacuous = layered_code_files == 0 || (cross_layer_edges == 0 && !has_active_forbidden);
+    let has_forbidden = n_forbidden > 0;
+    let vacuous = if n_layers >= 2 {
+        layered_code_files == 0
+            || cross_layer_edges == 0
+            || (has_forbidden && forbidden_from_files == 0)
+    } else if n_layers == 1 {
+        layered_code_files == 0
+            || !has_forbidden
+            || forbidden_from_files == 0
+            || scoped_import_facts == 0
+    } else {
+        forbidden_from_files == 0 || scoped_import_facts == 0
+    };
     if !vacuous {
         return None;
     }
@@ -200,21 +212,29 @@ pub fn maybe_arch_no_edges_finding(
     } else {
         spec.project.languages.join(", ")
     };
+    let message = if n_layers > 0 {
+        format!(
+            "Declared architecture.layers ({n_layers} layers) resolved {cross_layer_edges} cross-layer edge(s) across {layered_code_files} layered code file(s) ({total_import_edges} total import edges; {forbidden_from_files} forbidden-scoped files; {scoped_import_facts} scoped forbidden-import facts; languages: {langs})."
+        )
+    } else {
+        format!(
+            "Declared architecture.forbidden_imports ({n_forbidden} rule(s)) matched {forbidden_from_files} file(s) and extracted {scoped_import_facts} scoped import fact(s) ({total_import_edges} total import edges; languages: {langs})."
+        )
+    };
     Some(ProjectFinding {
         rule: "PROOF_ARCH_NO_EDGES".into(),
         category: category.into(),
         severity: "error".into(),
         file: None,
         line: None,
-        message: format!(
-            "Declared architecture.layers ({n_layers} layers) resolved {cross_layer_edges} cross-layer edge(s) across {layered_code_files} layered code file(s) ({total_import_edges} total import edges; {scoped_import_facts} scoped forbidden-import facts; languages: {langs})."
-        ),
-        remediation: "Check that architecture.layers[].paths match source files, ensure package manifests (Package.swift, go.mod, Cargo.toml, etc.) are present so cross-layer imports resolve, or declare active forbidden_imports if using a single flat layer.".into(),
+        message,
+        remediation: "Check that architecture.layers[].paths and forbidden_imports[].from_globs match source files, ensure package manifests (Package.swift, go.mod, Cargo.toml, etc.) are present so cross-layer imports resolve, or declare active forbidden_imports if using a single flat layer.".into(),
         details: BTreeMap::from([
             ("layers".into(), json!(n_layers)),
             ("layered_code_files".into(), json!(layered_code_files)),
             ("cross_layer_edges".into(), json!(cross_layer_edges)),
             ("resolved_layer_edges".into(), json!(cross_layer_edges)),
+            ("forbidden_from_files".into(), json!(forbidden_from_files)),
             ("scoped_import_facts".into(), json!(scoped_import_facts)),
             ("total_import_edges".into(), json!(total_import_edges)),
             ("languages".into(), json!(spec.project.languages)),

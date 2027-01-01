@@ -146,8 +146,16 @@ pub fn run_prove_with_options(
     } else {
         ProveCacheMode::Disabled
     };
-    let (layer_edges, scoped_imports, files_checked, total_import_edges, layered_code_files, counterexamples) =
-        extract_codebase_facts_detailed(&resolved_root, spec, cache_mode);
+    let facts = extract_codebase_facts_detailed(&resolved_root, spec, cache_mode);
+    let (layer_edges, scoped_imports, files_checked, total_import_edges, layered_code_files, forbidden_from_files, counterexamples) = (
+        facts.layer_edges,
+        facts.scoped_imports,
+        facts.checked,
+        facts.total_edges,
+        facts.layered_code_files,
+        facts.forbidden_from_files,
+        facts.counterexamples,
+    );
 
     let has_generated = (spec.proofs.prove_architecture
         && (!spec.architecture.layers.is_empty()
@@ -223,6 +231,7 @@ pub fn run_prove_with_options(
             spec,
             layered_code_files,
             cross_layer_edges_proved,
+            forbidden_from_files,
             scoped_imports.len(),
             total_import_edges,
             "proof",

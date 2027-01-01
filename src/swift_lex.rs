@@ -86,6 +86,9 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
         } else if ch == ']' {
             in_class = false;
         } else if ch == '/' && !in_class {
+            if chars.get(j + 1).is_some_and(|&c| is_ident_cont(c)) {
+                return None;
+            }
             return Some(j + 1);
         }
         j += 1;
@@ -540,13 +543,14 @@ pub fn parse_swift_raw_imports(text: &str) -> Vec<(usize, String)> {
         }
         let (mut p, mut b, mut c) = (0usize, 0usize, 0usize);
         while i < n {
-            if p == 0
-                && b == 0
-                && c == 0
-                && matches!(
-                    tokens[i].kind,
-                    TokenKind::Newline | TokenKind::Semi | TokenKind::LBrace | TokenKind::RBrace
-                )
+            if tokens[i].kind == TokenKind::Newline
+                || (p == 0
+                    && b == 0
+                    && c == 0
+                    && matches!(
+                        tokens[i].kind,
+                        TokenKind::Semi | TokenKind::LBrace | TokenKind::RBrace
+                    ))
             {
                 i += 1;
                 break;

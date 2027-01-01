@@ -422,8 +422,10 @@ fn swift_language_is_accepted_detected_and_enforces_prose_secrets_and_ci_parity(
 
     let swift_src = root.join("Sources/Core/Leak.swift");
     fs::write(&swift_src, "// 日本語のコメント\nlet key = \"ghp_123456789012345678901234567890123456\"\n").unwrap();
-    let swift_test = root.join("Tests/CoreTests/LeakTests.swift");
-    fs::write(&swift_test, "let testKey = \"ghp_123456789012345678901234567890123456\"\n").unwrap();
+    let swift_test_dir_only = root.join("Tests/CoreTests/Helper.swift");
+    fs::write(&swift_test_dir_only, "let testKey = \"ghp_123456789012345678901234567890123456\"\n").unwrap();
+    let swift_test_suffix_only = root.join("Sources/Core/InlineTests.swift");
+    fs::write(&swift_test_suffix_only, "let inlineKey = \"ghp_123456789012345678901234567890123456\"\n").unwrap();
 
     let mut spec = detected;
     spec.invariants.english_prose_only = true;
@@ -437,8 +439,12 @@ fn swift_language_is_accepted_detected_and_enforces_prose_secrets_and_ci_parity(
         "{findings:?}"
     );
     assert!(
-        !findings.iter().any(|f| f.rule.starts_with("INVARIANT_SECRET_LEAK:") && f.file.as_deref() == Some("Tests/CoreTests/LeakTests.swift")),
-        "{findings:?}"
+        !findings.iter().any(|f| f.rule.starts_with("INVARIANT_SECRET_LEAK:") && f.file.as_deref() == Some("Tests/CoreTests/Helper.swift")),
+        "Tests/** must exempt Helper.swift: {findings:?}"
+    );
+    assert!(
+        !findings.iter().any(|f| f.rule.starts_with("INVARIANT_SECRET_LEAK:") && f.file.as_deref() == Some("Sources/Core/InlineTests.swift")),
+        "**/*Tests.swift must exempt InlineTests.swift: {findings:?}"
     );
 
     let verify_like = extract_verify_like_ci_commands(root);
