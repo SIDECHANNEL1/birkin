@@ -145,6 +145,7 @@ architecture:
     - name: cli
       paths:
         - "src/cli/mod.rs"
+        - "src/cli/approval_gate.rs"
         - "src/cli/falsify.rs"
         - "src/cli/hook.rs"
         - "src/cli/loop_cmd.rs"
@@ -876,6 +877,12 @@ proofs:
         - BirkinSpec.ClaimGate.gate_rejects_uncited_zmk
         - BirkinSpec.ClaimGate.gate_rejects_uncited_manual
         - BirkinSpec.ClaimGate.gate_rejects_clarify_only
+        - BirkinSpec.ApprovalGate.action_requires_approval
+        - BirkinSpec.ApprovalGate.approval_source_is_user
+        - BirkinSpec.ApprovalGate.approval_bound_to_payload
+        - BirkinSpec.ApprovalGate.adjacent_confirmation_rejected
+        - BirkinSpec.ApprovalGate.ambiguous_scope_rejected
+        - BirkinSpec.ApprovalGate.rejection_keeps_prior_work
 
 workflow:
   enabled_contracts:

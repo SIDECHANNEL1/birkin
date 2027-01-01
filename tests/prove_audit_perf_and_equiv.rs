@@ -202,7 +202,13 @@ const GOLDEN_BIRKIN_SPEC_THEOREMS: &[&str] = &[
     "BirkinSpec.ClaimGate.gate_accepts_labelled_hypothesis",
     "BirkinSpec.ClaimGate.gate_rejects_uncited_zmk",
     "BirkinSpec.ClaimGate.gate_rejects_uncited_manual",
-    "BirkinSpec.ClaimGate.gate_rejects_clarify_only",];
+    "BirkinSpec.ClaimGate.gate_rejects_clarify_only",
+    "BirkinSpec.ApprovalGate.action_requires_approval",
+    "BirkinSpec.ApprovalGate.approval_source_is_user",
+    "BirkinSpec.ApprovalGate.approval_bound_to_payload",
+    "BirkinSpec.ApprovalGate.adjacent_confirmation_rejected",
+    "BirkinSpec.ApprovalGate.ambiguous_scope_rejected",
+    "BirkinSpec.ApprovalGate.rejection_keeps_prior_work",];
 
 fn timing_budget_scale() -> Option<f64> {
     if let Ok(skip) = env::var("BIRKIN_SKIP_TIMING_GUARD") {
@@ -251,7 +257,7 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     // Unconditional golden theorem-set and equivalence assertions.
     let expected_spec: BTreeSet<&str> = GOLDEN_BIRKIN_SPEC_THEOREMS.iter().copied().collect();
     let expected_gen: BTreeSet<&str> = GOLDEN_GENERATED_THEOREMS.iter().copied().collect();
-    assert_eq!(expected_spec.len(), 264);
+    assert_eq!(expected_spec.len(), 270);
     assert_eq!(expected_gen.len(), 11);
 
     let warm_spec_proved: BTreeSet<&str> = warm
@@ -283,8 +289,8 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     assert_eq!(warm_spec_audited, expected_spec);
     assert_eq!(warm_gen_proved, expected_gen);
     assert_eq!(warm_gen_audited, expected_gen);
-    assert_eq!(cold.custom_projects[0]["theorems_audited"], 264);
-    assert_eq!(warm.custom_projects[0]["theorems_audited"], 264);
+    assert_eq!(cold.custom_projects[0]["theorems_audited"], 270);
+    assert_eq!(warm.custom_projects[0]["theorems_audited"], 270);
     assert_eq!(cold.axioms_audited, warm.axioms_audited);
     assert_eq!(cold.files_checked, warm.files_checked);
     assert_eq!(cold.total_import_edges, warm.total_import_edges);

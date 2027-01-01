@@ -530,3 +530,18 @@ surfaces:
       - BirkinSpec.ClaimGate.gate_rejects_uncited_manual
       - BirkinSpec.ClaimGate.gate_rejects_clarify_only
     last_checked: 2026-12-31
+  - name: ApprovalGate
+    lean_module: BirkinSpec.ApprovalGate
+    rust_counterpart: src/cli/approval_gate.rs
+    status: proven
+    axioms: [propext, Classical.choice, Quot.sound]
+    oracle_diff: null
+    theorems_audited: 6
+    theorems:
+      - BirkinSpec.ApprovalGate.action_requires_approval
+      - BirkinSpec.ApprovalGate.approval_source_is_user
+      - BirkinSpec.ApprovalGate.approval_bound_to_payload
+      - BirkinSpec.ApprovalGate.adjacent_confirmation_rejected
+      - BirkinSpec.ApprovalGate.ambiguous_scope_rejected
+      - BirkinSpec.ApprovalGate.rejection_keeps_prior_work
+    last_checked: 2027-01-01

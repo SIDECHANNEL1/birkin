@@ -1,5 +1,6 @@
 //! CLI parser and dispatcher for Birkin — native Rust engine & Hermes runtime verifier.
 
+pub mod approval_gate;
 pub mod falsify;
 pub mod hook;
 pub mod loop_cmd;
@@ -16,6 +17,7 @@ use crate::constants::{
     combine_exit_codes, default_hermes_home, EXIT_PASS, EXIT_TOOL_ERROR,
 };
 use crate::drift::verify_drift;
+use crate::cli::approval_gate::{handle_approval_gate, ApprovalGateArgs};
 use crate::cli::falsify::{handle_falsify, FalsifyArgs};
 use crate::cli::hook::{dispatch_hook, HookAction};
 use crate::live::verify_live;
@@ -233,6 +235,9 @@ pub enum Commands {
         #[command(subcommand)]
         sub: HermesSubcommand,
     },
+    /// Evaluate pre-send claim citations and external-action approval on a turn
+    #[command(name = "approval-gate")]
+    ApprovalGate(ApprovalGateArgs),
     /// Workflow-contract commands (plan, unit, stage, sawyer, review-closure)
     #[command(flatten)]
     Workflow(WorkflowCommand),
@@ -566,6 +571,7 @@ pub fn dispatch(cli: Cli) -> i32 {
             ),
             HermesSubcommand::SyncModels(args) => run_sync_models_command(&args),
         },
+        Commands::ApprovalGate(args) => handle_approval_gate(&args),
         Commands::Workflow(cmd) => dispatch_workflow(cmd),
     }
 }
