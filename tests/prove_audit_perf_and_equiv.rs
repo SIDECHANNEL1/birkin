@@ -53,6 +53,9 @@ impl Drop for EnvGuard {
 
 const GOLDEN_GENERATED_THEOREMS: &[&str] = &[
     "BirkinProof.repo_dag_acyclic", "BirkinProof.repo_imports_respect_layers",
+    "BirkinProof.repo_no_forbidden_imports_chunk_0", "BirkinProof.repo_no_forbidden_imports_chunk_1",
+    "BirkinProof.repo_no_forbidden_imports_chunk_2", "BirkinProof.repo_no_forbidden_imports_chunk_3",
+    "BirkinProof.repo_no_forbidden_imports_chunk_4", "BirkinProof.repo_no_forbidden_imports_chunk_5",
     "BirkinProof.repo_no_forbidden_imports", "BirkinProof.sm_admission_gate_well_formed",
     "BirkinProof.sm_admission_gate_no_forbidden_transitions", "BirkinProof.sm_admission_gate_terminal_sink",
     "BirkinProof.sm_admission_gate_all_states_reachable", "BirkinProof.pol_hermes_model_access_deny_dominates",
@@ -252,7 +255,7 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     let expected_spec: BTreeSet<&str> = GOLDEN_BIRKIN_SPEC_THEOREMS.iter().copied().collect();
     let expected_gen: BTreeSet<&str> = GOLDEN_GENERATED_THEOREMS.iter().copied().collect();
     assert_eq!(expected_spec.len(), 264);
-    assert_eq!(expected_gen.len(), 11);
+    assert_eq!(expected_gen.len(), 17);
 
     let warm_spec_proved: BTreeSet<&str> = warm
         .theorems_proved
