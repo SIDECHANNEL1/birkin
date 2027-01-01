@@ -25,36 +25,33 @@
 Auditing `8a4eab61` directly revealed four discrepancies in the starting brief / `design-v1.md` that an implementer must account for:
 
 - **Workspace layout ([Cargo.toml](file:///home/debian/work/birkin-swift/Cargo.toml#L1-L28))**: On `main` at `8a4eab61`, there is no `[workspace]` table and no `crates/birkin-rules` crate (`feat/rules-api` at `99ef07db` is not on `main`). `birkin` (`v0.9.0`) is a single crate.
-- **Repository baseline counts**: At `8a4eab61` (after PR #44 `feat/claim-gate` added 4 files), a clean checkout tracks **198** files (`191` was pre-PR #43/#44) and still has **2** pre-existing `ARCH_FILE_TOO_LARGE` warnings: [lean_kernel_probe.rs](file:///home/debian/work/birkin-swift/src/lean_kernel_probe.rs) (751 lines) and [delivery.rs](file:///home/debian/work/birkin-swift/src/contracts/delivery.rs) (615 lines).
-- **Tight 600-line module budgets**: Several files we touch sit right beneath `max_file_lines: 600` ([config.yaml](file:///home/debian/work/birkin-swift/.birkin/config.yaml#L30)): [falsify.rs](file:///home/debian/work/birkin-swift/src/falsify.rs) is **599** lines, [loop_enforcement.rs](file:///home/debian/work/birkin-swift/src/loop_enforcement.rs) is **598**, [hook.rs](file:///home/debian/work/birkin-swift/src/cli/hook.rs) is **596**, [deterministic.rs](file:///home/debian/work/birkin-swift/src/sensors/deterministic.rs) is **586**, and [imports_parser.rs](file:///home/debian/work/birkin-swift/src/imports_parser.rs) is **564**. Putting Swift lexical stripping inside `imports_parser.rs` (as `design-v1.md` §4.3 proposed) or verbose vacuity builders inside `deterministic.rs` would push them over 600 lines and introduce a 3rd `ARCH_FILE_TOO_LARGE` warning, breaking the baseline finding count.
-- **Protected gate artefact ([config.yaml](file:///home/debian/work/birkin-swift/.birkin/config.yaml#L893-L901))**: Adding a new module `src/swiftpm.rs` requires registering it in Birkin's own `utils` layer in `.birkin/config.yaml`, which is guarded by [guard.rs](file:///home/debian/work/birkin-swift/src/git/guard.rs#L14-L18). Every commit touching `.birkin/config.yaml` must carry a `Gate-Change-Justification: <reason>` trailer (`>= 20` characters).
+- **Repository baseline counts**: At `8a4eab61` (and across the initial five-commit reviewed range `8a4eab6..fdf9655`: `95d6527`, `615f8f9`, `7e09367`, `9916bea`, `fdf9655`), a clean checkout has **3** pre-existing `ARCH_FILE_TOO_LARGE` warnings: [lean_kernel_probe.rs](file:///home/debian/work/birkin-swift/src/lean_kernel_probe.rs) (751 lines), [delivery.rs](file:///home/debian/work/birkin-swift/src/contracts/delivery.rs) (615 lines), and [autonomy_phase1.rs](file:///home/debian/work/birkin-swift/tests/autonomy_phase1.rs) (698 lines).
+- **Tight 600-line module budgets (real sizes after round-2 fixes)**: [falsify.rs](file:///home/debian/work/birkin-swift/src/falsify.rs) is **599** lines, [loop_enforcement.rs](file:///home/debian/work/birkin-swift/src/loop_enforcement.rs) is **599**, [hook.rs](file:///home/debian/work/birkin-swift/src/cli/hook.rs) is **596**, [ledger.rs](file:///home/debian/work/birkin-swift/src/ledger.rs) is **594**, [swiftpm.rs](file:///home/debian/work/birkin-swift/src/swiftpm.rs) is **591**, [imports_parser.rs](file:///home/debian/work/birkin-swift/src/imports_parser.rs) is **585**, [deterministic.rs](file:///home/debian/work/birkin-swift/src/sensors/deterministic.rs) is **579**, [glob.rs](file:///home/debian/work/birkin-swift/src/glob.rs) is **574**, [swift_lex.rs](file:///home/debian/work/birkin-swift/src/swift_lex.rs) is **559**, [prove/mod.rs](file:///home/debian/work/birkin-swift/src/prove/mod.rs) is **526**, [prove/scan.rs](file:///home/debian/work/birkin-swift/src/prove/scan.rs) is **479**, and [arch_vacuity.rs](file:///home/debian/work/birkin-swift/src/arch_vacuity.rs) is **223**.
+- **Protected gate artefact ([config.yaml](file:///home/debian/work/birkin-swift/.birkin/config.yaml#L893-L901))**: Adding `src/swiftpm.rs`, `src/swift_lex.rs`, and `src/arch_vacuity.rs` requires registering them in Birkin's own `utils` layer in `.birkin/config.yaml`, which is guarded by [guard.rs](file:///home/debian/work/birkin-swift/src/git/guard.rs#L14-L18). Every commit touching `.birkin/config.yaml` must carry a `Gate-Change-Justification: <reason>` trailer (`>= 20` characters).
 
 ---
 
 ## 2. Chosen Design and Rejected Alternatives
 
-### 2.1 SwiftPM Manifest Parsing and Unified Swift Tokeniser (`src/swiftpm.rs`)
+### 2.1 SwiftPM Manifest Parsing and Unified Swift Tokeniser (`src/swift_lex.rs`, `src/swiftpm.rs`)
 
-**Chosen design**: A single zero-dependency, stack-based Swift lexical scanner and structural call parser in `src/swiftpm.rs` (Layer 2 `utils`, ~400 lines), shared between `Package.swift` target indexing and `.swift` source import extraction.
+**Chosen design**: A zero-dependency, stack-based Swift lexical scanner (`src/swift_lex.rs`, Layer 2 `utils`, 559 lines) and SwiftPM manifest indexer + unresolved-import safety net (`src/swiftpm.rs`, Layer 2 `utils`, 591 lines), shared between `Package.swift` / `Package@swift-*.swift` target indexing and `.swift` source import extraction.
 
 1. **Unified stack-based Swift lexer (`lex_swift`)**:
-   - Maintains an explicit mode stack (`Code`, `String { multiline, hashes, has_interp }`, `InterpCode { paren_depth, resume_multiline, resume_hashes }`) preserving 1-based line numbers.
-   - Correctly strips `//` line comments, nested `/* ... /* ... */ ... */` block comments, `#/.../#` extended regex literals, `"..."` strings, `"""..."""` multiline strings, and `#"..."#` / `##"""..."""##` raw strings.
+   - Maintains an explicit mode stack (`Code`, `String { multiline, hashes, has_interp }`, `InterpCode { paren_depth }`) preserving 1-based line numbers.
+   - Correctly strips `//` line comments, nested `/* ... /* ... */ ... */` block comments, SE-0354 bare regex literals `/.../`, `#/.../#` extended regex literals, `"..."` strings, `"""..."""` multiline strings, and `#"..."#` / `##"""..."""##` raw strings.
+   - Recovers at newlines on unterminated single-line strings rather than swallowing the rest of the file, and lexes Unicode identifiers (`Über`, `Café`) as `TokenKind::Ident`.
    - Critically tracks `\( ... )` (and raw `\#( ... )`) interpolations on the stack so nested quotes or comments inside `"\(foo("/* bar */"))"` never prematurely close an outer string, and classifies any string containing an interpolation as `TokenKind::InterpolatedString` rather than `TokenKind::StringLiteral(String)`.
-2. **Deterministic `Package.swift` subset**:
-   - Locates `Package(...)` and extracts its `targets:` argument expression (plus any top-level `let <id>` / `var <id>` bindings, array concatenations `a + b`, `+= [...]`, and `.append(...)` statements referenced by `targets:`). Compiler `#if` / `#elseif` / `#else` / `#endif` lines inside manifest arrays are treated as transparent trivia so targets in **all** conditional branches are indexed (over-constraining, never under-constraining).
-   - Recognises both implicit-member and qualified target constructors: `.target(`, `.executableTarget(`, `.testTarget(`, `.plugin(`, `.macro(`, `.systemLibrary(`, `.binaryTarget(`, and `Target.<kind>(`.
-   - **Never descends into a target constructor's own `dependencies:` argument** and ignores `Package(..., products: [...])` (plus any `.plugin(...)` call carrying `targets:`, which is `Product.plugin` rather than `Target.plugin`). *Note*: `design-v1.md` §4.2 scanned all `.target(` and `.plugin(` call sites flatly across the file, which would falsely index `Target.Dependency.target(name: "Foo")` inside `dependencies:` and `Product.plugin(name: "Bar", targets: ...)` inside `products:` as duplicate target definitions with default paths.
-   - At argument depth 1 of each target constructor, extracts `name:`, `path:`, `url:` (for remote `.binaryTarget`), and `dependencies:` (collecting `"Name"` and `.target(name: "Name")` / `.byName(name: "Name")` target strings).
-   - Default `path` when omitted (joined relative to the directory containing that `Package.swift`, normalised lexically, refusing `..` escapes outside `repo_root`):
-     - `Sources/<name>` for `Library`, `Executable`, `Macro`, `SystemLibrary`;
-     - `Tests/<name>` for `Test`;
-     - `Plugins/<name>` for `Plugin`;
-     - `None` (external, non-ambiguous) for `.binaryTarget` with `url:` and no `path:`.
-   - **True fail-closed ambiguity handling**: A `name:` or `path:` is accepted as literal **iff** its entire argument token slice is a single `TokenKind::StringLiteral(s)` (not `InterpolatedString`, not `"a" + "b"`, not an identifier). Otherwise:
-     - The target's `dir` is `None` (never guessed); **and**
-     - A `SwiftManifestDiagnostic` (`NonLiteralTargetName`, `NonLiteralTargetPath`, `DuplicateTargetName`, `UnresolvedTargetsExpr`, or `MalformedPackageCall`) is recorded on `SwiftPackageIndex`.
-     - When `architecture.layers` is non-empty, `check` and `prove` emit an **error** finding (`ARCH_SWIFTPM_MANIFEST_AMBIGUOUS` / `PROOF_SWIFTPM_MANIFEST_AMBIGUOUS`) for every recorded manifest diagnostic. *Note*: `design-v1.md` silently stored `dir = None` without emitting a finding; because Birkin treats `resolved_path: None` as an allowed external/stdlib import (`import Foundation`), silent `dir = None` on a local computed target would fail **open** on upward layer violations into that target.
+2. **Deterministic `Package.swift` and `Package@swift-*.swift` subset**:
+   - Indexes both `Package.swift` and version-specific `Package@swift-*.swift` manifests without emitting false `DuplicateTargetName` errors when sibling manifests in the same package directory declare the same target and directory.
+   - Locates `Package(...)` and extracts its `targets:` argument expression plus `Target.<kind>(...)` / `.target(...)` variable elements, top-level `let`/`var` array bindings, `+` concatenations, `+= [...]`, `.append(...)`, and `package.targets.append(...)` / `package.targets += [...]`. Compiler `#if` / `#elseif` / `#else` / `#endif` lines inside manifest arrays are treated as transparent trivia so targets in **all** conditional branches are indexed.
+   - Recognises both implicit-member and qualified target constructors: `.target(`, `.executableTarget(`, `.testTarget(`, `.plugin(`, `.macro(`, `.systemLibrary(`, `.binaryTarget(`, and `Target.<kind>(`. Any unrecognised element or helper constructor (such as `.feature("Motor")`) emits an `UnrecognizedTargetElement` diagnostic rather than being dropped silently.
+   - **Never descends into a target constructor's own `dependencies:` argument** and ignores `Package(..., products: [...])` (plus any `.plugin(...)` call carrying `targets:`, which is `Product.plugin` rather than `Target.plugin`).
+   - Indexes both the target name and its SwiftPM `c99name` (`-` and spaces mapped to `_`, e.g. `Motor-Kit` -> `Motor_Kit`).
+   - Default `path` when omitted is probed against the filesystem (`Sources/`, `Source/`, `src/`, `srcs/` for library/executable/macro/systemLibrary targets; `Tests/`, `Test/` for tests; `Plugins/`, `Plugin/` for plugins). If no accepted directory exists on disk, `dir` becomes `None` (and importing that target triggers the safety net below).
+   - **Fail-closed ambiguity and unresolved-import safety net**:
+     - Non-literal `name:`/`path:`, repo escapes, duplicate targets, unresolved expressions, unrecognised target elements, and malformed `Package(...)` calls record `SwiftManifestDiagnostic` and emit `ARCH_SWIFTPM_MANIFEST_AMBIGUOUS` / `PROOF_SWIFTPM_MANIFEST_AMBIGUOUS` whenever `architecture.layers` or `architecture.forbidden_imports` is active.
+     - Whenever architecture rules are active and a `.swift` import resolves to `None`, `SwiftPackageIndex::unresolved_import_finding` emits `ARCH_SWIFT_IMPORT_UNRESOLVED` (`check`) / `PROOF_SWIFT_IMPORT_UNRESOLVED` (`prove`) if: (a) a matching directory exists in the repository (`Sources/<mod>`, `Source/<mod>`, `src/<mod>`, `<manifest_dir>/<mod>`, or any directory named `<mod>` inside the package's source roots), (b) the module/c99name matches a declared non-remote-binary target whose `dir` is `None`, (c) it is in `declared_deps` of the importing target and missing from the index (and not a remote `Package(dependencies:)` name), or (d) it matches an active `forbidden_imports` rule by name or path. Apple SDK and stdlib modules resolve to `None` without findings.
 
 **Rejected alternatives**:
 - *Invoking `swift package dump-package` when `swift` is on `PATH` and falling back to text parsing*: Rejected on three counts: (1) violates Required Outcome 5 (no external toolchain), (2) breaks cross-host determinism (the same Git tree would yield different edges depending on whether `swift` is installed), and (3) compiles `Package.swift` via `swiftc` (~0.5–3 s cold, may touch `.build/`), breaking sub-10 ms `check` / `post-edit` budgets.
@@ -82,11 +79,11 @@ Auditing `8a4eab61` directly revealed four discrepancies in the starting brief /
 
 **Chosen design**: Symmetric directory-root expansion at layer compilation time via `CompiledGlobSet::for_layer_paths(&layer.paths)` in [glob.rs](file:///home/debian/work/birkin-swift/src/glob.rs#L163-L185), used identically for both source and destination lookups in [scan.rs](file:///home/debian/work/birkin-swift/src/prove/scan.rs#L70) and [deterministic.rs](file:///home/debian/work/birkin-swift/src/sensors/deterministic.rs#L87-L101).
 
-When compiling a `LayerSpec`'s `paths`, for each pattern `pat` whose normalised form strips a trailing directory-contents wildcard — `<prefix>/**`, `<prefix>/*`, `<prefix>/**/*.<ext>`, or `<prefix>/*.<ext>` (where `<prefix>` is non-empty and `<ext>` contains no `/`) — `for_layer_paths` compiles both `pat` and `<prefix>` into the same `CompiledGlobSet`:
+When compiling a `LayerSpec`'s `paths`, `CompiledGlobSet::for_layer_paths` derives a directory root **only from a literal prefix**: it splits each normalised pattern on `/` and keeps segments strictly before the first segment containing `*`, `?`, or `[`. When that prefix is non-empty and a wildcard segment follows, both the original pattern and `<prefix>` are compiled into the `CompiledGlobSet`:
 
-- **No destination special-casing**: `layer_for_rel` / `layer_for_path` remains a single `set.is_match(rel)` call for both source files and destination paths. On any POSIX/Windows filesystem, a path cannot simultaneously be a walked regular file and a directory containing descendants, so adding `<prefix>` never alters source-file classification.
-- **Handles extension-scoped globs**: `Sources/SkydiveCore/**/*.swift` derives `Sources/SkydiveCore`, matching `resolved_path = "Sources/SkydiveCore"` in $O(1)$ with zero per-edge `String` allocation.
-- **Uniformly fixes Go package directories too**: [resolve_go_import](file:///home/debian/work/birkin-swift/src/imports_parser.rs#L344-L357) already resolves Go imports to bare directories (`"internal/core"`), which previously failed against `paths: ["internal/core/**"]`.
+- **Literal-prefix guarantee**: `Sources/Foo/**`, `Sources/Foo/*`, `Sources/Foo/**/*.swift`, `Sources/Foo/*.swift`, and `Sources/Motor/**/*` all derive `Sources/Foo` / `Sources/Motor`. Wildcard-first patterns (`**/*.test.ts`, `*/*.py`, `**/*.swift`, `*.ts`) have an empty literal prefix and derive nothing, so catch-all test layers never hijack unrelated source or destination paths.
+- **No destination special-casing**: `layer_for_path` remains a single `set.is_match(rel)` call for both source files and destination paths, with zero per-edge `String` allocation.
+- **Changelog — Go behaviour change**: [resolve_go_import](file:///home/debian/work/birkin-swift/src/imports_parser.rs#L344-L357) already resolves Go package imports to bare directories (`"internal/core"`), which previously failed to match `paths: ["internal/core/**"]` and passed silently. With `for_layer_paths` deriving `internal/core`, Go cross-layer directory imports are now classified and enforced by `check` and `prove`; existing Go repositories with cross-layer directory imports may newly report `ARCH_LAYER_VIOLATION` / `PROOF_ARCH_LAYER_VIOLATION`.
 
 **Rejected alternatives**:
 - *`format!("{dst}/x")` probe at destination match sites (`design-v1.md` §4.4)*: Rejected because it special-cases the destination side, allocates on every unresolved/fallback match, and **fails** when a user writes extension-scoped layer globs such as `Sources/SkydiveCore/**/*.swift` or `Sources/SkydiveCore/*.swift` (since `"x"` lacks `.swift`).
@@ -118,14 +115,17 @@ Auditing [scan_cache.rs](file:///home/debian/work/birkin-swift/src/prove/scan_ca
 When `!spec.architecture.layers.is_empty()` (and, in `prove`, `spec.proofs.prove_architecture` is `true`; in full-repo `check`, unconditionally whenever `architecture.layers` is non-empty so setting `prove_architecture: false` cannot hide vacuous layers in `check`):
 ```text
 vacuous_layers := layered_code_files == 0
-               || (spec.architecture.layers.len() >= 2 && resolved_layer_edges == 0)
+               || (cross_layer_edges == 0
+                   && (forbidden_imports.is_empty() || scoped_import_facts == 0))
 ```
-Why both clauses are essential (and improve on `design-v1.md` §4.5):
-1. **`layered_code_files == 0`** catches unwalked languages (e.g. `.swift` before this change, or `.kt`/`.cpp` tomorrow) **and** misspelled layer globs (`Source/SkydiveCore/**` instead of `Sources/SkydiveCore/**`), even when only 1 layer is declared. `design-v1.md` §4.5 gated on *"while at least one code file in a layer was scanned"*, which would **fail to fire** when `layered_code_files == 0` — missing the exact Swift vacuity state and glob typos!
-2. **`layers.len() >= 2 && resolved_layer_edges == 0`** catches any multi-layer architecture where zero internal module dependencies resolved (missing `Package.swift`, missing `go.mod`, or completely disconnected layer definitions), while allowing legitimate 1-layer + `forbidden_imports` repositories (including existing tests [prove_engine.rs](file:///home/debian/work/birkin-swift/tests/prove_engine.rs#L434-L468) and [falsify_and_hardening.rs](file:///home/debian/work/birkin-swift/tests/falsify_and_hardening.rs#L335-L360)) where a single-file, single-layer tree has `layered_code_files >= 1` and cannot have cross-layer edges.
+Why every clause is essential:
+1. **`layered_code_files == 0`** catches unwalked languages **and** misspelled layer globs (`Source/SkydiveCore/**` instead of `Sources/SkydiveCore/**`), even when `forbidden_imports` produced scoped facts.
+2. **Cross-layer counting (`src_layer != dst_layer`)**: Same-layer edges remain in the emitted `repoLayerEdges` Lean fact set, but only cross-layer edges count toward non-vacuity (`core -> core` alone cannot silence `PROOF_ARCH_NO_EDGES`).
+3. **Single-layer & zero-cross-layer exemption**: A configuration declaring `layers` with zero cross-layer edges is vacuous unless it also declares `forbidden_imports` that produced at least one `ScopedImportFact`.
 
-**Surface-by-surface verification (why it cannot become a silent pass or false-block edit hooks)**:
-- **`birkin prove` ([prove/mod.rs](file:///home/debian/work/birkin-swift/src/prove/mod.rs#L185-L315))**: Checked before caching/marking `architecture_dag_proved`. When `vacuous_layers` holds, `PROOF_ARCH_NO_EDGES` (`category: "proof"`, `severity: "error"`) is pushed, `architecture_dag_proved` is forced to `false`, `store_proof_cache` is **not** called, `exit_code` becomes `EXIT_STATIC` (`1`), and [ops.rs](file:///home/debian/work/birkin-swift/src/cli/ops.rs#L273) records a `"FAIL"` receipt. Consequently, `birkin receipt verify --require prove`, `birkin hook pre-push`, `birkin hook pre-complete`, and `birkin stage verify` all reject admission.
+**Surface-by-surface verification and receipt admission**:
+- **`birkin prove` ([prove/mod.rs](file:///home/debian/work/birkin-swift/src/prove/mod.rs))**: Checked before caching/marking `architecture_dag_proved`. When `vacuous_layers` holds, `PROOF_ARCH_NO_EDGES` (`category: "proof"`, `severity: "error"`) is pushed, `architecture_dag_proved` is forced to `false`, `store_proof_cache` is **not** called, `exit_code` becomes `EXIT_STATIC` (`1`), and [ops.rs](file:///home/debian/work/birkin-swift/src/cli/ops.rs) records a `"FAIL"` receipt with `cross_layer_edges_proved: 0`.
+- **`birkin receipt verify` ([ledger.rs](file:///home/debian/work/birkin-swift/src/ledger.rs))**: Partial scans (`birkin check --files ...`) mark `meta.partial: true` on the recorded receipt, and `verify_receipts_for_current_state` / `verify_receipts_for_commit_sha` reject `meta.partial: true` for `--require check` (and `verify`). Under `prove_architecture: true` with declared layers, `--require prove` also rejects any `prove` receipt with `architecture_dag_proved: false` or `cross_layer_edges_proved: 0` (without active `forbidden_imports`). Keeping `check` vacuity enforcement unconditional even when `prove_architecture: false` ensures a vacuous configuration cannot assemble a valid `check,prove` receipt set.
 - **`birkin check` ([deterministic.rs](file:///home/debian/work/birkin-swift/src/sensors/deterministic.rs#L471-L545))**: Runs **only when `files.is_none()`** (full-repo `birkin check`, `birkin audit`, `birkin gc`). Uses `rule: "PROOF_ARCH_NO_EDGES"`, `category: "architecture"`, `severity: "error"` — using `"architecture"` rather than `"proof"` ensures [guides.rs](file:///home/debian/work/birkin-swift/src/guides.rs#L398-L479) (`build_readiness_scorecard`) grades `scorecard.architecture.status = "FAIL"` and [gc.rs](file:///home/debian/work/birkin-swift/src/gc.rs#L30-L31) buckets it into `architecture_debt` (`build_readiness_scorecard` ignores `category == "proof"` in `sensor_findings`).
 - **`birkin hook post-edit`, `birkin hook pre-commit`, `birkin check --files <paths>`**: Pass `files: Some(...)` to `run_project_sensors`. Suppressing `PROOF_ARCH_NO_EDGES` when `files.is_some()` is critical: committing an edit solely to a Layer-0 file (`Sources/SkydiveCore/Types.swift`, which imports only `Foundation`) scans 1 layered file and resolves 0 layer edges, and must not false-fail `pre-commit`.
 - **Remediation text compatibility with `pre_tool_guard`**: [pre_tool_guard.rs](file:///home/debian/work/birkin-swift/src/pre_tool_guard.rs#L455-L464) (`PRETOOL_BIRKIN_PROOF_WEAKENING`) actively blocks agents from setting `prove_architecture: false`. Unlike `design-v1.md` §4.5, our remediation message **never** tells the user/agent to set `prove_architecture: false`; instead it reports `(languages, layered_code_files, total_import_edges)` and directs them to fix `architecture.layers[].paths`, ensure the module manifest (`Package.swift`, `go.mod`, `Cargo.toml`, etc.) is present, or remove unused multi-layer declarations if the repo has a single flat module.
@@ -236,14 +236,16 @@ impl SwiftPackageIndex {
     pub fn ambiguity_findings(&self, rule: &str, category: &str) -> Vec<ProjectFinding>;
 }
 
-/// Extract unresolved `(line, raw_module_path)` pairs from `.swift` source text.
+/// Extract unresolved `(line, raw_module_path)` pairs from `.swift` source text (`src/swift_lex.rs`).
 pub fn parse_swift_raw_imports(text: &str) -> Vec<(usize, String)>;
 
-/// Shared builder for `PROOF_ARCH_NO_EDGES` keeping `deterministic.rs` and `prove/mod.rs` well under 600 lines.
+/// Shared language-agnostic builder for `PROOF_ARCH_NO_EDGES` (`src/arch_vacuity.rs`),
+/// keeping `deterministic.rs` (579 lines) and `prove/mod.rs` (526 lines) well under 600 lines.
 pub fn maybe_arch_no_edges_finding(
     spec: &ProjectSpec,
     layered_code_files: usize,
-    resolved_layer_edges: usize,
+    cross_layer_edges: usize,
+    scoped_import_facts: usize,
     total_import_edges: usize,
     category: &str,
 ) -> Option<ProjectFinding>;
@@ -301,17 +303,17 @@ pub fn extract_imports_for_file_with_content(
 - In [scan.rs](file:///home/debian/work/birkin-swift/src/prove/scan.rs#L74-L135):
   - Thread `swift_pkg: Option<&SwiftPackageIndex>` into `resolve_cached_import_items` and `extract_imports_from_bytes_with_sha` (or add `extract_imports_from_bytes_with_context` and keep the existing `pub fn extract_imports_from_bytes_with_sha` wrapper delegating with `None` so existing tests in [prove_scan_cache_security.rs](file:///home/debian/work/birkin-swift/tests/prove_scan_cache_security.rs#L8) compile unchanged!).
   - Return `(Vec<LayerEdgeFact>, Vec<ScopedImportFact>, Vec<String>, usize, usize, Vec<ProjectFinding>)` internally (adding `layered_code_files: usize` alongside `total_edges`) via a helper `extract_codebase_facts_detailed`, while preserving the exact 5-tuple signature of `pub fn extract_codebase_facts_with_cache_mode` and `pub fn extract_codebase_facts` so all external test callers stay 100% source-compatible.
-  - When `!spec.architecture.layers.is_empty()` and `swift_pkg` is `Some(pkg)`, extend `counterexamples` with `pkg.ambiguity_findings("PROOF_SWIFTPM_MANIFEST_AMBIGUOUS", "proof")`.
+  - When architecture rules (`layers` or `forbidden_imports`) are active and `swift_pkg` is `Some(pkg)`, extend `counterexamples` with `pkg.ambiguity_findings("PROOF_SWIFTPM_MANIFEST_AMBIGUOUS", "proof")` and emit `PROOF_SWIFT_IMPORT_UNRESOLVED` for unresolved local/declared/forbidden Swift imports.
 
 ### 3.5 `src/prove/mod.rs` & `src/sensors/deterministic.rs` (Layer 3: `engines`)
 
-- In [prove/mod.rs](file:///home/debian/work/birkin-swift/src/prove/mod.rs#L144-L315) (`run_prove_with_options`):
-  - Call `extract_codebase_facts_detailed` to obtain `layered_code_files`.
-  - If `spec.proofs.prove_architecture`, call `maybe_arch_no_edges_finding(spec, layered_code_files, layer_edges.len(), total_import_edges, "proof")`. When `Some(vacuity_finding)` is returned: push it to `findings`, push `EXIT_STATIC` to `codes`, force `architecture_dag_proved = false`, and suppress `store_proof_cache`.
-- In [deterministic.rs](file:///home/debian/work/birkin-swift/src/sensors/deterministic.rs#L230-L545) (currently 586 lines -> keep `<= 598` lines):
-  - Track `is_layered_code: bool` and `resolved_layer_edges: usize` on `FileScanResult` (2 integer/bool fields).
-  - Build `let swift_pkg = (arch_active && has_swift).then(|| if files.is_none() { SwiftPackageIndex::from_files(&resolved_root, &targets) } else { SwiftPackageIndex::discover(&resolved_root, &CompiledGlobSet::new(&spec.project.exclude_globs)) });`.
-  - If `!spec.architecture.layers.is_empty()`, extend `findings` with `swift_pkg` ambiguity findings (`"ARCH_SWIFTPM_MANIFEST_AMBIGUOUS"`, `"architecture"`) and, when `files.is_none()`, extend `findings` with `maybe_arch_no_edges_finding(spec, layered_code_files, resolved_layer_edges, total_import_edges, "architecture")`.
+- In [prove/mod.rs](file:///home/debian/work/birkin-swift/src/prove/mod.rs) (`run_prove_with_options`, 526 lines):
+  - Call `extract_codebase_facts_detailed` to obtain `layered_code_files` and `cross_layer_edges_proved`.
+  - If `spec.proofs.prove_architecture`, call `crate::arch_vacuity::maybe_arch_no_edges_finding(spec, layered_code_files, cross_layer_edges_proved, scoped_imports.len(), total_import_edges, "proof")`. When `Some(vacuity_finding)` is returned: push it to `findings`, push `EXIT_STATIC` to `codes`, force `architecture_dag_proved = false`, and suppress `store_proof_cache`.
+- In [deterministic.rs](file:///home/debian/work/birkin-swift/src/sensors/deterministic.rs) (579 lines `<= 590`):
+  - Track `is_layered_code: bool`, `cross_layer_edges: usize`, and `scoped_import_facts: usize` on `FileScanResult`.
+  - Build `let swift_pkg = if arch_active { SwiftPackageIndex::build_for_scan(&resolved_root, &targets, files.is_some(), &excludes) } else { None };`.
+  - If `arch_active`, extend `findings` with `swift_pkg` ambiguity findings (`"ARCH_SWIFTPM_MANIFEST_AMBIGUOUS"`, `"architecture"`) and `ARCH_SWIFT_IMPORT_UNRESOLVED`, and when `files.is_none()`, extend `findings` with `maybe_arch_no_edges_finding(spec, layered_files, cross_layer_edges, scoped_import_facts, total_import_edges, "architecture")`.
 
 ### 3.6 Lean 4 Prelude and Obligation Format
 
@@ -453,7 +455,7 @@ proofs:
 4. **Objective-C, C, and C++ sources and bridging headers are not parsed**: `#import` / `#include` directives in `.h`/`.m`/`.mm`/`.c`/`.cpp`, Xcode bridging headers, and dynamic Objective-C lookups (`NSClassFromString`, `NSSelectorFromString`) are not extracted (though a C `.systemLibrary` or ObjC target declared in `Package.swift` *is* resolved as a destination when imported from a `.swift` file).
 5. **`@_spi` and declaration-specific imports collapse to the target**: `@_spi(Internals) import Foo` and `import struct Foo.Bar` both resolve to target `Foo`'s directory. Birkin does not check `@_spi` entitlement lists (though `forbidden_imports` `forbid_patterns` still sees `raw = "Foo.Bar"` when written in declaration-import form).
 6. **Conditional compilation over-constrains**: Any `import` inside `#if ... #else ... #endif` is unconditionally counted across all platforms/flags; `#if canImport(Foo)` alone is ignored.
-7. **Arbitrary Turing-complete Swift in `Package.swift` fails closed rather than evaluating**: Helper functions generating targets (`makeTargets()`), `ProcessInfo` environment branching, C99 hyphen-to-underscore target name mangling, and string interpolation (`"\(prefix)Core"`) are not executed; Birkin refuses to guess and emits `ARCH_SWIFTPM_MANIFEST_AMBIGUOUS` / `PROOF_SWIFTPM_MANIFEST_AMBIGUOUS` when layers are active.
+7. **Arbitrary Turing-complete Swift in `Package.swift` fails closed rather than evaluating**: Helper functions generating targets (`makeTargets()`), `ProcessInfo` environment branching, and string interpolation (`"\(prefix)Core"`) are not executed; Birkin refuses to guess and emits `ARCH_SWIFTPM_MANIFEST_AMBIGUOUS` / `PROOF_SWIFTPM_MANIFEST_AMBIGUOUS` when architecture rules are active (and `ARCH_SWIFT_IMPORT_UNRESOLVED` / `PROOF_SWIFT_IMPORT_UNRESOLVED` if local unresolved imports remain). Note that c99name mangling (`-`/spaces -> `_`) and versioned `Package@swift-*.swift` manifests **are** supported statically.
 8. **Not a replacement for `swift build`**: Birkin checks repository layer rules; it does not verify that a Swift source file's `import` is declared in that target's `Package.swift` `dependencies:` array (`swift build` enforces that).
 
 ---
@@ -466,15 +468,14 @@ proofs:
 2. **Should unlayered local Swift targets (e.g. `SkydiveProbe` fixture executables) trigger a diagnostic if a *layered* target imports them?**
    - *Context*: Today, across all languages in Birkin ([scan.rs](file:///home/debian/work/birkin-swift/src/prove/scan.rs#L240-L241), [deterministic.rs](file:///home/debian/work/birkin-swift/src/sensors/deterministic.rs#L287-L288)), if `src_layer` is `Some(sl)` and `resolved_path` is `Some(dst)` whose path matches **no** declared layer (`dst_layer == None`), no layer edge or violation is emitted.
    - *Recommendation*: **Keep existing cross-language parity in this PR** (protecting against fixture imports via `forbidden_imports` as shown in §5), and consider an opt-in `architecture.forbid_imports_to_unlayered: true` toggle across all languages later.
-3. **Should `Package@swift-5.9.swift` version-specific manifests be indexed alongside `Package.swift`?**
-   - *Context*: SwiftPM permits versioned manifest filenames (`Package@swift-<ver>.swift`), though modern Swift packages overwhelmingly use a single `Package.swift`.
-   - *Recommendation*: **Index `Package.swift` only in v1** (deterministic, zero duplicate-target collisions between `Package.swift` and `Package@swift-5.9.swift`). If a repo has *only* a versioned manifest and no `Package.swift`, `PROOF_ARCH_NO_EDGES` fails closed rather than passing vacuously.
+3. **Versioned manifests (`Package@swift-*.swift`)**:
+   - *Implemented in round 2*: Both `Package.swift` and `Package@swift-*.swift` manifests are indexed, so a module declared in a version-specific manifest resolves without false `DuplicateTargetName` diagnostics when sibling manifests share the same target and directory.
 
 ---
 
 ## 8. Implementation Plan (Commit Sequence)
 
-Every commit keeps modules `<= 600` lines, preserves Birkin's self-check baseline (`findings = 2` pre-existing warnings, `0` errors, unchanged Lean theorem counts), and carries `Gate-Change-Justification:` whenever `.birkin/config.yaml` is touched:
+Every commit keeps modules `<= 600` lines, preserves Birkin's self-check baseline (`findings = 3` pre-existing warnings, `0` errors, unchanged Lean theorem counts `19` / `275`), and carries `Gate-Change-Justification:` whenever `.birkin/config.yaml` is touched:
 
 1. **Commit 1 — `test(swift): add red unit and integration suite for SwiftPM, imports, and vacuity`**
    - Create `tests/swift_support.rs` (Tests 1–7, including the named anti-vacuity test `swift_clean_layers_pass_and_the_proof_is_not_vacuous`) and add the Swift parser assertions to [parsers_and_verify.rs](file:///home/debian/work/birkin-swift/tests/parsers_and_verify.rs), compiled against minimal stub signatures in `src/swiftpm.rs` (+ `pub mod swiftpm;` in `src/lib.rs` and `.birkin/config.yaml` layer registration with `Gate-Change-Justification: Register src/swiftpm.rs in utils layer and offline static rules`).

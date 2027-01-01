@@ -48,6 +48,7 @@ Zero `sorry` placeholders permitted:
 - Every custom regex or semantic rule must ship with both `examples_pass` and `examples_fail` fixtures and pass `birkin eval-rules`.
 - Pair every new guard with both positive and negative (Proof-of-Life) tests.
 - Protected gate artifacts (`workflow.protected_paths`: `.birkin/config.yaml`, `lean/spec-coverage.yaml`, `.github/workflows/**`, `tests/**/expected*.json`) cannot be altered to hide failures; `birkin check` (`PROTECTED_PATH_MODIFIED`) and plan validation (`PLAN_PROTECTED_PATH`) fail closed unless justified by a `Gate-Change-Justification: <reason>` trailer (>= 20 chars) on every offending commit (and in plan `constraints`/`outcome`).
+- Swift/SwiftPM architecture checks fail closed on ambiguous manifests (`ARCH_SWIFTPM_MANIFEST_AMBIGUOUS`, `PROOF_SWIFTPM_MANIFEST_AMBIGUOUS`), unresolved local/declared/forbidden Swift imports (`ARCH_SWIFT_IMPORT_UNRESOLVED`, `PROOF_SWIFT_IMPORT_UNRESOLVED`), and vacuous layer configurations (`PROOF_ARCH_NO_EDGES`).
 
 ## Canonical Admission Gate (Identical to CI)
 
