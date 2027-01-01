@@ -1,6 +1,7 @@
 //! CLI parser and dispatcher for Birkin — native Rust engine & Hermes runtime verifier.
 
 pub mod approval_gate;
+pub mod approval_surface;
 pub mod falsify;
 pub mod hook;
 pub mod loop_cmd;

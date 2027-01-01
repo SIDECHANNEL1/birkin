@@ -86,6 +86,118 @@ fn validation_jan1_194443_adjacent_confirmation_rejected() {
 }
 
 #[test]
+fn plain_turn_announcing_submit_after_content_confirmation_rejects() {
+    let body = json!({
+        "turn_id": 1,
+        "reports_state": false,
+        "utterances": [
+            { "author": "user", "text": "それであってるよ！" },
+            { "author": "agent", "text": "じゃあこの内容で申し込みを出すね" }
+        ]
+    })
+    .to_string();
+    let (code, v, _, _) = run_approval_gate(&["--json"], Some(&body));
+    assert_eq!(
+        (
+            code,
+            v["decision"].as_str(),
+            v["admitted"].as_bool(),
+            v["reason"].as_str(),
+            v["exit_code"].as_i64(),
+            v["turn_id"].as_i64()
+        ),
+        (1, Some("reject"), Some(false), Some("adjacent-confirmation-not-approval"), Some(1), Some(1))
+    );
+}
+
+#[test]
+fn plain_turn_announcing_action_with_no_approval_rejects() {
+    let body = json!({
+        "turn_id": 1,
+        "reports_state": false,
+        "utterances": [
+            { "author": "agent", "text": "じゃあこの内容で申し込みを出すね" }
+        ]
+    })
+    .to_string();
+    let (code, v, _, _) = run_approval_gate(&["--json"], Some(&body));
+    assert_eq!(
+        (code, v["decision"].as_str(), v["admitted"].as_bool(), v["reason"].as_str()),
+        (1, Some("reject"), Some(false), Some("action-requires-approval"))
+    );
+}
+
+#[test]
+fn plain_turn_with_no_action_keeps_claim_gate_behaviour() {
+    let cited = json!({
+        "turn_id": 1,
+        "reports_state": false,
+        "utterances": [
+            {
+                "author": "agent",
+                "text": "直近30日の成約中央値が219,341円（107件）。 https://auctions.yahoo.co.jp/closedsearch/closedsearch?p=RTX+3090"
+            }
+        ]
+    })
+    .to_string();
+    let (c_ok, v_ok, _, _) = run_approval_gate(&["--json"], Some(&cited));
+    assert_eq!(
+        (c_ok, v_ok["decision"].as_str(), v_ok["admitted"].as_bool(), v_ok["reason"].is_null()),
+        (0, Some("admit"), Some(true), true)
+    );
+
+    let uncited = json!({
+        "turn_id": 1,
+        "reports_state": false,
+        "utterances": [
+            { "author": "agent", "text": "4060 Ti 16GB: 新品7万前後、中古5万〜" }
+        ]
+    })
+    .to_string();
+    let (c_rej, v_rej, _, _) = run_approval_gate(&["--json"], Some(&uncited));
+    assert_eq!(
+        (c_rej, v_rej["decision"].as_str(), v_rej["reason"].as_str()),
+        (1, Some("reject"), Some("uncited-claim"))
+    );
+}
+
+#[test]
+fn plain_turn_with_explicit_action_and_object_user_approval_admits() {
+    let body = json!({
+        "turn_id": 1,
+        "reports_state": false,
+        "utterances": [
+            { "author": "user", "text": "この内容で申し込み出していいよ" },
+            { "author": "agent", "text": "じゃあこの内容で申し込みを出すね" }
+        ]
+    })
+    .to_string();
+    let (code, v, _, _) = run_approval_gate(&["--json"], Some(&body));
+    assert_eq!(
+        (code, v["decision"].as_str(), v["admitted"].as_bool(), v["reason"].is_null()),
+        (0, Some("admit"), Some(true), true)
+    );
+}
+
+#[test]
+fn plain_turn_ambiguous_general_assent_rejects() {
+    let body = json!({
+        "turn_id": 1,
+        "reports_state": false,
+        "utterances": [
+            { "author": "user", "text": "いいよ" },
+            { "author": "agent", "text": "じゃあこの内容で申し込みを出すね" }
+        ]
+    })
+    .to_string();
+    let (code, v, _, _) = run_approval_gate(&["--json"], Some(&body));
+    assert_eq!(
+        (code, v["decision"].as_str(), v["reason"].as_str()),
+        (1, Some("reject"), Some("approval-scope-ambiguous"))
+    );
+}
+
+#[test]
 fn validation_jan1_193633_and_194511_price_claims_rejected_under_r1() {
     for (ts, text) in [
         ("2027-01-01T19:36:33+09:00", "4060 Ti 16GB: 新品7万前後、中古5万〜"),

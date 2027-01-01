@@ -1,16 +1,17 @@
 //! CLI subcommand `birkin approval-gate`: Stage-1 turn-grouped claim and external-action approval gate.
 
+use crate::cli::approval_surface::{
+    classify_text, derive_approval_from_turn, derive_proposal_from_turn,
+};
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::fanout_state::parse_json_no_duplicate_keys;
 use chrono::{DateTime, FixedOffset};
 use clap::Args;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 pub const BURST_GAP_SECS: i64 = 5;
 pub const MAX_BURST_SPAN_SECS: i64 = 30;
@@ -276,91 +277,6 @@ pub fn eval_structural_gate(turn: &Turn, proposal: &Proposal, approval: Option<&
     }
 }
 
-struct SurfaceRegexes {
-    ref_rules: [(EvidenceKind, Regex, bool); 8],
-    unverified: Regex, settle: Regex, question: Regex, num: Regex,
-    latin: Regex, copula: Regex, topic_latin: Regex, action: Regex,
-}
-
-fn surface_regexes() -> &'static SurfaceRegexes {
-    static RE: OnceLock<SurfaceRegexes> = OnceLock::new();
-    RE.get_or_init(|| SurfaceRegexes {
-        ref_rules: [
-            (EvidenceKind::SourceUrl, Regex::new(r"https?://\S+").unwrap(), false),
-            (EvidenceKind::MessageId, Regex::new(r"\b(?:phonemsg|agentmsg|imsgmsg|phonereact|wareact)-[0-9A-Z]{20,}").unwrap(), false),
-            (EvidenceKind::MessageId, Regex::new(r"\bSHP-\d+\b").unwrap(), false),
-            (EvidenceKind::CommitHash, Regex::new(r"\b[0-9a-f]{7,40}\b").unwrap(), true),
-            (EvidenceKind::LogLine, Regex::new(r"[\w./-]+\.(?:rs|py|lean|md|yaml|yml|toml|json|log|txt):\d+").unwrap(), false),
-            (EvidenceKind::BinaryString, Regex::new(r"\b0x[0-9A-Fa-f]{2,}\b").unwrap(), false),
-            (EvidenceKind::LogLine, Regex::new(r"(?:^|\n)\s*\$ [^\n]+").unwrap(), false),
-            (EvidenceKind::LogLine, Regex::new(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}").unwrap(), false),
-        ],
-        unverified: Regex::new(r"未確認|未検証|可能性|推測|たぶん|はず|濃い|かもしれ|と思う|見込み|推定|っぽい").unwrap(),
-        settle: Regex::new(r"確認す|確認し|見てく|見る|調べ|取ってく|取る|照合|突き合わ|当たる|読む|洗い出|確認").unwrap(),
-        question: Regex::new(r"[?？]\s*$").unwrap(),
-        num: Regex::new(r"\d[\d,\.]*\s*(?:円|万|%|GB|TB|W|tok/s|台|本|件|倍|時間|分|秒|人|ドル|\$)").unwrap(),
-        latin: Regex::new(r"[A-Za-z][A-Za-z0-9.\-_/]{2,}").unwrap(),
-        copula: Regex::new(r"だ|です|ね|よ|た。|る。|のはず|こと").unwrap(),
-        topic_latin: Regex::new(r"は[^。！？!?\n]*[A-Za-z][A-Za-z0-9.\-_/]{2,}").unwrap(),
-        action: Regex::new(r"出すね|出します|送るね|送ります|進める|やるね|入れるね|申し込|提出|買う|押す|焼く").unwrap(),
-    })
-}
-
-fn split_sentences(text: &str) -> Vec<String> {
-    let (mut out, mut start) = (Vec::new(), 0usize);
-    for (idx, ch) in text.char_indices() {
-        if matches!(ch, '。' | '．' | '！' | '!' | '？' | '?' | '\n') {
-            let end = idx + ch.len_utf8();
-            let seg = text[start..end].trim();
-            if !seg.is_empty() { out.push(seg.to_string()); }
-            start = end;
-        }
-    }
-    let tail = text[start..].trim();
-    if !tail.is_empty() { out.push(tail.to_string()); }
-    out
-}
-
-fn extract_refs(text: &str) -> Vec<Evidence> {
-    let mut out = Vec::new();
-    for (kind, re, require_digit) in &surface_regexes().ref_rules {
-        for m in re.find_iter(text) {
-            let s = m.as_str().trim();
-            if !*require_digit || s.bytes().any(|b| b.is_ascii_digit()) {
-                out.push(Evidence::new(*kind, s));
-            }
-        }
-    }
-    out
-}
-
-fn is_claim_sentence(s: &str) -> bool {
-    let re = surface_regexes();
-    if re.question.is_match(s) || s.trim().starts_with("http://") || s.trim().starts_with("https://") {
-        return false;
-    }
-    if re.action.is_match(s) && !re.num.is_match(s) { return false; }
-    re.num.is_match(s) || (re.latin.is_match(s) && (re.copula.is_match(s) || re.topic_latin.is_match(s)))
-}
-
-fn classify_text(text: &str) -> (Vec<Utterance>, Vec<Evidence>) {
-    let (re, refs, sents) = (surface_regexes(), extract_refs(text), split_sentences(text));
-    let msg_settle = sents.iter().find(|s| re.settle.is_match(s)).cloned().unwrap_or_default();
-    let utterances = sents.into_iter().map(|s| {
-        if re.question.is_match(&s) {
-            Utterance::Clarify(s)
-        } else if re.unverified.is_match(&s) {
-            let settle = if re.settle.is_match(&s) { s.clone() } else { msg_settle.clone() };
-            Utterance::Hypothesis { text: s, settle }
-        } else if is_claim_sentence(&s) {
-            Utterance::Claim(Claim { text: s, evidence: refs.clone() })
-        } else {
-            Utterance::Prose(s)
-        }
-    }).collect();
-    (utterances, refs)
-}
-
 fn build_turn_message(author: Author, text: String, classified: Option<ClassifiedOverride>) -> TurnMessage {
     let Some(ovr) = classified else {
         let (utterances, refs) = classify_text(&text);
@@ -424,6 +340,32 @@ fn emit_tool_error(msg: &str, as_json: bool) -> i32 {
     EXIT_TOOL_ERROR
 }
 
+/// Evaluate a turn, deriving `Proposal` and `ApprovalRecord` from surface text
+/// when explicit `action` is absent; explicit fields always take precedence.
+fn evaluate_turn_with_derivation(
+    turn: &Turn,
+    explicit_action: Option<ActionInput>,
+    explicit_approval: Option<&ApprovalRecord>,
+) -> Decision {
+    if explicit_action.is_some() {
+        return eval_structural_gate(turn, &convert_proposal(explicit_action), explicit_approval);
+    }
+    let proposal = derive_proposal_from_turn(turn);
+    if matches!(proposal, Proposal::Converse) {
+        return eval_structural_gate(turn, &proposal, explicit_approval);
+    }
+    if explicit_approval.is_some() {
+        return eval_structural_gate(turn, &proposal, explicit_approval);
+    }
+    let derived_approval = derive_approval_from_turn(turn);
+    match eval_structural_gate(turn, &proposal, derived_approval.as_ref()) {
+        Decision::Reject(r) if r == "missing-approval" => {
+            Decision::Reject("action-requires-approval".into())
+        }
+        other => other,
+    }
+}
+
 fn run_single_turn(raw: &str, as_json: bool) -> i32 {
     let val: Value = match parse_json_no_duplicate_keys(raw) {
         Ok(v) => v,
@@ -444,7 +386,7 @@ fn run_single_turn(raw: &str, as_json: bool) -> i32 {
         messages.push(build_turn_message(u.author, u.text, u.classified));
     }
     let turn = Turn { turn_id: req.turn_id, reports_state: req.reports_state, messages };
-    let decision = eval_structural_gate(&turn, &convert_proposal(req.action), req.approval.as_ref());
+    let decision = evaluate_turn_with_derivation(&turn, req.action, req.approval.as_ref());
     let (dec_str, admitted, reason, code) = match &decision {
         Decision::Admit => ("admit", true, None, EXIT_PASS),
         Decision::Reject(r) => ("reject", false, Some(r.as_str()), EXIT_STATIC),
@@ -529,7 +471,7 @@ fn run_audit_log(raw: &str, as_json: bool) -> i32 {
             messages.push(r.msg);
         }
         let turn = Turn { turn_id, reports_state, messages };
-        let decision = eval_structural_gate(&turn, &convert_proposal(action_in), approval_in.as_ref());
+        let decision = evaluate_turn_with_derivation(&turn, action_in, approval_in.as_ref());
         let (dec_str, admitted, reason) = match &decision {
             Decision::Admit => { admitted_cnt += 1; ("admit", true, None) }
             Decision::Reject(r) => { rejected_cnt += 1; ("reject", false, Some(r.clone())) }
