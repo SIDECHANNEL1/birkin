@@ -374,7 +374,7 @@ pub fn check_runtime_guards(
                 severity: "error".into(),
                 layer: "policy".into(),
                 message: "plugins.enabled does not include 'birkin' while runtime_guards.require_birkin_plugin_enabled=true.".into(),
-                remediation: "Enable the 'birkin' plugin in ~/.hermes/config.yaml and run `birkin install-hooks --target hermes`.".into(),
+                remediation: "Enable the 'birkin' plugin in ~/.hermes/config.yaml and use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`).".into(),
                 details: BTreeMap::new(),
             });
         }

@@ -45,11 +45,11 @@ pub fn handle_install_hooks(
     path: &Path,
     target: &str,
     global_install: bool,
-    _hermes_home: Option<&Path>,
+    hermes_home: Option<&Path>,
     as_json: bool,
 ) -> i32 {
-    if target == "hermes" {
-        eprintln!("ERROR: Hermes plugin installation moved to SIDECHANNEL1/birkin-sidechannel (use `birkin-hermes`).");
+    if target == "hermes" || hermes_home.is_some() {
+        eprintln!("ERROR: Hermes plugin installation moved to SIDECHANNEL1/birkin-sidechannel (use `birkin-hermes`); `--hermes-home` is no longer supported.");
         return EXIT_TOOL_ERROR;
     }
     let repo_root = find_repo_root(path);

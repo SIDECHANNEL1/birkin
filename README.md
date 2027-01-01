@@ -53,7 +53,7 @@ birkin receipt verify --require check,verify,prove
 | --- | --- | --- |
 | Git | `birkin install-hooks --target git` | Before a commit |
 | Claude Code | `birkin install-hooks --target claude` | After a tool call, via project-local settings |
-| Hermes Agent | `birkin install-hooks --target hermes` | As a plugin installed in the user's Hermes environment |
+| Hermes Agent | `birkin-hermes` (private) | The Hermes layer and its plugin installation live in `SIDECHANNEL1/birkin-sidechannel` |
 
 ## Other commands
 
@@ -72,8 +72,8 @@ birkin receipt verify --require check,verify,prove
 | `birkin stage verify --stage <stage>` | Verify lifecycle stage admission from observed receipts, Git tree, toolchain pins, test transcripts, Sawyer state, and attested review/CI/release evidence. |
 | `birkin sawyer verify --pack <pack.json> [--phase preflight\|staged\|post-push]` | Verify exact staging, exclusion whitelist, commit signature, and remote head readback. |
 | `birkin review-closure verify <review-state.json> [--plan <plan.json> --task <id>] [--reviewer-identity <id>]` | Verify canonical review items are classified, replied with URLs where resolved, verified, clear of open clarifications, and optionally scoped to a plan task. |
-| `birkin sync --check\|--apply --target-root <dir>` | Audit or deterministically sync version- and hash-stamped thin client adapters (`git`, `claude`, `hermes`, `skills`), exiting `4` on drift and refusing unmanaged files or symlinks. |
-| `birkin static` / `birkin live --probe` / `birkin drift` / `birkin sync-models` | Check Hermes configuration, live provider contracts, gateway drift, or sync provider model catalogs. See the [example policy](birkin-policy.example.yaml). |
+| `birkin sync --check\|--apply --target-root <dir>` | Audit or deterministically sync version- and hash-stamped thin client adapters (`git`, `claude`, `skills`), exiting `4` on drift and refusing unmanaged files or symlinks. |
+| `birkin-hermes static` / `live --probe` / `drift` / `sync-models` | Check Hermes configuration, live provider contracts, gateway drift, or sync provider model catalogs. These runtime commands live in `SIDECHANNEL1/birkin-sidechannel`. See the [example policy](birkin-policy.example.yaml). |
 
 Workflow contract subcommands are opt-in per repository via the optional `workflow:` section in `.birkin/config.yaml` (`enabled_contracts`, `toolchain_pin_files`, `exclude_whitelist_path`, `test_runners`, `require_plan_receipt`). Existing configs without `workflow:` continue working unchanged. Every workflow subcommand supports `--json`, `--no-receipt`, `--certify`, and `--emit-proof <path>`, appends revision-bound hash-chained receipts when telemetry is enabled, and returns Birkin's standard exit codes (`0` pass, `1` contract violation, `5` missing kernel/Lean toolchain, schema, or I/O error). All workflow contract verdicts are evaluated directly by a single formally verified Lean 4 specification — Mode A executes the compiled native `birkin-kernel` binary (~10 ms, fail-closed, zero Rust decision mirrors) and Mode B (`--certify`) emits and kernel-typechecks a `.lean` proof certificate audited with `#print axioms` and recorded in the receipt ledger. In `birkin stage verify`, facts Birkin can observe directly (receipts, tree binding, toolchain pins, parsed test counts, Sawyer Git state, remote head) are never accepted as caller booleans, while external facts (`review_passed`, `ci_passed`, `release_authorized`) require explicit evidence files and are marked `attested` in both JSON output and ledger receipts. See [docs/workflow-contracts.md](docs/workflow-contracts.md) for the architecture, adapter sync contract, and incident-to-theorem evolution loop.
 

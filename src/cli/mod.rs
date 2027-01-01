@@ -126,7 +126,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: HookAction,
     },
-    /// Idempotently wire Birkin into git, Claude Code, and Hermes
+    /// Idempotently wire Birkin into git and Claude Code
     #[command(name = "install-hooks")]
     InstallHooks {
         #[arg(default_value = ".")]
