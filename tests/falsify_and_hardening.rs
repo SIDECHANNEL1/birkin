@@ -325,6 +325,7 @@ fn prove_uses_precompiled_prelude_and_content_addressed_cache() {
     fs::create_dir_all(root.join(".birkin")).unwrap();
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/a.py"), "A = 1\n").unwrap();
+    fs::write(root.join("src/b.py"), "from src.a import A\nB = A\n").unwrap();
     fs::write(
         root.join(".birkin/config.yaml"),
         r#"version: 1
@@ -336,6 +337,9 @@ architecture:
     - name: core
       paths: ["src/a.py"]
       allowed_dependencies: []
+    - name: app
+      paths: ["src/b.py"]
+      allowed_dependencies: [core]
 proofs:
   prove_architecture: true
 "#,

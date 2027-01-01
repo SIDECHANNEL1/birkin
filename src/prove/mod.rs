@@ -12,6 +12,7 @@ pub mod scan;
 pub mod scan_cache;
 pub mod ui;
 
+use crate::arch_vacuity::maybe_arch_no_edges_finding;
 use crate::constants::{combine_exit_codes, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::prove::audit::{
@@ -29,7 +30,6 @@ use crate::prove::lean::{
 use crate::prove::scan::extract_codebase_facts_detailed;
 use crate::prove::scan_cache::{is_default_cache_outside_repo, ProveCacheMode};
 use crate::prove::ui::extract_ui_uniformity_facts;
-use crate::swiftpm::maybe_arch_no_edges_finding;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -48,6 +48,7 @@ pub struct ProveOutcome {
     pub architecture_dag_proved: bool,
     pub total_import_edges: usize,
     pub layer_edges_proved: usize,
+    pub cross_layer_edges_proved: usize,
     pub forbidden_imports_proved: usize,
     pub state_machine_ids: Vec<String>,
     pub policy_ids: Vec<String>,
@@ -176,6 +177,7 @@ pub fn run_prove_with_options(
             architecture_dag_proved: false,
             total_import_edges,
             layer_edges_proved: 0,
+            cross_layer_edges_proved: 0,
             forbidden_imports_proved: 0,
             state_machine_ids: Vec::new(),
             policy_ids: Vec::new(),
@@ -215,8 +217,16 @@ pub fn run_prove_with_options(
         facts
     });
 
+    let cross_layer_edges_proved = layer_edges.iter().filter(|e| e.src_layer != e.dst_layer).count();
     let vacuity_finding = if spec.proofs.prove_architecture {
-        maybe_arch_no_edges_finding(spec, layered_code_files, layer_edges.len(), total_import_edges, "proof")
+        maybe_arch_no_edges_finding(
+            spec,
+            layered_code_files,
+            cross_layer_edges_proved,
+            scoped_imports.len(),
+            total_import_edges,
+            "proof",
+        )
     } else {
         None
     };
@@ -501,6 +511,7 @@ pub fn run_prove_with_options(
         architecture_dag_proved,
         total_import_edges,
         layer_edges_proved,
+        cross_layer_edges_proved,
         forbidden_imports_proved,
         state_machine_ids,
         policy_ids,

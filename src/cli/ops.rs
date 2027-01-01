@@ -262,6 +262,7 @@ pub fn handle_prove(
         meta.insert("theorems_proved".into(), json!(outcome.theorems_proved.len()));
         meta.insert("architecture_dag_proved".into(), json!(outcome.architecture_dag_proved));
         meta.insert("layer_edges_proved".into(), json!(outcome.layer_edges_proved));
+        meta.insert("cross_layer_edges_proved".into(), json!(outcome.cross_layer_edges_proved));
         meta.insert("forbidden_imports_proved".into(), json!(outcome.forbidden_imports_proved));
         meta.insert("state_machines".into(), json!(outcome.state_machine_ids));
         meta.insert("policies".into(), json!(outcome.policy_ids));

@@ -4,7 +4,8 @@
 
 use crate::glob::CompiledGlobSet;
 use crate::rust_ast_imports::{CachedRustFileEntry, RustAstParseCache};
-use crate::swiftpm::{parse_swift_raw_imports, SwiftPackageIndex};
+use crate::swift_lex::parse_swift_raw_imports;
+use crate::swiftpm::SwiftPackageIndex;
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};

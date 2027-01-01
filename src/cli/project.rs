@@ -278,6 +278,9 @@ pub fn handle_check(
             .filter_map(|f| serde_json::to_value(f).ok())
             .collect();
         let mut meta = Map::new();
+        if files.is_some() {
+            meta.insert("partial".into(), json!(true));
+        }
         let vnames: Vec<&str> = verify_results
             .iter()
             .filter_map(|r| r["name"].as_str())
@@ -312,6 +315,10 @@ pub fn handle_check(
             let sensor_errors = findings
                 .iter()
                 .any(|f| f.severity == "error" && f.category != "admission");
+            let mut check_meta = Map::new();
+            if files.is_some() {
+                check_meta.insert("partial".into(), json!(true));
+            }
             if let Err(err) = append_receipt(
                 &repo_root,
                 &spec,
@@ -322,7 +329,7 @@ pub fn handle_check(
                 dur_ms,
                 &sensor_only,
                 &checked,
-                Map::new(),
+                check_meta,
             ) {
                 eprintln!("[birkin] warning: failed recording receipt (check): {err}");
                 receipt_errors.push(err);

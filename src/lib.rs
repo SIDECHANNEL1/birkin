@@ -9,6 +9,7 @@
 //!   4. orchestration: client_sync, gc, steer, hooks, report
 //!   5. cli: cli, lib, main
 
+pub mod arch_vacuity;
 pub mod autonomy_guard;
 pub mod cli;
 pub mod client_sync;
@@ -61,6 +62,7 @@ pub mod script_guard;
 pub mod sensors;
 pub mod static_check;
 pub mod steer;
+pub mod swift_lex;
 pub mod swiftpm;
 pub mod unit_convergence;
 pub mod unit_models;

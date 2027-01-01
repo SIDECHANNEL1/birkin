@@ -181,9 +181,10 @@ impl CompiledGlobSet {
         }
     }
 
-    /// Compile layer path globs along with derived directory roots (`Sources/Foo/**` -> `Sources/Foo`,
-    /// `Sources/Foo/**/*.swift` -> `Sources/Foo`) so directory-level module targets (SwiftPM, Go)
-    /// match identically on source and destination paths without per-edge probing.
+    /// Compile layer path globs along with derived directory roots from literal prefixes
+    /// (e.g. `Sources/Foo/**`, `Sources/Foo/*`, `Sources/Foo/**/*.swift`, `Sources/Foo/*.swift`
+    /// -> `Sources/Foo`, while `**/*.test.ts`, `*/*.py`, `**/*.swift`, `*.ts` derive nothing)
+    /// so directory-level module targets (SwiftPM, Go) match without altering wildcard rules.
     pub fn for_layer_paths(patterns: &[String]) -> Self {
         let mut expanded = Vec::with_capacity(patterns.len() * 2);
         for raw in patterns {
@@ -192,13 +193,15 @@ impl CompiledGlobSet {
                 continue;
             }
             expanded.push(pat.to_string());
-            let prefix = pat
-                .strip_suffix("/**")
-                .or_else(|| pat.strip_suffix("/*"))
-                .or_else(|| pat.rsplit_once("/**/*.").and_then(|(p, ext)| (!ext.contains('/')).then_some(p)))
-                .or_else(|| pat.rsplit_once("/*.").and_then(|(p, ext)| (!ext.contains('/')).then_some(p)));
-            if let Some(dir_root) = prefix.map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) {
-                expanded.push(dir_root.to_string());
+            let segs: Vec<&str> = pat.split('/').collect();
+            if let Some(first_wild) = segs.iter().position(|s| s.contains(['*', '?', '['])) {
+                if first_wild > 0 {
+                    let prefix = segs[..first_wild].join("/");
+                    let dir_root = prefix.trim_matches('/');
+                    if !dir_root.is_empty() {
+                        expanded.push(dir_root.to_string());
+                    }
+                }
             }
         }
         Self::new(&expanded)

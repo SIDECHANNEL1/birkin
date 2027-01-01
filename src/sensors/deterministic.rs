@@ -3,11 +3,13 @@
 //! Enforces architecture layer DAG acyclicity & boundaries, forbidden imports, file line budgets,
 //! secret leaks, debug leftovers, English-prose invariants, custom regex rules, and verify gates.
 
-use crate::glob::{CompiledFnmatchSet, CompiledGlobSet};
+use crate::arch_vacuity::{maybe_arch_no_edges_finding, ArchEvalStyle, CompiledArchRules};
+use crate::constants::CODE_EXTENSIONS;
+use crate::glob::CompiledGlobSet;
 use crate::imports_parser::{detect_go_module, extract_imports_for_file_with_content};
-use crate::project_models::{ForbiddenImportRule, LayerSpec, ProjectFinding, ProjectSpec, RegexRule};
+use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec, RegexRule};
 use crate::rust_ast_imports::{CachedRustFileEntry, ParseCacheMode, RustAstParseCache};
-use crate::swiftpm::{maybe_arch_no_edges_finding, SwiftPackageIndex};
+use crate::swiftpm::SwiftPackageIndex;
 use regex::{Regex, RegexSet};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,9 +20,6 @@ use std::sync::OnceLock;
 use std::thread;
 use walkdir::WalkDir;
 
-const CODE_EXTENSIONS: &[&str] = &[
-    ".py", ".go", ".rs", ".lean", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-];
 const TEXT_EXTENSIONS: &[&str] = &[
     ".py", ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".lean", ".swift", ".md",
     ".yaml", ".yml", ".toml", ".json", ".sh", ".bash", ".zsh", ".txt",
@@ -74,8 +73,7 @@ fn debug_regexes() -> &'static [Regex; 3] {
 
 struct CompiledSensorSpec<'a> {
     file_line_exemptions: CompiledGlobSet,
-    layers: Vec<(&'a LayerSpec, CompiledGlobSet)>,
-    forbidden_imports: Vec<(&'a ForbiddenImportRule, CompiledGlobSet, CompiledFnmatchSet)>,
+    arch: CompiledArchRules<'a>,
     secret_exempt_globs: CompiledGlobSet,
     prose_exempt_globs: CompiledGlobSet,
     custom_rules: Vec<(&'a RegexRule, CompiledGlobSet, CompiledGlobSet, Regex)>,
@@ -85,20 +83,13 @@ impl<'a> CompiledSensorSpec<'a> {
     fn new(spec: &'a ProjectSpec) -> Self {
         Self {
             file_line_exemptions: CompiledGlobSet::new(&spec.architecture.file_line_exemptions),
-            layers: spec.architecture.layers.iter().map(|l| (l, CompiledGlobSet::for_layer_paths(&l.paths))).collect(),
-            forbidden_imports: spec.architecture.forbidden_imports.iter()
-                .map(|r| (r, CompiledGlobSet::new(&r.from_globs), CompiledFnmatchSet::new(&r.forbid_patterns)))
-                .collect(),
+            arch: CompiledArchRules::new(spec),
             secret_exempt_globs: CompiledGlobSet::new(&spec.invariants.secret_exempt_globs),
             prose_exempt_globs: CompiledGlobSet::new(&spec.invariants.prose_exempt_globs),
             custom_rules: spec.invariants.custom_regex_rules.iter()
                 .filter_map(|r| Regex::new(&r.pattern).ok().map(|re| (r, CompiledGlobSet::new(&r.globs), CompiledGlobSet::new(&r.exclude_globs), re)))
                 .collect(),
         }
-    }
-
-    fn layer_for_path(&self, rel: &str) -> Option<&'a LayerSpec> {
-        self.layers.iter().find(|(_, set)| set.is_match(rel)).map(|(l, _)| *l)
     }
 }
 
@@ -232,7 +223,8 @@ struct FileScanResult {
     findings: Vec<ProjectFinding>,
     cache_entry: Option<CachedRustFileEntry>,
     is_layered_code: bool,
-    resolved_layer_edges: usize,
+    cross_layer_edges: usize,
+    scoped_import_facts: usize,
     import_edges: usize,
 }
 
@@ -265,7 +257,8 @@ fn scan_single_file(
     let text = String::from_utf8_lossy(&raw_bytes);
     let lines: Vec<&str> = text.lines().collect();
     let is_code = CODE_EXTENSIONS.contains(&ext.as_str());
-    let (mut cache_entry, mut is_layered_code, mut resolved_layer_edges, mut import_edges) = (None, false, 0, 0);
+    let (mut cache_entry, mut is_layered_code, mut cross_layer_edges, mut scoped_import_facts, mut import_edges) =
+        (None, false, 0, 0, 0);
 
     // 1. File line budget (code files only)
     if is_code
@@ -287,76 +280,42 @@ fn scan_single_file(
     }
 
     // 2. Architecture layer DAG & forbidden imports
-    if is_code && (!spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty()) {
+    if is_code && compiled.arch.is_active() {
         let (edges, new_entry) =
             extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache, swift_pkg);
         cache_entry = new_entry;
-        let src_layer = compiled.layer_for_path(&rel);
+        let src_layer = compiled.arch.layer_for_path(&rel);
         is_layered_code = src_layer.is_some();
         import_edges = edges.len();
-        let matching_forbidden: Vec<_> = compiled
-            .forbidden_imports
-            .iter()
-            .filter(|(_, from_set, _)| from_set.is_match(&rel))
-            .collect();
-
-        for edge in edges {
-            if let (Some(sl), Some(ref resolved_dst)) = (src_layer, &edge.resolved_path) {
-                if let Some(dl) = compiled.layer_for_path(resolved_dst) {
-                    resolved_layer_edges += 1;
-                    if dl.name != sl.name && !sl.allowed_dependencies.iter().any(|a| a == &dl.name) {
-                        let allowed = if sl.allowed_dependencies.is_empty() {
-                            "none".to_string()
-                        } else {
-                            sl.allowed_dependencies.join(", ")
-                        };
-                        let rem = if sl.remediation.is_empty() {
-                            format!(
-                                "Layer '{}' may only depend on: {allowed}. Move shared types to a lower layer.",
-                                sl.name
-                            )
-                        } else {
-                            sl.remediation.clone()
-                        };
-                        let mut details = BTreeMap::new();
-                        details.insert("source_layer".into(), json!(sl.name));
-                        details.insert("target_layer".into(), json!(dl.name));
-                        details.insert("target_file".into(), json!(resolved_dst));
-                        details.insert("import".into(), json!(edge.raw));
-                        findings.push(ProjectFinding {
-                            rule: "ARCH_LAYER_VIOLATION".into(),
-                            category: "architecture".into(),
-                            severity: "error".into(),
-                            file: Some(rel.clone()),
-                            line: Some(edge.line),
-                            message: format!(
-                                "Layer '{}' ({rel}) imports layer '{}' ({resolved_dst}) via `{}`.",
-                                sl.name, dl.name, edge.raw
-                            ),
-                            remediation: rem,
-                            details,
-                        });
+        let matching_forbidden = compiled.arch.matching_forbidden_for_path(&rel);
+        let eval = compiled.arch.eval_file_edges(
+            &rel,
+            src_layer,
+            &matching_forbidden,
+            edges.iter().map(|e| (e.line, e.raw.as_str(), e.resolved_path.as_deref())),
+            ArchEvalStyle {
+                category: "architecture",
+                layer_rule: "ARCH_LAYER_VIOLATION",
+                forbidden_prefix: "ARCH_FORBIDDEN_IMPORT:",
+                include_details: true,
+            },
+        );
+        cross_layer_edges = eval.cross_layer_edges;
+        scoped_import_facts = eval.scoped_imports.len();
+        findings.extend(eval.findings);
+        if ext == ".swift" {
+            if let Some(pkg) = swift_pkg {
+                for edge in &edges {
+                    if edge.resolved_path.is_none() {
+                        findings.extend(pkg.unresolved_import_finding(
+                            &rel,
+                            edge.line,
+                            &edge.raw,
+                            &matching_forbidden,
+                            "ARCH_SWIFT_IMPORT_UNRESOLVED",
+                            "architecture",
+                        ));
                     }
-                }
-            }
-
-            for (frule, _, forbid_set) in &matching_forbidden {
-                let target_matched = forbid_set.is_match(&edge.raw)
-                    || edge.resolved_path.as_deref().is_some_and(|rp| forbid_set.is_match(rp));
-                if target_matched {
-                    let mut details = BTreeMap::new();
-                    details.insert("rule_id".into(), json!(frule.id));
-                    details.insert("import".into(), json!(edge.raw));
-                    findings.push(ProjectFinding {
-                        rule: format!("ARCH_FORBIDDEN_IMPORT:{}", frule.id),
-                        category: "architecture".into(),
-                        severity: "error".into(),
-                        file: Some(rel.clone()),
-                        line: Some(edge.line),
-                        message: format!("{} (found import `{}`)", frule.message, edge.raw),
-                        remediation: frule.remediation.clone(),
-                        details,
-                    });
                 }
             }
         }
@@ -462,7 +421,15 @@ fn scan_single_file(
         }
     }
 
-    FileScanResult { checked_rel, findings, cache_entry, is_layered_code, resolved_layer_edges, import_edges }
+    FileScanResult {
+        checked_rel,
+        findings,
+        cache_entry,
+        is_layered_code,
+        cross_layer_edges,
+        scoped_import_facts,
+        import_edges,
+    }
 }
 
 pub fn run_project_sensors(
@@ -499,15 +466,18 @@ pub fn run_project_sensors_with_cache_mode(
         });
     }
 
-    let arch_active = !spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty();
+    let arch_active = compiled.arch.is_active();
     let has_rust = targets.iter().any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("rs")));
-    let has_swift = targets.iter().any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("swift")));
-    let swift_pkg = (arch_active && has_swift).then(|| {
-        if files.is_none() { SwiftPackageIndex::from_files(&resolved_root, &targets) }
-        else { SwiftPackageIndex::discover(&resolved_root, &CompiledGlobSet::new(&spec.project.exclude_globs)) }
-    });
-    if !spec.architecture.layers.is_empty() {
-        if let Some(ref pkg) = swift_pkg { findings.extend(pkg.ambiguity_findings("ARCH_SWIFTPM_MANIFEST_AMBIGUOUS", "architecture")); }
+    let excludes = CompiledGlobSet::new(&spec.project.exclude_globs);
+    let swift_pkg = if arch_active {
+        SwiftPackageIndex::build_for_scan(&resolved_root, &targets, files.is_some(), &excludes)
+    } else {
+        None
+    };
+    if arch_active {
+        if let Some(ref pkg) = swift_pkg {
+            findings.extend(pkg.ambiguity_findings("ARCH_SWIFTPM_MANIFEST_AMBIGUOUS", "architecture"));
+        }
     }
     let mut rust_cache = if arch_active && has_rust {
         RustAstParseCache::load(&resolved_root, cache_mode)
@@ -551,17 +521,26 @@ pub fn run_project_sensors_with_cache_mode(
     }
 
     let (mut checked_rel, mut cache_updates) = (Vec::with_capacity(targets.len()), Vec::new());
-    let (mut layered_files, mut resolved_layer_edges, mut total_import_edges) = (0usize, 0usize, 0usize);
+    let (mut layered_files, mut cross_layer_edges, mut scoped_import_facts, mut total_import_edges) =
+        (0usize, 0usize, 0usize, 0usize);
     for res in ordered_results.into_iter().flatten() {
         if let Some(rel) = res.checked_rel { checked_rel.push(rel); }
         if res.is_layered_code { layered_files += 1; }
-        resolved_layer_edges += res.resolved_layer_edges;
+        cross_layer_edges += res.cross_layer_edges;
+        scoped_import_facts += res.scoped_import_facts;
         total_import_edges += res.import_edges;
         findings.extend(res.findings);
         if let Some(entry) = res.cache_entry { cache_updates.push(entry); }
     }
     if files.is_none() {
-        findings.extend(maybe_arch_no_edges_finding(spec, layered_files, resolved_layer_edges, total_import_edges, "architecture"));
+        findings.extend(maybe_arch_no_edges_finding(
+            spec,
+            layered_files,
+            cross_layer_edges,
+            scoped_import_facts,
+            total_import_edges,
+            "architecture",
+        ));
     }
     if let Some(ref mut cache) = rust_cache {
         cache.save_updates(cache_updates);

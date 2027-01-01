@@ -461,8 +461,12 @@ proofs:
         fail_out.findings
     );
 
-    // Fix the violation and confirm Lean proves compliance.
-    fs::write(root.join("src/bridge/tools.rs"), "pub fn good() -> usize { 42 }\n").unwrap();
+    // Fix the violation with a permitted import and confirm Lean proves compliance.
+    fs::write(
+        root.join("src/bridge/tools.rs"),
+        "use std::collections::BTreeMap;\npub fn good() -> usize { BTreeMap::<u8, u8>::new().len() }\n",
+    )
+    .unwrap();
     let pass_out = run_prove(root, &spec, None, false);
     assert_eq!(pass_out.exit_code, EXIT_PASS, "findings={:?}", pass_out.findings);
     assert!(pass_out.theorems_proved.iter().any(|t| t == "BirkinProof.repo_no_forbidden_imports"));

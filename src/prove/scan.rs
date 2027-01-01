@@ -1,13 +1,15 @@
 //! Precompiled glob matching, parallel import extraction, and parallel+cached Lean source audit
 //! for `birkin prove`.
 
+use crate::arch_vacuity::{ArchEvalStyle, CompiledArchRules};
 use crate::config_utils::sha256_hex;
-use crate::glob::{CompiledFnmatchSet, CompiledGlobSet};
+use crate::constants::CODE_EXTENSIONS;
+use crate::glob::CompiledGlobSet;
 use crate::imports_parser::{
     detect_go_module, extract_imports_for_file_with_content, resolve_go_import,
     resolve_lean_import, resolve_ts_import, ImportEdge,
 };
-use crate::project_models::{ForbiddenImportRule, LayerSpec, ProjectFinding, ProjectSpec};
+use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::prove::lean::{LayerEdgeFact, ScopedImportFact};
 use crate::prove::scan_cache::{
     CachedFileItems, CachedImportFileEntry, CachedLeanAuditEntry, CachedLineTarget,
@@ -23,41 +25,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use walkdir::WalkDir;
 
-const CODE_EXTENSIONS: &[&str] = &[
-    ".py", ".go", ".rs", ".lean", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-];
-
 fn rel_posix(path: &Path, root: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
-}
-
-fn is_birkin_cache_path(rel: &str) -> bool {
-    rel == ".birkin/cache"
-        || rel.starts_with(".birkin/cache/")
-        || rel.ends_with("/.birkin/cache")
-        || rel.contains("/.birkin/cache/")
-}
-
-fn collect_prove_target_files(resolved_root: &Path, spec: &ProjectSpec) -> Vec<PathBuf> {
-    let excludes = CompiledGlobSet::new(&spec.project.exclude_globs);
-    WalkDir::new(resolved_root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| {
-            if entry.depth() == 0 { return true; }
-            let Some(rel) = rel_posix(entry.path(), resolved_root) else { return false; };
-            if is_birkin_cache_path(&rel) { return false; }
-            if entry.file_type().is_dir() {
-                let probe = format!("{rel}/x");
-                return !excludes.is_match(&rel) && !excludes.is_match(&probe);
-            }
-            !excludes.is_match(&rel)
-        })
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.into_path())
-        .collect()
 }
 
 fn lower_ext(path: &Path) -> String {
@@ -66,10 +36,6 @@ fn lower_ext(path: &Path) -> String {
 
 fn worker_count_for(items: usize) -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(items.max(1))
-}
-
-fn layer_for_rel<'a>(rel: &str, compiled_layers: &'a [(&'a LayerSpec, CompiledGlobSet)]) -> Option<&'a LayerSpec> {
-    compiled_layers.iter().find(|(_, set)| set.is_match(rel)).map(|(layer, _)| *layer)
 }
 
 fn resolve_cached_import_items(
@@ -183,28 +149,31 @@ pub(crate) fn extract_codebase_facts_detailed(
     repo_root: &Path, spec: &ProjectSpec, cache_mode: ProveCacheMode<'_>,
 ) -> DetailedCodebaseFacts {
     let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let targets = collect_prove_target_files(&resolved_root, spec);
+    let targets = crate::sensors::collect_target_files(&resolved_root, spec, None);
     let go_mod = detect_go_module(&resolved_root);
 
     let mut checked = Vec::with_capacity(targets.len());
     let mut code_files: Vec<(usize, PathBuf, String, String)> = Vec::new();
-    let mut has_swift = false;
     for path in &targets {
-        let Some(rel) = rel_posix(path, &resolved_root) else { continue; };
+        let Some(rel) = path.strip_prefix(&resolved_root).ok().map(|p| {
+            p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+        }) else { continue; };
         checked.push(rel.clone());
         let ext = lower_ext(path);
         if CODE_EXTENSIONS.contains(&ext.as_str()) {
-            if ext == ".swift" { has_swift = true; }
             let idx = code_files.len();
             code_files.push((idx, path.clone(), rel, ext));
         }
     }
-    let arch_active = !spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty();
-    let swift_pkg = (arch_active && has_swift).then(|| SwiftPackageIndex::from_files(&resolved_root, &targets));
+    let arch = CompiledArchRules::new(spec);
+    let excludes = CompiledGlobSet::new(&spec.project.exclude_globs);
+    let swift_pkg = SwiftPackageIndex::build_for_scan(&resolved_root, &targets, false, &excludes);
+    let empty_swift_pkg = SwiftPackageIndex::default();
+    let swift_ctx = swift_pkg.as_ref().unwrap_or(&empty_swift_pkg);
 
     let mut cache = ProveImportCache::load(&resolved_root, cache_mode);
     let (cache_ref, root_ref, go_mod_ref, swift_ref, files_ref) =
-        (cache.as_ref(), &resolved_root, go_mod.as_deref(), swift_pkg.as_ref(), &code_files);
+        (cache.as_ref(), &resolved_root, go_mod.as_deref(), Some(swift_ctx), &code_files);
     let next_idx = AtomicUsize::new(0);
     let n_workers = worker_count_for(code_files.len());
 
@@ -265,16 +234,9 @@ pub(crate) fn extract_codebase_facts_detailed(
         c.save_updates(updates, &active);
     }
 
-    let compiled_layers: Vec<(&LayerSpec, CompiledGlobSet)> = spec.architecture.layers.iter()
-        .map(|l| (l, CompiledGlobSet::for_layer_paths(&l.paths))).collect();
-    let compiled_frules: Vec<(&ForbiddenImportRule, CompiledGlobSet, CompiledFnmatchSet)> = spec
-        .architecture.forbidden_imports.iter()
-        .map(|r| (r, CompiledGlobSet::new(&r.from_globs), CompiledFnmatchSet::new(&r.forbid_patterns)))
-        .collect();
-
     let (mut layer_edges, mut scoped_imports, mut counterexamples, mut total_edges, mut layered_code_files) =
         (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize);
-    if !spec.architecture.layers.is_empty() {
+    if arch.is_active() {
         if let Some(ref pkg) = swift_pkg {
             counterexamples.extend(pkg.ambiguity_findings("PROOF_SWIFTPM_MANIFEST_AMBIGUOUS", "proof"));
         }
@@ -282,47 +244,45 @@ pub(crate) fn extract_codebase_facts_detailed(
 
     for (idx, edges, _) in extracted {
         let rel = &code_files[idx].2;
+        let ext = &code_files[idx].3;
         total_edges += edges.len();
-        let src_layer = layer_for_rel(rel, &compiled_layers);
+        let src_layer = arch.layer_for_path(rel);
         if src_layer.is_some() {
             layered_code_files += 1;
         }
-        let active_frules: Vec<(&ForbiddenImportRule, &CompiledFnmatchSet)> = compiled_frules
-            .iter()
-            .filter(|(_, from_set, _)| from_set.is_match(rel))
-            .map(|(rule, _, forbid_set)| (*rule, forbid_set))
-            .collect();
-
-        for edge in edges {
-            if let (Some(sl), Some(ref dst_rel)) = (src_layer, &edge.resolved_path) {
-                if let Some(dl) = layer_for_rel(dst_rel, &compiled_layers) {
-                    layer_edges.push(LayerEdgeFact { src_layer: sl.name.clone(), dst_layer: dl.name.clone() });
-                    if dl.name != sl.name && !sl.allowed_dependencies.iter().any(|a| a == &dl.name) {
-                        let rem = if sl.remediation.is_empty() {
-                            format!("Remove disallowed cross-layer import from '{}'.", sl.name)
-                        } else {
-                            sl.remediation.clone()
-                        };
-                        counterexamples.push(proof_finding(
-                            "PROOF_ARCH_LAYER_VIOLATION".into(), rel, edge.line,
-                            format!("Layer '{}' ({rel}) imports layer '{}' ({dst_rel}) via `{}`.", sl.name, dl.name, edge.raw),
-                            &rem,
+        let active_frules = arch.matching_forbidden_for_path(rel);
+        let eval = arch.eval_file_edges(
+            rel,
+            src_layer,
+            &active_frules,
+            edges.iter().map(|e| (e.line, e.raw.as_str(), e.resolved_path.as_deref())),
+            ArchEvalStyle {
+                category: "proof",
+                layer_rule: "PROOF_ARCH_LAYER_VIOLATION",
+                forbidden_prefix: "PROOF_FORBIDDEN_IMPORT:",
+                include_details: false,
+            },
+        );
+        for (src_l, dst_l) in eval.layer_edges {
+            layer_edges.push(LayerEdgeFact { src_layer: src_l, dst_layer: dst_l });
+        }
+        for (rule_id, raw_import, resolved_path) in eval.scoped_imports {
+            scoped_imports.push(ScopedImportFact { rule_id, raw_import, resolved_path });
+        }
+        counterexamples.extend(eval.findings);
+        if arch.is_active() && ext == ".swift" {
+            if let Some(ref pkg) = swift_pkg {
+                for edge in &edges {
+                    if edge.resolved_path.is_none() {
+                        counterexamples.extend(pkg.unresolved_import_finding(
+                            rel,
+                            edge.line,
+                            &edge.raw,
+                            &active_frules,
+                            "PROOF_SWIFT_IMPORT_UNRESOLVED",
+                            "proof",
                         ));
                     }
-                }
-            }
-            for (frule, forbid_set) in &active_frules {
-                scoped_imports.push(ScopedImportFact {
-                    rule_id: frule.id.clone(), raw_import: edge.raw.clone(), resolved_path: edge.resolved_path.clone(),
-                });
-                let hit = forbid_set.is_match(&edge.raw)
-                    || edge.resolved_path.as_deref().is_some_and(|rp| forbid_set.is_match(rp));
-                if hit {
-                    counterexamples.push(proof_finding(
-                        format!("PROOF_FORBIDDEN_IMPORT:{}", frule.id), rel, edge.line,
-                        format!("{} (found import `{}`)", frule.message, edge.raw),
-                        &frule.remediation,
-                    ));
                 }
             }
         }

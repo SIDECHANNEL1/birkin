@@ -10,6 +10,11 @@ pub const EXIT_LIVE_TRANSIENT: i32 = 3;
 pub const EXIT_DRIFT: i32 = 4;
 pub const EXIT_TOOL_ERROR: i32 = 5;
 
+/// Code file extensions scanned for import graphs, line budgets, and architecture proofs.
+pub const CODE_EXTENSIONS: &[&str] = &[
+    ".py", ".go", ".rs", ".lean", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+];
+
 const PRECEDENCE: [i32; 6] = [
     EXIT_TOOL_ERROR,
     EXIT_STATIC,
