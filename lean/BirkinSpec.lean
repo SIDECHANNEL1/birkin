@@ -24,3 +24,4 @@ import BirkinSpec.AutonomyLoopContract
 import BirkinSpec.VerificationSeparationContract
 import BirkinSpec.ContextHygieneContract
 import BirkinSpec.ClaimGate
+import BirkinSpec.ApprovalGate
