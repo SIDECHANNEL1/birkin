@@ -146,6 +146,7 @@ architecture:
       paths:
         - "src/cli/mod.rs"
         - "src/cli/approval_gate.rs"
+        - "src/cli/approval_rules.rs"
         - "src/cli/approval_surface.rs"
         - "src/cli/falsify.rs"
         - "src/cli/hook.rs"
@@ -884,6 +885,10 @@ proofs:
         - BirkinSpec.ApprovalGate.adjacent_confirmation_rejected
         - BirkinSpec.ApprovalGate.ambiguous_scope_rejected
         - BirkinSpec.ApprovalGate.rejection_keeps_prior_work
+        - BirkinSpec.ApprovalGate.single_approval_cannot_admit_two_actions
+        - BirkinSpec.ApprovalGate.approval_must_precede_action
+        - BirkinSpec.ApprovalGate.expired_approval_cannot_admit
+        - BirkinSpec.ApprovalGate.applyGuardedActions_sound
 
 workflow:
   enabled_contracts:

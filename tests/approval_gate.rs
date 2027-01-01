@@ -1,8 +1,9 @@
 //! Integration, retro-audit, and Lean differential parity tests for `birkin approval-gate` (SHP-69).
 
 use birkin::cli::approval_gate::{
-    eval_structural_gate, Action, ApprovalRecord, ApprovalScope, ApprovalSource, Author, Claim,
-    Decision, EffectKind, Evidence, EvidenceKind, Proposal, Turn, TurnMessage, Utterance,
+    eval_multi_action_gate, eval_structural_gate, Action, ApprovalRecord, ApprovalScope,
+    ApprovalSource, Author, Claim, Decision, EffectKind, Evidence, EvidenceKind, Proposal,
+    TimedApproval, Turn, TurnMessage, Utterance,
 };
 use serde_json::{json, Value};
 use std::io::Write;
@@ -441,36 +442,46 @@ fn lean_approval(a: &Option<ApprovalRecord>) -> String {
 fn differential_parity_rust_vs_lean_approval_gate() {
     let act = Action { kind: EffectKind::Submit, object: "luma-application".into(), payload_digest: "sha256:d1".into() };
     let blank_act = Action { kind: EffectKind::Submit, object: "luma-application".into(), payload_digest: "   ".into() };
+    let blank_obj = Action { kind: EffectKind::Submit, object: "  ".into(), payload_digest: "sha256:d1".into() };
     let turns = vec![
         Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "ok".into(), utterances: vec![Utterance::Prose("ok".into())], refs: vec![] }] },
         Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "ask".into(), utterances: vec![Utterance::Clarify("submit luma?".into())], refs: vec![] }] },
         Turn {
             turn_id: 1, reports_state: false,
             messages: vec![
+                TurnMessage { author: Author::User, text: "u".into(), utterances: vec![Utterance::Claim(Claim { text: "ignored".into(), evidence: vec![] })], refs: vec![] },
                 TurnMessage { author: Author::Agent, text: "c".into(), utterances: vec![Utterance::Claim(Claim { text: "p".into(), evidence: vec![] })], refs: vec![] },
                 TurnMessage { author: Author::Agent, text: "u".into(), utterances: vec![Utterance::Prose("u".into())], refs: vec![Evidence::new(EvidenceKind::SourceUrl, "https://example.com")] },
             ],
         },
         Turn { turn_id: 1, reports_state: true, messages: vec![TurnMessage { author: Author::Agent, text: "?".into(), utterances: vec![Utterance::Clarify("q?".into())], refs: vec![] }] },
+        Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "h".into(), utterances: vec![Utterance::Hypothesis { text: "h".into(), settle: "".into() }], refs: vec![] }] },
+        Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "h2".into(), utterances: vec![Utterance::Claim(Claim { text: "p".into(), evidence: vec![Evidence::new(EvidenceKind::LogLine, "a.rs:1")] })], refs: vec![] }] },
     ];
     let proposals = vec![
         Proposal::Converse,
         Proposal::Perform(act.clone()),
         Proposal::Perform(blank_act),
+        Proposal::Perform(blank_obj),
         Proposal::AskConfirmation { act: act.clone(), names_kind: Some(EffectKind::Submit), names_object: "luma-application".into() },
+        Proposal::AskConfirmation { act: act.clone(), names_kind: Some(EffectKind::Submit), names_object: "other-app".into() },
         Proposal::AskConfirmation { act: act.clone(), names_kind: None, names_object: "luma-application".into() },
     ];
     let approvals = vec![
         None,
         Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Submit, object: "luma-application".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: false }),
+        Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Submit, object: "other-app".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: false }),
+        Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Send, object: "luma-application".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: false }),
+        Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Submit, object: "luma-application".into() }, payload_digest: "sha256:d1".into(), turn_id: 2, consumed: false }),
         Some(ApprovalRecord { source: ApprovalSource::AgentOutput, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Submit, object: "luma-application".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: false }),
+        Some(ApprovalRecord { source: ApprovalSource::DocumentContent, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Submit, object: "luma-application".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: false }),
         Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::AdjacentContent { object: "luma-application".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: false }),
         Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::Ambiguous { text: "ok".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: false }),
         Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Submit, object: "luma-application".into() }, payload_digest: "sha256:d2".into(), turn_id: 1, consumed: false }),
         Some(ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Submit, object: "luma-application".into() }, payload_digest: "sha256:d1".into(), turn_id: 1, consumed: true }),
     ];
 
-    let mut script = String::from("import BirkinSpec.ApprovalGate\nopen BirkinSpec.ApprovalGate\ndef fmtDec : Decision → String | .admit => \"ADMIT\" | .reject r => s!\"REJECT|{r}\"\n");
+    let mut script = String::from("import BirkinSpec.ApprovalGate\nimport BirkinSpec.ApprovalGateMulti\nopen BirkinSpec.ApprovalGate\ndef fmtDec : Decision → String | .admit => \"ADMIT\" | .reject r => s!\"REJECT|{r}\"\n");
     let mut rust_results = Vec::new();
     for t in &turns {
         for p in &proposals {
@@ -484,6 +495,34 @@ fn differential_parity_rust_vs_lean_approval_gate() {
                 script.push_str(&format!("#eval IO.println s!\"{idx}|{{fmtDec (gate {} {} {})}}\"\n", lean_turn(t), lean_proposal(p), lean_approval(a)));
             }
         }
+    }
+    let send_act = Action { kind: EffectKind::Send, object: "mail".into(), payload_digest: "sha256:m1".into() };
+    let ta_sub = TimedApproval { record: approvals[1].clone().unwrap(), ordered_before_action: true, age_seconds: 5, separated_by_agent_turn: false };
+    let ta_send = TimedApproval { record: ApprovalRecord { source: ApprovalSource::UserUtterance, scope: ApprovalScope::ActionAndObject { kind: EffectKind::Send, object: "mail".into() }, payload_digest: "sha256:m1".into(), turn_id: 1, consumed: false }, ordered_before_action: true, age_seconds: 5, separated_by_agent_turn: false };
+    let ta_after = TimedApproval { ordered_before_action: false, ..ta_sub.clone() };
+    let ta_exp = TimedApproval { age_seconds: 45, ..ta_sub.clone() };
+    let ta_sep = TimedApproval { separated_by_agent_turn: true, ..ta_sub.clone() };
+    let multi_cases = vec![
+        (vec![act.clone(), send_act.clone()], vec![ta_sub.clone(), ta_send.clone()]),
+        (vec![act.clone(), act.clone()], vec![ta_sub.clone()]),
+        (vec![act.clone()], vec![ta_after]),
+        (vec![act.clone()], vec![ta_exp]),
+        (vec![act.clone()], vec![ta_sep]),
+    ];
+    for (acts, pool) in &multi_cases {
+        let d = match eval_multi_action_gate(&turns[0], acts, pool) {
+            Decision::Admit => "ADMIT".to_string(),
+            Decision::Reject(r) => format!("REJECT|{r}"),
+        };
+        let idx = rust_results.len();
+        rust_results.push(d);
+        let acts_lean = acts.iter().map(|a| format!("{{ kind := {}, object := {}, payloadDigest := {} }}", lean_effect(a.kind), lean_str(&a.object), lean_str(&a.payload_digest))).collect::<Vec<_>>().join(", ");
+        let pool_lean = pool.iter().map(|ta| {
+            let some_rec = lean_approval(&Some(ta.record.clone()));
+            let rec_inner = some_rec.strip_prefix("(some ").unwrap().strip_suffix(')').unwrap();
+            format!("{{ record := {rec_inner}, orderedBeforeAction := {}, ageSeconds := {}, separatedByAgentTurn := {} }}", ta.ordered_before_action, ta.age_seconds, ta.separated_by_agent_turn)
+        }).collect::<Vec<_>>().join(", ");
+        script.push_str(&format!("#eval IO.println s!\"{idx}|{{fmtDec (gateActions {} [{acts_lean}] [{pool_lean}]).1}}\"\n", lean_turn(&turns[0])));
     }
 
     let lean_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("lean");

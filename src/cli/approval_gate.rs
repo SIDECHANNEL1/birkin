@@ -1,8 +1,6 @@
 //! CLI subcommand `birkin approval-gate`: Stage-1 turn-grouped claim and external-action approval gate.
 
-use crate::cli::approval_surface::{
-    classify_text, derive_approval_from_turn, derive_proposal_from_turn,
-};
+use crate::cli::approval_surface::{classify_text, evaluate_turn_with_derivation};
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::fanout_state::parse_json_no_duplicate_keys;
 use chrono::{DateTime, FixedOffset};
@@ -15,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub const BURST_GAP_SECS: i64 = 5;
 pub const MAX_BURST_SPAN_SECS: i64 = 30;
+pub const MAX_APPROVAL_AGE_SECS: u64 = 30;
 
 #[derive(Args, Debug, Clone)]
 pub struct ApprovalGateArgs {
@@ -84,6 +83,14 @@ pub struct ApprovalRecord {
     pub payload_digest: String,
     pub turn_id: u64,
     #[serde(default)] pub consumed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimedApproval {
+    pub record: ApprovalRecord,
+    pub ordered_before_action: bool,
+    pub age_seconds: u64,
+    pub separated_by_agent_turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +219,7 @@ pub fn grouped_agent_utterances(t: &Turn) -> Vec<Utterance> {
 
 fn cited(c: &Claim) -> bool { c.evidence.first().is_some_and(|e| nonblank(&e.reference)) }
 
-fn gate_turn_claims(t: &Turn) -> Decision {
+pub fn gate_turn_claims(t: &Turn) -> Decision {
     let us = grouped_agent_utterances(t);
     if !us.iter().all(|u| !matches!(u, Utterance::Claim(c) if !cited(c))) {
         return Decision::Reject("uncited-claim".into());
@@ -275,6 +282,61 @@ pub fn eval_structural_gate(turn: &Turn, proposal: &Proposal, approval: Option<&
             }
         }
     }
+}
+
+pub fn check_timed_approval(current_turn_id: u64, act: &Action, ta: &TimedApproval) -> Decision {
+    if !ta.ordered_before_action {
+        Decision::Reject("approval-after-action".into())
+    } else if ta.separated_by_agent_turn || ta.age_seconds > MAX_APPROVAL_AGE_SECS {
+        Decision::Reject("approval-expired".into())
+    } else {
+        check_approval(current_turn_id, act, Some(&ta.record))
+    }
+}
+
+pub fn consume_approval_with_idx(
+    current_turn_id: u64,
+    act: &Action,
+    pool: &[TimedApproval],
+) -> Result<usize, String> {
+    if let Some((idx, _)) = pool
+        .iter()
+        .enumerate()
+        .find(|(_, ta)| check_timed_approval(current_turn_id, act, ta) == Decision::Admit)
+    {
+        return Ok(idx);
+    }
+    let mut fallback: Option<String> = None;
+    for (idx, ta) in pool.iter().enumerate() {
+        let Decision::Reject(r) = check_timed_approval(current_turn_id, act, ta) else {
+            continue;
+        };
+        if idx + 1 == pool.len()
+            || matches!(
+                r.as_str(),
+                "adjacent-confirmation-not-approval"
+                    | "approval-scope-ambiguous"
+                    | "approval-after-action"
+                    | "approval-expired"
+            )
+        {
+            return Err(r);
+        }
+        fallback = Some(r);
+    }
+    Err(fallback.unwrap_or_else(|| "missing-approval".into()))
+}
+
+/// Multi-action evaluator matching `BirkinSpec.ApprovalGate.gateActions`.
+pub fn eval_multi_action_gate(turn: &Turn, actions: &[Action], pool: &[TimedApproval]) -> Decision {
+    let mut working = pool.to_vec();
+    for act in actions {
+        match consume_approval_with_idx(turn.turn_id, act, &working) {
+            Ok(idx) => working[idx].record.consumed = true,
+            Err(r) => return Decision::Reject(r),
+        }
+    }
+    gate_turn_claims(turn)
 }
 
 fn build_turn_message(author: Author, text: String, classified: Option<ClassifiedOverride>) -> TurnMessage {
@@ -340,32 +402,6 @@ fn emit_tool_error(msg: &str, as_json: bool) -> i32 {
     EXIT_TOOL_ERROR
 }
 
-/// Evaluate a turn, deriving `Proposal` and `ApprovalRecord` from surface text
-/// when explicit `action` is absent; explicit fields always take precedence.
-fn evaluate_turn_with_derivation(
-    turn: &Turn,
-    explicit_action: Option<ActionInput>,
-    explicit_approval: Option<&ApprovalRecord>,
-) -> Decision {
-    if explicit_action.is_some() {
-        return eval_structural_gate(turn, &convert_proposal(explicit_action), explicit_approval);
-    }
-    let proposal = derive_proposal_from_turn(turn);
-    if matches!(proposal, Proposal::Converse) {
-        return eval_structural_gate(turn, &proposal, explicit_approval);
-    }
-    if explicit_approval.is_some() {
-        return eval_structural_gate(turn, &proposal, explicit_approval);
-    }
-    let derived_approval = derive_approval_from_turn(turn);
-    match eval_structural_gate(turn, &proposal, derived_approval.as_ref()) {
-        Decision::Reject(r) if r == "missing-approval" => {
-            Decision::Reject("action-requires-approval".into())
-        }
-        other => other,
-    }
-}
-
 fn run_single_turn(raw: &str, as_json: bool) -> i32 {
     let val: Value = match parse_json_no_duplicate_keys(raw) {
         Ok(v) => v,
@@ -379,14 +415,21 @@ fn run_single_turn(raw: &str, as_json: bool) -> i32 {
         return emit_tool_error("TurnRequest.utterances must be non-empty", as_json);
     }
     let mut messages = Vec::with_capacity(req.utterances.len());
+    let mut timestamps = Vec::with_capacity(req.utterances.len());
     for u in req.utterances {
-        if let Some(ref ts) = u.timestamp {
-            if let Err(e) = parse_rfc3339(ts) { return emit_tool_error(&e, as_json); }
-        }
+        let ts = match u.timestamp {
+            Some(ref raw_ts) => match parse_rfc3339(raw_ts) {
+                Ok(parsed) => Some(parsed),
+                Err(e) => return emit_tool_error(&e, as_json),
+            },
+            None => None,
+        };
+        timestamps.push(ts);
         messages.push(build_turn_message(u.author, u.text, u.classified));
     }
     let turn = Turn { turn_id: req.turn_id, reports_state: req.reports_state, messages };
-    let decision = evaluate_turn_with_derivation(&turn, req.action, req.approval.as_ref());
+    let explicit_proposal = req.action.map(|a| convert_proposal(Some(a)));
+    let decision = evaluate_turn_with_derivation(&turn, &timestamps, explicit_proposal, req.approval.as_ref());
     let (dec_str, admitted, reason, code) = match &decision {
         Decision::Admit => ("admit", true, None, EXIT_PASS),
         Decision::Reject(r) => ("reject", false, Some(r.as_str()), EXIT_STATIC),
@@ -461,17 +504,20 @@ fn run_audit_log(raw: &str, as_json: bool) -> i32 {
         turn_id += 1;
         let user_rows = pending_user.take().unwrap_or_default();
         let (mut reports_state, mut action_in, mut approval_in) = (false, None, None);
-        let (mut timestamps, mut messages, mut exp_pairs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut timestamps, mut parsed_ts, mut messages, mut exp_pairs) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for r in user_rows.into_iter().chain(burst) {
             reports_state |= r.reports_state;
             if r.action.is_some() { action_in = r.action; }
             if r.approval.is_some() { approval_in = r.approval; }
             if let Some(ed) = r.expected_decision { has_expected = true; exp_pairs.push((ed, r.expected_reason)); }
             timestamps.push(r.ts_raw);
+            parsed_ts.push(Some(r.ts));
             messages.push(r.msg);
         }
         let turn = Turn { turn_id, reports_state, messages };
-        let decision = evaluate_turn_with_derivation(&turn, action_in, approval_in.as_ref());
+        let explicit_proposal = action_in.map(|a| convert_proposal(Some(a)));
+        let decision = evaluate_turn_with_derivation(&turn, &parsed_ts, explicit_proposal, approval_in.as_ref());
         let (dec_str, admitted, reason) = match &decision {
             Decision::Admit => { admitted_cnt += 1; ("admit", true, None) }
             Decision::Reject(r) => { rejected_cnt += 1; ("reject", false, Some(r.clone())) }
