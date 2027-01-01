@@ -2,7 +2,7 @@
 //! 1. `autonomy_guard` policy schema, defaults, fail-closed bounds, and static verification
 //! 2. VoI premature-confirmation & idle-wait/partial-failure stop guard with 4 Hard Stops &
 //!    `DECISION_NEEDED` exemptions and `attempt < max_bounce_cap` termination
-//! 3. `hermes_plugin.rs` `on_pre_verify` checking non-edit turns via `--response-only`
+//! 3. Static policy admission for the pre-verify hook (the Hermes plugin renderer moved to the private repository)
 //! 4. Zero-latency in-process stagnation detector with ReTRAIL experience-preserving rewind
 //!    and `on_session_end` cleanup
 //! 5. Local-only workspace (`has_remote == false`) delivery gate preserving receipts without

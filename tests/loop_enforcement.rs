@@ -5,7 +5,7 @@
 //! 4. Global backend production-floor guards (pre-tool + repo audit)
 //! 5. Post-edit, pre-complete, and pre-tool CLI hooks on unspecced Git repos
 //! 6. Static policy admission (`verify_static_with_plugins` / `check_loop_enforcement_static`)
-//! 7. Rendered Hermes plugin syntax check and delegation marker interop with Rust guards
+//! 7. Delegation marker interop with Rust guards (the Hermes plugin renderer moved to the private repository)
 
 use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use birkin::loop_enforcement::{

@@ -53,9 +53,6 @@ impl Drop for EnvGuard {
 
 const GOLDEN_GENERATED_THEOREMS: &[&str] = &[
     "BirkinProof.repo_dag_acyclic", "BirkinProof.repo_imports_respect_layers",
-    "BirkinProof.repo_no_forbidden_imports_chunk_0", "BirkinProof.repo_no_forbidden_imports_chunk_1",
-    "BirkinProof.repo_no_forbidden_imports_chunk_2", "BirkinProof.repo_no_forbidden_imports_chunk_3",
-    "BirkinProof.repo_no_forbidden_imports_chunk_4", "BirkinProof.repo_no_forbidden_imports_chunk_5",
     "BirkinProof.repo_no_forbidden_imports", "BirkinProof.sm_admission_gate_well_formed",
     "BirkinProof.sm_admission_gate_no_forbidden_transitions", "BirkinProof.sm_admission_gate_terminal_sink",
     "BirkinProof.sm_admission_gate_all_states_reachable", "BirkinProof.pol_hermes_model_access_deny_dominates",
@@ -253,9 +250,18 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
 
     // Unconditional golden theorem-set and equivalence assertions.
     let expected_spec: BTreeSet<&str> = GOLDEN_BIRKIN_SPEC_THEOREMS.iter().copied().collect();
-    let expected_gen: BTreeSet<&str> = GOLDEN_GENERATED_THEOREMS.iter().copied().collect();
+    // Chunk theorem names are derived from the obligation count so that adding imports does
+    // not fail this test for an innocuous reason; the chunk size mirrors src/prove/lean.rs.
+    const FORBIDDEN_IMPORT_CHUNK_SIZE: usize = 256;
+    let chunk_count = warm.forbidden_imports_proved.div_ceil(FORBIDDEN_IMPORT_CHUNK_SIZE);
+    let mut expected_gen_owned: BTreeSet<String> =
+        GOLDEN_GENERATED_THEOREMS.iter().map(|s| (*s).to_string()).collect();
+    for i in 0..chunk_count {
+        expected_gen_owned.insert(format!("BirkinProof.repo_no_forbidden_imports_chunk_{i}"));
+    }
     assert_eq!(expected_spec.len(), 264);
-    assert_eq!(expected_gen.len(), 17);
+    assert_eq!(GOLDEN_GENERATED_THEOREMS.len(), 11);
+    assert_eq!(expected_gen_owned.len(), 11 + chunk_count);
 
     let warm_spec_proved: BTreeSet<&str> = warm
         .theorems_proved
@@ -263,11 +269,11 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
         .map(String::as_str)
         .filter(|t| t.starts_with("BirkinSpec."))
         .collect();
-    let warm_gen_proved: BTreeSet<&str> = warm
+    let warm_gen_proved: BTreeSet<String> = warm
         .theorems_proved
         .iter()
-        .map(String::as_str)
         .filter(|t| t.starts_with("BirkinProof."))
+        .cloned()
         .collect();
     let warm_spec_audited: BTreeSet<&str> = warm
         .axioms_audited
@@ -275,17 +281,17 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
         .map(String::as_str)
         .filter(|t| t.starts_with("BirkinSpec."))
         .collect();
-    let warm_gen_audited: BTreeSet<&str> = warm
+    let warm_gen_audited: BTreeSet<String> = warm
         .axioms_audited
         .keys()
-        .map(String::as_str)
         .filter(|t| t.starts_with("BirkinProof."))
+        .cloned()
         .collect();
 
     assert_eq!(warm_spec_proved, expected_spec);
     assert_eq!(warm_spec_audited, expected_spec);
-    assert_eq!(warm_gen_proved, expected_gen);
-    assert_eq!(warm_gen_audited, expected_gen);
+    assert_eq!(warm_gen_proved, expected_gen_owned);
+    assert_eq!(warm_gen_audited, expected_gen_owned);
     assert_eq!(cold.custom_projects[0]["theorems_audited"], 264);
     assert_eq!(warm.custom_projects[0]["theorems_audited"], 264);
     assert_eq!(cold.axioms_audited, warm.axioms_audited);

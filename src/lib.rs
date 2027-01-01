@@ -1,4 +1,4 @@
-//! Birkin — Native Rust Verification Engine & Hermes Runtime Verifier.
+//! Birkin — Native Rust Verification Engine with a Lean 4 Verified Decision Kernel
 //!
 //! Enforced 6-layer architecture DAG:
 //!   0. core: constants, glob

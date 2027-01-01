@@ -409,6 +409,8 @@ fn boundary_rule_no_hermes_layer_in_core_blocks_imports_and_allows_prose() {
             "use crate::live::verify_live;\n",
             "use crate::drift::verify_drift;\n",
             "use crate::model_sync::sync_provider_models;\n",
+            "use super::drift;\n",
+            "mod live;\n",
             "pub fn probe() {}\n",
         ),
     )
@@ -419,11 +421,13 @@ fn boundary_rule_no_hermes_layer_in_core_blocks_imports_and_allows_prose() {
         .filter(|f| f.rule == "ARCH_FORBIDDEN_IMPORT:no-hermes-layer-in-core")
         .map(|f| f.message.as_str())
         .collect();
-    assert_eq!(bad_hits.len(), 4, "expected 4 boundary violations, got {bad_findings:?}");
+    assert_eq!(bad_hits.len(), 6, "expected 6 boundary violations, got {bad_findings:?}");
     assert!(bad_hits.iter().any(|m| m.contains("crate::hermes_plugin::render_hermes_plugin_yaml")));
     assert!(bad_hits.iter().any(|m| m.contains("crate::live::verify_live")));
     assert!(bad_hits.iter().any(|m| m.contains("crate::drift::verify_drift")));
     assert!(bad_hits.iter().any(|m| m.contains("crate::model_sync::sync_provider_models")));
+    assert!(bad_hits.iter().any(|m| m.contains("super::drift")), "super:: paths must be caught: {bad_hits:?}");
+    assert!(bad_hits.iter().any(|m| m.contains("mod live")), "mod declarations must be caught: {bad_hits:?}");
 
     // Positive (must pass): unrelated identifiers (`default_hermes_home`, `delivery`) and prose comments pass.
     let clean_file = root.join("src/clean_import.rs");

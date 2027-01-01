@@ -1,4 +1,4 @@
-//! CLI parser and dispatcher for Birkin — native Rust engine & Hermes runtime verifier.
+//! CLI parser and dispatcher for Birkin — native Rust engine with a Lean 4 verified decision kernel.
 
 pub mod falsify;
 pub mod hook;
@@ -30,7 +30,7 @@ use std::path::PathBuf;
 #[command(
     name = "birkin",
     version,
-    about = "Birkin — Native Rust Verification Engine & Hermes Runtime Verifier"
+    about = "Birkin — Native Rust Verification Engine with a Lean 4 Verified Decision Kernel"
 )]
 pub struct Cli {
     #[command(subcommand)]

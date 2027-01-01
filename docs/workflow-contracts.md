@@ -10,7 +10,7 @@ Birkin divides workflow enforcement into three decoupled layers so that universa
 | --- | --- | --- |
 | **1. Single-Source Lean 4 Kernel** | [lean/BirkinSpec.lean](../lean/BirkinSpec.lean), [lean/BirkinSpec/Diagnostics.lean](../lean/BirkinSpec/Diagnostics.lean) & [lean/BirkinSpec/Kernel.lean](../lean/BirkinSpec/Kernel.lean) | Proves all five workflow contract invariants and diagnostic equivalence theorems in Lean 4 with zero `sorry`, zero `native_decide`, and standard axioms only (`propext`, `Classical.choice`, `Quot.sound`). Executed directly in production via Mode A (`birkin-kernel`, ~10 ms standalone binary, fail-closed with zero Rust mirrors) and Mode B (`--certify`, ~0.3 s Lean kernel type-check + `#print axioms` audit). |
 | **2. Per-Repository Opt-In Binding** | [.birkin/config.yaml](../.birkin/config.yaml) (`workflow:` + `proofs:`) | Each repository enables only the contracts, toolchain pin files, test-runner parsers, Sawyer exclusion whitelists, service build guards, and domain-specific Lean proofs it needs. Configs without a `workflow:` section remain 100% backward compatible. |
-| **3. Thin Cross-Client Adapters** | [src/client_sync.rs](../src/client_sync.rs) (`birkin sync`) | Renders deterministic, version- and SHA-256-stamped shims for Git, Claude Code, Hermes, and shared workflow skills so every client invokes the same native `birkin` binary. Drift across clients is detected via `birkin sync --check`. |
+| **3. Thin Cross-Client Adapters** | [src/client_sync.rs](../src/client_sync.rs) (`birkin sync`) | Renders deterministic, version- and SHA-256-stamped shims for Git, Claude Code, and shared workflow skills so every client invokes the same native `birkin` binary. Drift across clients is detected via `birkin sync --check`. |
 
 ### Mode A (`birkin-kernel`) vs Mode B (`--certify`)
 
@@ -79,7 +79,7 @@ birkin sync --check --target-root /path/to/root --json
 # Deterministic idempotent write (exits 0 when synchronized/applied, 1 if any target is refused)
 birkin sync --apply --target-root /path/to/root --json
 
-# Target filtering (repeatable: git, claude, hermes, skills, all)
+# Target filtering (repeatable: git, claude, skills, all)
 birkin sync --apply --target-root /path/to/root --target git --target skills
 ```
 
@@ -87,7 +87,7 @@ Managed adapter layout under `<target_root>`:
 
 - `git`: `git-hooks/pre-commit` — POSIX `sh` shim invoking `birkin hook pre-commit` (respects `BIRKIN_SKIP_HOOK=1`, mode `0755` on Unix).
 - `claude`: `claude/birkin-hooks.json` — PostToolUse hook snippet invoking `birkin hook post-edit --surface claude --claude-stdin` with `_birkin_managed` version and template SHA-256 metadata.
-- `hermes`: `hermes/plugins/birkin/plugin.yaml` and `hermes/plugins/birkin/__init__.py` — rendered from the canonical helper in `src/hooks.rs` and stamped with version and template SHA-256.
+- The Hermes plugin shims moved with the runtime layer to `SIDECHANNEL1/birkin-sidechannel`; `birkin sync` no longer renders them.
 - `skills`: executable POSIX `sh` shims under `skills/birkin/` (`plan-verify.sh`, `unit-admit.sh`, `scope-check.sh`, `stage-verify.sh`, `sawyer-verify.sh`, `review-closure.sh`) delegating directly to the corresponding `birkin` workflow subcommands.
 
 ### Fail-Closed Safety Guarantees
