@@ -146,6 +146,7 @@ architecture:
       paths:
         - "src/cli/mod.rs"
         - "src/cli/approval_gate.rs"
+        - "src/cli/approval_surface.rs"
         - "src/cli/falsify.rs"
         - "src/cli/hook.rs"
         - "src/cli/loop_cmd.rs"
