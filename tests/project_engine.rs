@@ -4,7 +4,7 @@
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
 use birkin::gc::run_gc_scan;
 use birkin::guides::audit_guides;
-use birkin::hooks::{install_claude_hook, install_git_pre_commit_hook, install_hermes_plugin};
+use birkin::hooks::{install_claude_hook, install_git_pre_commit_hook};
 use birkin::ledger::{append_receipt, read_receipts, resolve_ledger_path, verify_chain, verify_receipts_for_current_state};
 use birkin::project_models::{load_project_spec, LayerSpec};
 use birkin::sensors::{evaluate_regex_rules, find_layer_dag_cycles, run_project_sensors};
@@ -221,12 +221,6 @@ fn hook_installers_are_idempotent_and_cli_binary_works() {
     let c2 = install_claude_hook(&claude_cfg).unwrap();
     assert_eq!(c1["status"], "installed");
     assert_eq!(c2["status"], "already_installed");
-
-    let hermes_plugins = tmp.path().join("hermes-plugins");
-    let h1 = install_hermes_plugin(&hermes_plugins, None).unwrap();
-    assert_eq!(h1["status"], "installed");
-    assert!(hermes_plugins.join("birkin/plugin.yaml").is_file());
-    assert!(hermes_plugins.join("birkin/__init__.py").is_file());
 
     // End-to-end binary invocation on sample repo
     let bin = env!("CARGO_BIN_EXE_birkin");

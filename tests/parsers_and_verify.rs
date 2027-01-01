@@ -3,10 +3,11 @@
 
 use birkin::imports_parser::extract_imports_for_file;
 use birkin::project_init::detect_project_spec;
-use birkin::project_models::{ForbiddenImportRule, LayerSpec, ProjectSpec, VerifyCommand};
+use birkin::project_models::{load_project_spec, ForbiddenImportRule, LayerSpec, ProjectSpec, VerifyCommand};
 use birkin::sensors::run_project_sensors;
 use birkin::verify::run_verify_commands;
 use std::fs;
+use std::path::Path;
 use std::time::Instant;
 use tempfile::TempDir;
 
@@ -376,5 +377,70 @@ fn verify_runner_ingests_cargo_json_and_sarif_diagnostics_fail_closed() {
     assert!(
         findings.iter().any(|f| f.rule == "ADMISSION_DIAG_PARSE_ERROR:bad-sarif"),
         "findings={findings:?}"
+    );
+}
+
+#[test]
+fn boundary_rule_no_hermes_layer_in_core_blocks_imports_and_allows_prose() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (repo_spec, _) = load_project_spec(repo_root, None).expect("load repo .birkin/config.yaml");
+    let rule = repo_spec
+        .architecture
+        .forbidden_imports
+        .iter()
+        .find(|r| r.id == "no-hermes-layer-in-core")
+        .expect("missing no-hermes-layer-in-core rule in .birkin/config.yaml")
+        .clone();
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+
+    let mut spec = ProjectSpec::default();
+    spec.project.name = "boundary-test".into();
+    spec.architecture.forbidden_imports = vec![rule];
+
+    // Negative (must fail): importing moved Hermes/runtime modules fails the boundary rule.
+    let bad_file = root.join("src/bad_import.rs");
+    fs::write(
+        &bad_file,
+        concat!(
+            "use crate::hermes_plugin::render_hermes_plugin_yaml;\n",
+            "use crate::live::verify_live;\n",
+            "use crate::drift::verify_drift;\n",
+            "use crate::model_sync::sync_provider_models;\n",
+            "pub fn probe() {}\n",
+        ),
+    )
+    .unwrap();
+    let (bad_findings, _) = run_project_sensors(root, &spec, Some(&[bad_file]));
+    let bad_hits: Vec<&str> = bad_findings
+        .iter()
+        .filter(|f| f.rule == "ARCH_FORBIDDEN_IMPORT:no-hermes-layer-in-core")
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(bad_hits.len(), 4, "expected 4 boundary violations, got {bad_findings:?}");
+    assert!(bad_hits.iter().any(|m| m.contains("crate::hermes_plugin::render_hermes_plugin_yaml")));
+    assert!(bad_hits.iter().any(|m| m.contains("crate::live::verify_live")));
+    assert!(bad_hits.iter().any(|m| m.contains("crate::drift::verify_drift")));
+    assert!(bad_hits.iter().any(|m| m.contains("crate::model_sync::sync_provider_models")));
+
+    // Positive (must pass): unrelated identifiers (`default_hermes_home`, `delivery`) and prose comments pass.
+    let clean_file = root.join("src/clean_import.rs");
+    fs::write(
+        &clean_file,
+        concat!(
+            "// Comments mentioning live, drift, hermes_plugin, and delivery are prose, not imports.\n",
+            "use crate::constants::default_hermes_home;\n",
+            "use crate::contracts::delivery;\n",
+            "use crate::fanout_kanban::resolve_hermes_bin;\n",
+            "pub fn ok() { let _ = (default_hermes_home, resolve_hermes_bin, delivery::repo_has_remote); }\n",
+        ),
+    )
+    .unwrap();
+    let (clean_findings, _) = run_project_sensors(root, &spec, Some(&[clean_file]));
+    assert!(
+        clean_findings.is_empty(),
+        "clean identifiers/prose must not trigger no-hermes-layer-in-core: {clean_findings:?}"
     );
 }

@@ -8,7 +8,6 @@
 //! 7. Rendered Hermes plugin syntax check and delegation marker interop with Rust guards
 
 use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use birkin::hermes_plugin::{render_hermes_plugin_init_py, render_hermes_plugin_yaml};
 use birkin::loop_enforcement::{
     audit_global_backend_floor_repo, audit_global_ui_anti_slop_repo,
     check_global_backend_floor_edit, check_global_ui_anti_slop_edit,
@@ -309,71 +308,16 @@ fn static_check_validates_loop_enforcement_bounds_and_plugin_hooks() {
     let (code, findings) = verify_static_with_plugins(&cfg, &bad_policy, None, None, Some(&plugins_dir));
     assert_eq!(code, EXIT_STATIC);
     for rule in expected_rules { assert!(findings.iter().any(|f| f.rule == rule), "missing `{rule}` in {findings:?}"); }
-    fs::write(plugins_dir.join("birkin/plugin.yaml"), render_hermes_plugin_yaml()).unwrap();
+    fs::write(
+        plugins_dir.join("birkin/plugin.yaml"),
+        "name: birkin\nprovides_hooks:\n  - pre_tool_call\n  - post_tool_call\n  - pre_verify\n",
+    )
+    .unwrap();
     let good_policy = enabled_loop_policy();
     assert!(check_loop_enforcement_static(&good_policy.loop_enforcement, Some(&plugins_dir)).is_empty());
     let (ok_code, ok_findings) = verify_static_with_plugins(&cfg, &good_policy, None, None, Some(&plugins_dir));
     assert_eq!(ok_code, EXIT_PASS, "expected EXIT_PASS, got {ok_findings:?}");
     assert!(!ok_findings.iter().any(|f| f.rule.starts_with("POLICY_LOOP_")), "got {ok_findings:?}");
-}
-
-#[test]
-fn hermes_plugin_delegation_marker_interops_with_rust_orchestration_gate() {
-    let tmp = TempDir::new().unwrap();
-    let (state_dir, repo) = (tmp.path().join("state"), tmp.path().join("repo"));
-    fs::create_dir_all(&state_dir).unwrap();
-    make_git_repo(&repo, true);
-
-    let plugin_path = tmp.path().join("birkin_plugin.py");
-    fs::write(&plugin_path, render_hermes_plugin_init_py("birkin")).unwrap();
-
-    let sid = "parent-interop-1";
-    let digest = sha256_prefix16(sid);
-    let driver = r#"
-import ast, importlib.util, json, sys
-from pathlib import Path
-
-plugin_path, state_dir, sid, digest = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
-ast.parse(plugin_path.read_text(encoding="utf-8"))
-spec = importlib.util.spec_from_file_location("birkin_plugin_interop", plugin_path)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.on_post_tool_call(tool_name="delegate_task", session_id=sid)
-
-marker = state_dir / f"birkin-loop-orch-{digest}.json"
-assert marker.is_file(), f"missing marker {marker}"
-data = json.loads(marker.read_text(encoding="utf-8"))
-assert data.get("delegated") is True and data.get("tool") == "delegate_task", f"unexpected {data!r}"
-"#;
-
-    let python = if cfg!(windows) { "python" } else { "python3" };
-    let out = Command::new(python)
-        .args(["-c", driver, &plugin_path.to_string_lossy(), &state_dir.to_string_lossy(), sid, &digest])
-        .env("TMPDIR", &state_dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "Python interop failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let marker_path = state_dir.join(format!("birkin-loop-orch-{digest}.json"));
-    assert!(marker_path.is_file(), "marker missing at {}", marker_path.display());
-
-    // Confirm Rust check_orchestration_gate allows cross-subsystem edits for the delegated session.
-    let policy = enabled_loop_policy();
-    for rel in ["src/auth/login.rs", "src/billing/charge.rs"] {
-        let block = check_orchestration_gate(&repo.join(rel), Some(sid), Some(&state_dir), &policy.loop_enforcement);
-        assert!(block.is_none(), "expected marker to allow `{rel}`, got {block:?}");
-    }
-
-    // Control: a non-delegated parent session in the same state_dir still blocks on the 2nd subsystem.
-    assert!(check_orchestration_gate(&repo.join("src/auth/login.rs"), Some("parent-interop-ctrl"), Some(&state_dir), &policy.loop_enforcement).is_none());
-    let ctrl = check_orchestration_gate(&repo.join("src/billing/charge.rs"), Some("parent-interop-ctrl"), Some(&state_dir), &policy.loop_enforcement)
-        .expect("expected control parent session to block on 2nd subsystem");
-    assert_eq!(ctrl.rule, "PRETOOL_ORCHESTRATION_REQUIRED");
 }
 
 #[test]
@@ -473,33 +417,6 @@ fn review_regressions_cli_fail_closed_opt_out_and_plugin_marker_lifecycle() {
         .args(["--args", &write_args(&init_repo.join("src/billing/b.rs"), "pub fn b() {}").to_string()])
         .env("HERMES_HOME", &hermes_home).env_remove("HERMES_SUBAGENT").output().unwrap();
     assert_eq!(second.status.code(), Some(EXIT_STATIC), "expected Gate B block without --state-dir");
-
-    // 8. Python plugin skips marker on failed `delegate_task` and deletes marker on `on_session_end`.
-    let state_dir = tmp.path().join("plugin_state");
-    fs::create_dir_all(&state_dir).unwrap();
-    let plugin_path = tmp.path().join("birkin_plugin_lifecycle.py");
-    fs::write(&plugin_path, render_hermes_plugin_init_py("birkin")).unwrap();
-    let (sid_fail, sid_end) = ("parent-fail-1", "parent-end-1");
-    let driver = r#"
-import importlib.util, sys
-from pathlib import Path
-plugin_path, state_dir, sid_fail, d_fail, sid_end, d_end = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
-spec = importlib.util.spec_from_file_location("birkin_plugin_lc", plugin_path)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.on_post_tool_call(tool_name="delegate_task", result={"error": "rejected"}, session_id=sid_fail)
-assert not (state_dir / f"birkin-loop-orch-{d_fail}.json").exists(), "marker written on failed delegate_task"
-mod.on_post_tool_call(tool_name="delegate_task", result={"ok": True}, session_id=sid_end)
-m = state_dir / f"birkin-loop-orch-{d_end}.json"
-assert m.is_file(), "marker missing after successful delegate_task"
-mod.on_session_end(session_id=sid_end)
-assert not m.exists(), "marker not removed by on_session_end"
-"#;
-    let python = if cfg!(windows) { "python" } else { "python3" };
-    let out = Command::new(python)
-        .args(["-c", driver, &plugin_path.to_string_lossy(), &state_dir.to_string_lossy(), sid_fail, &sha256_prefix16(sid_fail), sid_end, &sha256_prefix16(sid_end)])
-        .env("TMPDIR", &state_dir).output().unwrap();
-    assert!(out.status.success(), "plugin lifecycle check failed:\n{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
