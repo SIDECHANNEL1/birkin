@@ -1,5 +1,5 @@
 # Birkin — Hermes Harness Mechanical Verification Policy (Fail-Closed)
-# Any violation of this policy causes `birkin static` to exit with code 1.
+# Any violation of this policy causes `birkin-hermes static` to exit with code 1.
 # Unknown keys are rejected (extra="forbid") so policy typos fail closed with exit code 5.
 version: 1
 

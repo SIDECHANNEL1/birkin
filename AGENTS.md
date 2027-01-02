@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-14
 
-Birkin is a native Rust verification engine (sub-10ms cold start) backed by a machine-checked Lean 4 formal specification kernel (`BirkinSpec`), serving multi-language repositories (Python, Go, Rust, Lean 4, TypeScript/JavaScript, Swift) and fail-closed Hermes Agent runtime verification.
+Birkin is a native Rust verification engine (sub-10ms cold start) backed by a machine-checked Lean 4 formal specification kernel (`BirkinSpec`), serving multi-language repositories (Python, Go, Rust, Lean 4, TypeScript/JavaScript) and fail-closed verification of repository invariants (the Hermes runtime layer lives in SIDECHANNEL1/birkin-sidechannel).
 
 ## Repository Map
 
@@ -20,6 +20,8 @@ Imports may only point downward; `birkin check` enforces this mechanically, `bir
 2. **models**: `models.rs`, `project_models.rs`, `proof_models.rs`, `unit_models.rs`, `workflow_models.rs` -> `core`
 3. **utils**: `arch_vacuity.rs`, `contracts/cadence.rs`, `config_utils.rs`, `fanout_io.rs`, `fanout_journal.rs`, `fanout_kanban.rs`, `fanout_state.rs`, `fanout_state_lock.rs`, `gate_audit.rs`, `git/`, `hermes_delegate_guard.rs`, `hermes_delegate_reconcile.rs`, `hermes_plugin.rs`, `hermes_skill_router.rs`, `hermes_stagnation.rs`, `contracts/skill_routing.rs`, `sensors/surface.rs`, `sensors/typography.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `swift_lex.rs`, `swiftpm/`, `lean_kernel.rs`, `lean_kernel_probe.rs`, `ledger.rs`, `prove/` -> `core`, `models`
 4. **engines**: `static_check.rs`, `live.rs`, `model_sync.rs`, `drift.rs`, `falsify.rs`, `fanout_cancel.rs`, `fanout_certificate.rs`, `contracts/fanout.rs`, `guides.rs`, `lean_certify.rs`, `contracts/ops.rs`, `project_init.rs`, `sensors/mod.rs`, `sensors/deterministic.rs`, `sensors/semantic.rs`, `sensors/semantic.rs`, `verify.rs`, `contracts/plan.rs`, `contracts/scope.rs`, `contracts/authority.rs`, `contracts/stage.rs`, `contracts/delivery.rs`, `contracts/loop_convergence.rs`, `contracts/mod.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
+3. **utils**: `contracts/cadence.rs`, `config_utils.rs`, `fanout_io.rs`, `fanout_journal.rs`, `fanout_kanban.rs`, `fanout_state.rs`, `fanout_state_lock.rs`, `gate_audit.rs`, `git/`, `contracts/skill_routing.rs`, `sensors/surface.rs`, `sensors/typography.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `lean_kernel_probe.rs`, `ledger.rs`, `prove/` -> `core`, `models`
+4. **engines**: `static_check.rs`, `falsify.rs`, `fanout_cancel.rs`, `fanout_certificate.rs`, `contracts/fanout.rs`, `guides.rs`, `lean_certify.rs`, `contracts/ops.rs`, `project_init.rs`, `sensors/mod.rs`, `sensors/deterministic.rs`, `sensors/semantic.rs`, `verify.rs`, `contracts/plan.rs`, `contracts/scope.rs`, `contracts/authority.rs`, `contracts/stage.rs`, `contracts/delivery.rs`, `contracts/loop_convergence.rs`, `contracts/mod.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
 5. **orchestration**: `client_sync.rs`, `gc.rs`, `steer.rs`, `hooks.rs`, `report.rs` -> `core`, `models`, `utils`, `engines`
 6. **cli**: `cli/`, `cli/falsify.rs`, `cli/project.rs`, `cli/ops.rs`, `cli/workflow.rs`, `cli/workflow_ops.rs`, `cli/workflow_stage.rs`, `cli/workflow_unit.rs`, `cli/workflow_unit_eval.rs`, `lib.rs`, `main.rs` -> lower layers
 
@@ -49,6 +51,7 @@ Zero `sorry` placeholders permitted:
 - Pair every new guard with both positive and negative (Proof-of-Life) tests.
 - Protected gate artifacts (`workflow.protected_paths`: `.birkin/config.yaml`, `lean/spec-coverage.yaml`, `.github/workflows/**`, `tests/**/expected*.json`) cannot be altered to hide failures; `birkin check` (`PROTECTED_PATH_MODIFIED`) and plan validation (`PLAN_PROTECTED_PATH`) fail closed unless justified by a `Gate-Change-Justification: <reason>` trailer (>= 20 chars) on every offending commit (and in plan `constraints`/`outcome`).
 - Swift/SwiftPM architecture checks fail closed on ambiguous manifests (`ARCH_SWIFTPM_MANIFEST_AMBIGUOUS`, `PROOF_SWIFTPM_MANIFEST_AMBIGUOUS`), unresolved local/declared/forbidden Swift imports (`ARCH_SWIFT_IMPORT_UNRESOLVED`, `PROOF_SWIFT_IMPORT_UNRESOLVED`), and vacuous layer configurations (`PROOF_ARCH_NO_EDGES`).
+- Boundary rule (`no-hermes-layer-in-core` in `.birkin/config.yaml`): the Hermes/SIDECHANNEL runtime layer (`hermes_*`, `model_sync`, `live`, `drift`) lives in `SIDECHANNEL1/birkin-sidechannel` and must not be imported under `src/`.
 
 ## Canonical Admission Gate (Identical to CI)
 

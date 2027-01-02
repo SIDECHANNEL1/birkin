@@ -403,7 +403,7 @@ fn check_context_poison_guard_installed(
         findings.push(policy_finding(
             "POLICY_CONTEXT_POISON_GUARD_MISSING",
             "Cannot locate Hermes plugins directory while context_hygiene.require_context_poison_guard=true.".into(),
-            "Run `birkin install-hooks --target hermes` to install the Birkin context-poisoning runtime guard.".into(),
+            "Use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) to install the Birkin context-poisoning runtime guard.".into(),
             BTreeMap::new(),
         ));
         return;
@@ -416,7 +416,7 @@ fn check_context_poison_guard_installed(
                 "Birkin Hermes plugin '{}' is missing while context_hygiene.require_context_poison_guard=true.",
                 init_py.display()
             ),
-            "Run `birkin install-hooks --target hermes` to install the latest Birkin Hermes plugin.".into(),
+            "Use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) to install the latest Birkin Hermes plugin.".into(),
             BTreeMap::from([("path".into(), json!(init_py.to_string_lossy()))]),
         ));
         return;
@@ -433,7 +433,7 @@ fn check_context_poison_guard_installed(
                 "Birkin Hermes plugin '{}' is missing required context-poisoning guard marker(s): {missing:?}.",
                 init_py.display()
             ),
-            "Reinstall the Birkin Hermes plugin via `birkin install-hooks --target hermes` to enable in-process context-poisoning guards.".into(),
+            "Reinstall the Birkin Hermes plugin from SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) to enable in-process context-poisoning guards.".into(),
             BTreeMap::from([
                 ("path".into(), json!(init_py.to_string_lossy())),
                 ("missing_markers".into(), json!(missing)),

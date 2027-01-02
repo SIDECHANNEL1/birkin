@@ -176,6 +176,16 @@ theorem noForbiddenImportsBool_sound {rules : List ForbiddenRuleFact} {imps : Li
   · rfl
   · simp [hhit] at hb
 
+theorem noForbiddenImportsBool_append {rules : List ForbiddenRuleFact}
+    {xs ys : List ScopedImportFact}
+    (hx : ∀ imp ∈ xs, forbiddenHit rules imp = false)
+    (hy : ∀ imp ∈ ys, forbiddenHit rules imp = false) :
+    ∀ imp ∈ xs ++ ys, forbiddenHit rules imp = false := by
+  intro imp himp
+  rcases List.mem_append.mp himp with h | h
+  · exact hx imp h
+  · exact hy imp h
+
 def policyAllowed (deny allow : List String) (x : String) : Bool :=
   (!matchesAnyGlob deny x) && matchesAnyGlob allow x
 

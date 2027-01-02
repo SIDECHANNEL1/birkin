@@ -8,7 +8,6 @@
 use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use birkin::falsify::run_falsify;
 use birkin::guides::build_readiness_scorecard;
-use birkin::hooks::render_hermes_plugin_init_py;
 use birkin::ledger::{append_receipt, read_receipts, resolve_ledger_path};
 use birkin::pre_tool_guard::evaluate_pre_tool_call;
 use birkin::project_models::load_project_spec;
@@ -361,17 +360,6 @@ proofs:
     assert_eq!(warm.exit_code, EXIT_PASS);
     assert!(warm.cache_hits >= 1, "expected proof cache hit on second run");
     assert!(warm.prelude_cached, "expected prelude cache hit on second run");
-}
-
-#[test]
-fn hermes_plugin_pre_verify_handles_dirty_cwd_and_fail_closed_exceptions() {
-    let rendered = render_hermes_plugin_init_py("/usr/local/bin/birkin");
-    // v0.8.3 invokes the resolved git binary instead of a bare `git` name.
-    assert!(rendered.contains("[git_bin, \"-C\", str(cwd_root), \"status\", \"--porcelain\"]"));
-    assert!(rendered.contains("executable git binary not found"));
-    assert!(rendered.contains("git status failed"));
-    assert!(rendered.contains("git status inspection failed"));
-    assert!(rendered.contains("Birkin pre-complete hook failed"));
 }
 
 #[test]
