@@ -202,7 +202,24 @@ const GOLDEN_BIRKIN_SPEC_THEOREMS: &[&str] = &[
     "BirkinSpec.ClaimGate.gate_accepts_labelled_hypothesis",
     "BirkinSpec.ClaimGate.gate_rejects_uncited_zmk",
     "BirkinSpec.ClaimGate.gate_rejects_uncited_manual",
-    "BirkinSpec.ClaimGate.gate_rejects_clarify_only",];
+    "BirkinSpec.ClaimGate.gate_rejects_clarify_only",
+    "BirkinSpec.ApprovalGate.admit_implies_matching_unconsumed_approval",
+    "BirkinSpec.ApprovalGate.no_admit_without_valid_intent",
+    "BirkinSpec.ApprovalGate.consumption_is_linear_single_approval",
+    "BirkinSpec.ApprovalGate.consumption_decrements_supply_and_bounds_batch",
+    "BirkinSpec.ApprovalGate.intent_nonce_single_use",
+    "BirkinSpec.ApprovalGate.rejected_intent_preserves_prior_work",
+    "BirkinSpec.ApprovalGate.rejected_batch_preserves_prior_work",
+    "BirkinSpec.ApprovalGate.digest_mismatch_never_admits",
+    "BirkinSpec.ApprovalGate.non_user_source_never_admits",
+    "BirkinSpec.ApprovalGate.expired_or_unordered_never_admits",
+    "BirkinSpec.ApprovalGate.revoked_approval_never_admits",
+    "BirkinSpec.ApprovalGate.witness_valid_intent_and_approval_admits",
+    "BirkinSpec.ApprovalGate.witness_missing_and_malformed_reject",
+    "BirkinSpec.ApprovalGate.witness_linear_second_use_rejects",
+    "BirkinSpec.ApprovalGate.witness_rejection_keeps_nonempty_prior_work",
+    "BirkinSpec.ApprovalGate.witness_ttl_revocation_and_source_reject",
+];
 
 fn timing_budget_scale() -> Option<f64> {
     if let Ok(skip) = env::var("BIRKIN_SKIP_TIMING_GUARD") {
@@ -259,7 +276,7 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     for i in 0..chunk_count {
         expected_gen_owned.insert(format!("BirkinProof.repo_no_forbidden_imports_chunk_{i}"));
     }
-    assert_eq!(expected_spec.len(), 264);
+    assert_eq!(expected_spec.len(), 280);
     assert_eq!(GOLDEN_GENERATED_THEOREMS.len(), 11);
     assert_eq!(expected_gen_owned.len(), 11 + chunk_count);
 
@@ -292,8 +309,8 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     assert_eq!(warm_spec_audited, expected_spec);
     assert_eq!(warm_gen_proved, expected_gen_owned);
     assert_eq!(warm_gen_audited, expected_gen_owned);
-    assert_eq!(cold.custom_projects[0]["theorems_audited"], 264);
-    assert_eq!(warm.custom_projects[0]["theorems_audited"], 264);
+    assert_eq!(cold.custom_projects[0]["theorems_audited"], 280);
+    assert_eq!(warm.custom_projects[0]["theorems_audited"], 280);
     assert_eq!(cold.axioms_audited, warm.axioms_audited);
     assert_eq!(cold.files_checked, warm.files_checked);
     assert_eq!(cold.total_import_edges, warm.total_import_edges);

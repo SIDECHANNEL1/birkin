@@ -5,6 +5,10 @@
 //! `lean/BirkinSpec/`. Missing or malformed kernel responses fail closed with an error;
 //! there is no unproved Rust decision fallback.
 
+use crate::approval_models::{
+    ActionIntent, ActionTarget, Approval, ApprovalProducer, DeleteTarget, GatePolicy, GateState,
+    IntentInput,
+};
 pub use crate::lean_kernel_probe::{
     collect_trusted_kernel_candidates, diagnose_kernel_compatibility, resolve_kernel_bin,
     select_compatible_kernel_from, select_compatible_kernel_from_with_timeout,
@@ -373,4 +377,166 @@ pub fn eval_cutover(req: &KernelCutoverRequest) -> Result<KernelVerdict, String>
     });
     let (bin, resp) = invoke_kernel_raw(&payload)?;
     parse_verdict(&bin, &resp)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalKernelVerdict {
+    pub verdict: KernelVerdict,
+    pub decision: String,
+    pub reason: Option<String>,
+    pub next_state: GateState,
+}
+
+fn encode_kernel_target(target: &ActionTarget) -> Value {
+    match target {
+        ActionTarget::Send { recipient, subject, .. } => json!({
+            "kind": "send", "recipient": recipient, "subject": subject,
+        }),
+        ActionTarget::Submit { url, .. } => json!({ "kind": "submit", "url": url }),
+        ActionTarget::Post { url, account } => json!({
+            "kind": "post", "url": url, "account": account,
+        }),
+        ActionTarget::Delete { resource } => {
+            let res = match resource {
+                DeleteTarget::FilePath { path } => json!({ "resource_kind": "file_path", "path": path }),
+                DeleteTarget::RemoteUrl { url } => json!({ "resource_kind": "remote_url", "url": url }),
+                DeleteTarget::Account { account, .. } => json!({ "resource_kind": "account", "account": account }),
+            };
+            json!({ "kind": "delete", "resource": res })
+        }
+        ActionTarget::Purchase { account, amount_minor, currency, item, .. } => json!({
+            "kind": "purchase", "account": account, "amount_minor": amount_minor,
+            "currency": currency, "item": item,
+        }),
+        ActionTarget::Push { remote_url, branch, commit_oid, force } => json!({
+            "kind": "push", "remote_url": remote_url, "branch": branch,
+            "commit_oid": commit_oid, "force": force,
+        }),
+        ActionTarget::Merge { remote_url, source_branch, target_branch, head_oid } => json!({
+            "kind": "merge", "remote_url": remote_url, "source_branch": source_branch,
+            "target_branch": target_branch, "head_oid": head_oid,
+        }),
+    }
+}
+
+fn encode_kernel_intent(i: &ActionIntent) -> Value {
+    json!({
+        "schema_version": i.schema_version,
+        "kind": i.kind.as_str(),
+        "target": encode_kernel_target(&i.target),
+        "payload_digest": i.payload_digest,
+        "intent_digest": i.intent_digest,
+        "turn_id": i.turn_id,
+        "created_at_ms": i.created_at_ms,
+        "nonce": i.nonce,
+        "digests_verified": i.digests_verified,
+    })
+}
+
+fn encode_kernel_intent_input(input: &IntentInput) -> Value {
+    match input {
+        IntentInput::Missing => json!({"status": "missing"}),
+        IntentInput::Malformed(detail) => json!({"status": "malformed", "detail": detail}),
+        IntentInput::Parsed(intent) => json!({"status": "parsed", "intent": encode_kernel_intent(intent)}),
+    }
+}
+
+fn encode_kernel_state(state: &GateState) -> Value {
+    let approvals: Vec<Value> = state.approvals.iter().map(|a| json!({
+        "schema_version": a.schema_version,
+        "approval_id": a.approval_id,
+        "producer": a.producer.as_str(),
+        "intent_digest": a.intent_digest,
+        "turn_id": a.turn_id,
+        "granted_at_ms": a.granted_at_ms,
+        "ttl_ms": a.ttl_ms,
+        "consumed": a.consumed,
+        "revoked": a.revoked,
+    })).collect();
+    json!({
+        "approvals": approvals,
+        "consumed_approval_ids": state.consumed_approval_ids,
+        "consumed_nonces": state.consumed_nonces,
+        "revoked_approval_ids": state.revoked_approval_ids,
+        "revoked_digests": state.revoked_digests,
+    })
+}
+
+fn parse_kernel_gate_state(val: &Value) -> Result<GateState, String> {
+    let obj = val.as_object().ok_or("birkin-kernel next_state must be an object")?;
+    let app_arr = obj.get("approvals").and_then(Value::as_array)
+        .ok_or("birkin-kernel next_state missing approvals array")?;
+    let mut approvals = Vec::with_capacity(app_arr.len());
+    for item in app_arr {
+        let producer = match item.get("producer").and_then(Value::as_str) {
+            Some("user_confirm_action") => ApprovalProducer::UserConfirmAction,
+            Some("agent") => ApprovalProducer::Agent,
+            Some("tool_output") => ApprovalProducer::ToolOutput,
+            Some("document") => ApprovalProducer::Document,
+            other => return Err(format!("invalid kernel approval producer {other:?}")),
+        };
+        approvals.push(Approval {
+            schema_version: item.get("schema_version").and_then(Value::as_u64).ok_or("missing schema_version")? as u32,
+            approval_id: item.get("approval_id").and_then(Value::as_str).ok_or("missing approval_id")?.to_string(),
+            producer,
+            intent_digest: item.get("intent_digest").and_then(Value::as_str).ok_or("missing intent_digest")?.to_string(),
+            turn_id: item.get("turn_id").and_then(Value::as_u64).ok_or("missing turn_id")?,
+            granted_at: String::new(),
+            granted_at_ms: item.get("granted_at_ms").and_then(Value::as_u64).ok_or("missing granted_at_ms")?,
+            ttl_ms: item.get("ttl_ms").and_then(Value::as_u64).ok_or("missing ttl_ms")?,
+            consumed: item.get("consumed").and_then(Value::as_bool).ok_or("missing consumed")?,
+            revoked: item.get("revoked").and_then(Value::as_bool).ok_or("missing revoked")?,
+        });
+    }
+    Ok(GateState {
+        approvals,
+        consumed_approval_ids: parse_str_array(val, "consumed_approval_ids")?,
+        consumed_nonces: parse_str_array(val, "consumed_nonces")?,
+        revoked_approval_ids: parse_str_array(val, "revoked_approval_ids")?,
+        revoked_digests: parse_str_array(val, "revoked_digests")?,
+        superseded_intent_digests: Vec::new(),
+    })
+}
+
+pub fn eval_kernel_approval_admit(
+    policy: &GatePolicy,
+    now_ms: u64,
+    input: &IntentInput,
+    state: &GateState,
+) -> Result<ApprovalKernelVerdict, String> {
+    let payload = json!({
+        "op": "approval_admit",
+        "now_ms": now_ms,
+        "policy": { "max_ttl_ms": policy.max_ttl_ms, "max_intent_age_ms": policy.max_intent_age_ms },
+        "intent_input": encode_kernel_intent_input(input),
+        "state": encode_kernel_state(state),
+    });
+    let (bin, resp) = invoke_kernel_raw(&payload)?;
+    let verdict = parse_verdict(&bin, &resp)?;
+    let decision = resp.get("decision").and_then(Value::as_str).ok_or("missing decision")?.to_string();
+    let reason = resp.get("reason").and_then(Value::as_str).map(ToOwned::to_owned);
+    let next_state = parse_kernel_gate_state(resp.get("next_state").ok_or("missing next_state")?)?;
+    Ok(ApprovalKernelVerdict { verdict, decision, reason, next_state })
+}
+
+pub fn eval_kernel_approval_batch_admit(
+    policy: &GatePolicy,
+    now_ms: u64,
+    inputs: &[IntentInput],
+    state: &GateState,
+) -> Result<ApprovalKernelVerdict, String> {
+    let encoded: Vec<Value> = inputs.iter().map(encode_kernel_intent_input).collect();
+    let payload = json!({
+        "op": "approval_admit",
+        "now_ms": now_ms,
+        "policy": { "max_ttl_ms": policy.max_ttl_ms, "max_intent_age_ms": policy.max_intent_age_ms },
+        "inputs": encoded,
+        "state": encode_kernel_state(state),
+    });
+    let (bin, resp) = invoke_kernel_raw(&payload)?;
+    let verdict = parse_verdict(&bin, &resp)?;
+    let decision = resp.get("decision").and_then(Value::as_str).ok_or("missing decision")?.to_string();
+    let reason = resp.get("reason").and_then(Value::as_str).map(ToOwned::to_owned);
+    let next_state = parse_kernel_gate_state(resp.get("next_state").ok_or("missing next_state")?)?;
+    Ok(ApprovalKernelVerdict { verdict, decision, reason, next_state })
 }
