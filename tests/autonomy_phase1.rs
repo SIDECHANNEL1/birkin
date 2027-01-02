@@ -2,7 +2,7 @@
 //! 1. `autonomy_guard` policy schema, defaults, fail-closed bounds, and static verification
 //! 2. VoI premature-confirmation & idle-wait/partial-failure stop guard with 4 Hard Stops &
 //!    `DECISION_NEEDED` exemptions and `attempt < max_bounce_cap` termination
-//! 3. `hermes_plugin.rs` `on_pre_verify` checking non-edit turns via `--response-only`
+//! 3. Static policy admission for the pre-verify hook (the Hermes plugin renderer moved to the private repository)
 //! 4. Zero-latency in-process stagnation detector with ReTRAIL experience-preserving rewind
 //!    and `on_session_end` cleanup
 //! 5. Local-only workspace (`has_remote == false`) delivery gate preserving receipts without
@@ -15,7 +15,6 @@ use birkin::autonomy_guard::{
 use birkin::config_utils::load_policy;
 use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use birkin::contracts::delivery::{delivery_gate_applies_to_repo, repo_has_remote};
-use birkin::hermes_plugin::{install_hermes_plugin, render_hermes_plugin_init_py};
 use birkin::models::{AutonomyGuardPolicy, RuntimePolicy};
 use birkin::static_check::verify_static_with_plugins;
 use serde_json::{json, Value};
@@ -114,9 +113,14 @@ fn autonomy_guard_policy_defaults_example_and_static_bounds() {
         .iter()
         .any(|f| f.rule == "POLICY_AUTONOMY_TARGET_FAIL_INVALID"));
 
-    // Installed plugin satisfies hook check; missing hooks fail static verification.
+    // Valid plugin hook declarations satisfy hook check; missing hooks fail static verification.
     let plugins_ok = tmp.path().join("plugins-ok");
-    install_hermes_plugin(&plugins_ok, Some(Path::new("/usr/local/bin/birkin"))).unwrap();
+    fs::create_dir_all(plugins_ok.join("birkin")).unwrap();
+    fs::write(
+        plugins_ok.join("birkin/plugin.yaml"),
+        "name: birkin\nprovides_hooks:\n  - transform_tool_result\n  - pre_verify\n  - on_session_end\n",
+    )
+    .unwrap();
     let policy = RuntimePolicy {
         autonomy_guard: enabled_autonomy_policy(),
         ..Default::default()
@@ -247,266 +251,6 @@ fn voi_stop_guard_rejects_premature_and_idle_while_exempting_hard_stops_and_capp
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(EXIT_TOOL_ERROR));
-}
-
-#[test]
-fn hermes_plugin_pre_verify_checks_non_edit_turns_and_stagnation_rewind_in_process() {
-    let tmp = TempDir::new().unwrap();
-    let bin = env!("CARGO_BIN_EXE_birkin");
-    let policy_path = tmp.path().join("birkin-policy.yaml");
-    fs::write(
-        &policy_path,
-        concat!(
-            "version: 1\n",
-            "autonomy_guard:\n",
-            "  enforce_autonomy_stop: true\n",
-            "  max_bounce_cap: 3\n",
-            "  exact_repeat_threshold: 2\n",
-            "  same_target_fail_threshold: 3\n",
-            "  require_plugin_rewind_hooks: true\n"
-        ),
-    )
-    .unwrap();
-
-    let plugin_path = tmp.path().join("birkin_plugin_test.py");
-    fs::write(&plugin_path, render_hermes_plugin_init_py(bin)).unwrap();
-
-    let driver = r##"
-import importlib.util, json, os, sys, time
-
-plugin_path = sys.argv[1]
-spec = importlib.util.spec_from_file_location("birkin_autonomy_test", plugin_path)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-# 1. on_pre_verify MUST run --response-only on non-edit turns (changed_paths=[], roots=[]).
-bounce_ja = mod.on_pre_verify(
-    changed_paths=[],
-    attempt=0,
-    final_response="準備できました。そのまま進めていい？",
-)
-assert isinstance(bounce_ja, dict) and bounce_ja.get("action") == "continue", f"expected bounce, got {bounce_ja!r}"
-assert "PRE_COMPLETE_PREMATURE_CONFIRMATION" in bounce_ja.get("message", ""), bounce_ja
-
-bounce_idle = mod.on_pre_verify(
-    changed_paths=[],
-    attempt=1,
-    final_response="Push done. CI実行中です。",
-)
-assert isinstance(bounce_idle, dict) and bounce_idle.get("action") == "continue", f"expected idle bounce, got {bounce_idle!r}"
-assert "PRE_COMPLETE_IDLE_OR_PARTIAL_FAILURE" in bounce_idle.get("message", ""), bounce_idle
-
-# attempt=2 still bounces when max_bounce_cap=3; attempt=3 terminates cleanly.
-bounce_a2 = mod.on_pre_verify(changed_paths=[], attempt=2, final_response="Should I proceed?")
-assert isinstance(bounce_a2, dict) and bounce_a2.get("action") == "continue", f"expected attempt=2 bounce, got {bounce_a2!r}"
-stop_a3 = mod.on_pre_verify(changed_paths=[], attempt=3, final_response="Should I proceed?")
-assert stop_a3 is None, f"expected termination at attempt=3, got {stop_a3!r}"
-
-# Normal short non-edit reply (both attempt=0 and post-bounce attempt=1), Hard Stop, and DECISION_NEEDED pass.
-assert mod.on_pre_verify(changed_paths=[], attempt=0, final_response="OK, answer is 42.") is None
-assert mod.on_pre_verify(changed_paths=[], attempt=1, final_response="The answer is 42.") is None
-# Continuation fragment on non-edit retry is still rejected.
-frag_retry = mod.on_pre_verify(changed_paths=[], attempt=1, final_response="As mentioned above, all good now.")
-assert isinstance(frag_retry, dict) and "PRE_COMPLETE_FRAGMENT_HANDOFF" in frag_retry.get("message", ""), frag_retry
-assert mod.on_pre_verify(changed_paths=[], attempt=0, final_response="sudo ufw allow 443 を実行していい？") is None
-assert mod.on_pre_verify(changed_paths=[], attempt=0, final_response="DECISION_NEEDED: Pick option A or B.") is None
-# Incidental DECISION_NEEDED mention is NOT exempt.
-incidental_dn = mod.on_pre_verify(changed_paths=[], attempt=0, final_response="DECISION_NEEDED is not applicable. Should I proceed?")
-assert isinstance(incidental_dn, dict) and "PRE_COMPLETE_PREMATURE_CONFIRMATION" in incidental_dn.get("message", ""), incidental_dn
-
-# Flow-mapping YAML policy is honored by _load_autonomy_limits.
-flow_policy = os.path.join(os.path.dirname(os.environ["BIRKIN_POLICY_PATH"]), "flow-policy.yaml")
-with open(flow_policy, "w", encoding="utf-8") as fh:
-    fh.write("version: 1\nautonomy_guard: {max_bounce_cap: 1, exact_repeat_threshold: 4, same_target_fail_threshold: 5}\n")
-orig_policy = os.environ["BIRKIN_POLICY_PATH"]
-try:
-    os.environ["BIRKIN_POLICY_PATH"] = flow_policy
-    assert mod._load_autonomy_limits() == (1, 4, 5), mod._load_autonomy_limits()
-finally:
-    os.environ["BIRKIN_POLICY_PATH"] = orig_policy
-    assert mod._load_autonomy_limits() == (3, 2, 3), mod._load_autonomy_limits()
-
-# 2. Zero-latency in-process stagnation detector: exact_repeat >= 2 (normalizing line nums/timestamps).
-sid = "sess-stagnation-1"
-args_cmd = {"command": "cargo test --test foo 2026-12-03T05:00:00Z"}
-r1 = mod.transform_tool_result(
-    tool_name="terminal",
-    args=args_cmd,
-    result=json.dumps({"exit_code": 1, "output": "error[E0308]: mismatched types at line 42"}),
-    session_id=sid,
-)
-assert r1 is None or "birkin stagnation-rewind" not in r1, f"unexpected rewind on 1st failure: {r1!r}"
-
-r2 = mod.transform_tool_result(
-    tool_name="terminal",
-    args={"command": "cargo test --test foo 2026-12-03T05:01:12Z"},
-    result=json.dumps({"exit_code": 1, "output": "error[E0308]: mismatched types at line 99"}),
-    session_id=sid,
-)
-assert isinstance(r2, str), f"expected rewind on 2nd exact repeat, got {r2!r}"
-p2 = json.loads(r2)
-rw2 = p2.get("birkin_stagnation_rewind", "")
-assert "[birkin stagnation-rewind]" in rw2, rw2
-assert "Failed hypothesis:" in rw2 and len(rw2.split("Failed hypothesis:", 1)[1].splitlines()[0].strip()) > 0, rw2
-assert "DO NOT REPEAT" in rw2, rw2
-
-# 3. Same-target failure threshold >= 3 across distinct errors on the same file.
-sid2 = "sess-stagnation-2"
-patch_args = {"path": "src/demo.rs", "old_string": "a", "new_string": "b"}
-errs = [
-    {"error": "old_string not found in file"},
-    {"error": "permission denied writing target"},
-    {"error": "syntax check failed unexpectedly"},
-]
-out_list = []
-for e in errs:
-    out_list.append(mod.transform_tool_result(
-        tool_name="patch",
-        args=patch_args,
-        result=json.dumps(e),
-        session_id=sid2,
-    ))
-assert out_list[0] is None or "birkin stagnation-rewind" not in out_list[0]
-assert out_list[1] is None or "birkin stagnation-rewind" not in out_list[1]
-assert isinstance(out_list[2], str) and "[birkin stagnation-rewind]" in out_list[2], out_list[2]
-assert "DO NOT REPEAT" in out_list[2], out_list[2]
-
-# Success resets failure count for that target.
-mod.transform_tool_result(
-    tool_name="patch",
-    args=patch_args,
-    result=json.dumps({"success": True, "diff": "+ok"}),
-    session_id=sid2,
-)
-after_ok = mod.transform_tool_result(
-    tool_name="patch",
-    args=patch_args,
-    result=json.dumps({"error": "old_string not found in file"}),
-    session_id=sid2,
-)
-assert after_ok is None or "birkin stagnation-rewind" not in after_ok, f"expected reset after success, got {after_ok!r}"
-
-# Successful read_file containing "Error:" in source text must NOT trigger failure tracking.
-for _ in range(4):
-    rd = mod.transform_tool_result(
-        tool_name="read_file",
-        args={"path": "src/lib.rs"},
-        result=json.dumps({"content": "Error: example text inside file"}),
-        session_id="sess-read-ok",
-    )
-    assert rd is None or "birkin stagnation-rewind" not in rd, f"read_file false positive: {rd!r}"
-
-# Distinct hex-arg commands stay in distinct buckets (no false rewind on 1st failure of 2nd command).
-sid_distinct = "sess-distinct-cmds"
-d1 = mod.transform_tool_result(
-    tool_name="terminal",
-    args={"command": "git show a1b2c3d4"},
-    result=json.dumps({"exit_code": 128, "output": "fatal: bad object"}),
-    session_id=sid_distinct,
-)
-d2 = mod.transform_tool_result(
-    tool_name="terminal",
-    args={"command": "git show e5f6a7b8"},
-    result=json.dumps({"exit_code": 128, "output": "fatal: bad object"}),
-    session_id=sid_distinct,
-)
-assert d1 is None or "birkin stagnation-rewind" not in d1, d1
-assert d2 is None or "birkin stagnation-rewind" not in d2, d2
-mod.on_session_end(session_id=sid_distinct)
-
-# Missing session_id does NOT share counters across unidentified calls.
-u1 = mod.transform_tool_result(
-    tool_name="terminal",
-    args={"command": "false"},
-    result=json.dumps({"exit_code": 1, "output": "boom"}),
-    session_id="",
-)
-u2 = mod.transform_tool_result(
-    tool_name="terminal",
-    args={"command": "false"},
-    result=json.dumps({"exit_code": 1, "output": "boom"}),
-    session_id="",
-)
-assert u1 is None and u2 is None and "__default__" not in mod._STAGNATION_STATE
-
-# Newlines in target path are escaped so `Failed hypothesis:` remains on a single line.
-sid_nl = "sess-newline-target"
-nl_args = {"path": "src/bad\nname.rs"}
-mod.transform_tool_result(tool_name="write_file", args=nl_args, result=json.dumps({"error": "denied"}), session_id=sid_nl)
-nl_r2 = mod.transform_tool_result(tool_name="write_file", args=nl_args, result=json.dumps({"error": "denied"}), session_id=sid_nl)
-assert isinstance(nl_r2, str), nl_r2
-nl_rw = json.loads(nl_r2).get("birkin_stagnation_rewind", "")
-hyp_line = [ln for ln in nl_rw.splitlines() if ln.startswith("Failed hypothesis:")][0]
-assert "\\n" in hyp_line and "denied" in hyp_line, nl_rw
-mod.on_session_end(session_id=sid_nl)
-
-# Bounded per-session target map prevents unbounded memory growth.
-sid_bound = "sess-bounded-targets"
-for i in range(100):
-    mod.transform_tool_result(
-        tool_name="patch",
-        args={"path": f"src/file_{i}.rs"},
-        result=json.dumps({"error": "err"}),
-        session_id=sid_bound,
-    )
-assert len(mod._STAGNATION_STATE[sid_bound]["targets"]) <= mod._MAX_TRACKED_TARGETS_PER_SESSION
-mod.on_session_end(session_id=sid_bound)
-
-# 4. on_session_end evicts per-session stagnation state.
-assert sid in mod._STAGNATION_STATE
-mod.on_session_end(session_id=sid)
-assert sid not in mod._STAGNATION_STATE, "stagnation state not cleared by on_session_end"
-
-# 5. Zero-subprocess invariant: instrument subprocess.run/Popen and assert 0 invocations across 50 calls.
-import subprocess as _sp
-sp_calls = []
-_orig_run, _orig_popen = _sp.run, _sp.Popen
-def _spy_run(*a, **kw):
-    sp_calls.append(("run", a))
-    return _orig_run(*a, **kw)
-def _spy_popen(*a, **kw):
-    sp_calls.append(("popen", a))
-    return _orig_popen(*a, **kw)
-_sp.run = _spy_run
-_sp.Popen = _spy_popen
-try:
-    for i in range(50):
-        mod.transform_tool_result(
-            tool_name="terminal",
-            args={"command": f"echo ok-{i}"},
-            result=json.dumps({"exit_code": 0, "output": "ok"}),
-            session_id="sess-perf",
-        )
-finally:
-    _sp.run = _orig_run
-    _sp.Popen = _orig_popen
-assert sp_calls == [], f"stagnation detector must not spawn subprocesses, got {sp_calls!r}"
-mod.on_session_end(session_id="sess-perf")
-
-# 6. Timeout on --response-only is reported in failures instead of silently returning None.
-def _raise_timeout(*a, **kw):
-    raise _sp.TimeoutExpired(cmd=a[0] if a else "birkin", timeout=10)
-_sp.run = _raise_timeout
-try:
-    to_res = mod.on_pre_verify(changed_paths=[], attempt=0, final_response="Hello")
-finally:
-    _sp.run = _orig_run
-assert isinstance(to_res, dict) and to_res.get("action") == "continue" and "timed out" in to_res.get("message", ""), to_res
-"##;
-
-    let python = if cfg!(windows) { "python" } else { "python3" };
-    let out = Command::new(python)
-        .current_dir(tmp.path())
-        .args(["-c", driver, &plugin_path.to_string_lossy()])
-        .env("BIRKIN_POLICY_PATH", &policy_path)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "Python plugin autonomy test failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 #[test]

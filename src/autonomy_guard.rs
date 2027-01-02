@@ -153,7 +153,7 @@ pub fn check_autonomy_guard_static(
                         "Birkin Hermes plugin autonomy/rewind hooks incomplete: {}.",
                         missing.join(", ")
                     ),
-                    "Run `birkin install-hooks --target hermes` so plugins/birkin/plugin.yaml declares transform_tool_result, pre_verify, and on_session_end."
+                    "Use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) so plugins/birkin/plugin.yaml declares transform_tool_result, pre_verify, and on_session_end."
                         .into(),
                     BTreeMap::from([
                         (

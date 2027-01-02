@@ -69,7 +69,7 @@ fn sync_check_empty_root_exits_drift_and_writes_nothing() {
     assert_eq!(report["bundle_sha256"].as_str().unwrap().len(), 64);
 
     let targets = report["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 11, "expected 2 git + 1 claude + 2 hermes + 6 skills");
+    assert_eq!(targets.len(), 9, "expected 2 git + 1 claude + 6 skills");
     for entry in targets {
         assert_eq!(entry["state"], "missing", "entry={entry}");
         assert!(entry["actual_sha256"].is_null());
@@ -106,7 +106,7 @@ fn sync_apply_is_deterministic_idempotent_and_check_passes() {
     assert_eq!(first["status"], "PASS");
     assert_eq!(first["exit_code"], EXIT_PASS);
     let first_targets = first["targets"].as_array().unwrap();
-    assert_eq!(first_targets.len(), 11);
+    assert_eq!(first_targets.len(), 9);
 
     let mut snapshot: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for entry in first_targets {
@@ -316,8 +316,6 @@ fn unix_sync_symlink_refused_for_leaf_and_parent_dirs() {
     let ledger_dir = tmp.path().join("ledger");
     fs::create_dir_all(target_root.join("git-hooks")).unwrap();
     fs::create_dir_all(target_root.join("claude")).unwrap();
-    fs::create_dir_all(target_root.join("hermes")).unwrap();
-    fs::create_dir_all(target_root.join("internal-real")).unwrap();
     fs::create_dir_all(outside.join("skills-outside")).unwrap();
 
     // 1. Leaf symlink pointing outside target_root.
@@ -334,9 +332,6 @@ fn unix_sync_symlink_refused_for_leaf_and_parent_dirs() {
     // 3. Parent directory symlink pointing outside target_root.
     symlink(outside.join("skills-outside"), target_root.join("skills")).unwrap();
 
-    // 4. Intermediate directory symlink pointing inside target_root.
-    symlink(target_root.join("internal-real"), target_root.join("hermes/plugins")).unwrap();
-
     // --check must exit 4 and mark every single target symlink_refused without reading/writing targets.
     let check = run_sync_json(
         &["sync", "--check", "--target-root", target_root.to_str().unwrap(), "--json", "--no-receipt"],
@@ -344,7 +339,7 @@ fn unix_sync_symlink_refused_for_leaf_and_parent_dirs() {
         &ledger_dir,
         EXIT_DRIFT,
     );
-    assert_eq!(check["targets"].as_array().unwrap().len(), 11);
+    assert_eq!(check["targets"].as_array().unwrap().len(), 9);
     for entry in check["targets"].as_array().unwrap() {
         assert_eq!(entry["state"], "symlink_refused", "entry={entry}");
         assert!(entry["actual_sha256"].is_null());
@@ -366,7 +361,6 @@ fn unix_sync_symlink_refused_for_leaf_and_parent_dirs() {
     assert_eq!(fs::read_to_string(&outside_victim).unwrap(), sentinel);
     assert!(!dangling_dest.exists(), "dangling symlink destination must not be created");
     assert_eq!(fs::read_dir(outside.join("skills-outside")).unwrap().count(), 0);
-    assert_eq!(fs::read_dir(target_root.join("internal-real")).unwrap().count(), 0);
 
     // 5. Symlinked --target-root itself fails closed with EXIT_TOOL_ERROR (5).
     let root_link = tmp.path().join("root-link");
@@ -406,17 +400,19 @@ fn sync_target_filtering_invalid_flags_and_optional_receipt() {
     assert!(!target_root.join("hermes").exists());
     assert!(!target_root.join("skills").exists());
 
-    // 2. Unknown --target -> exit 5.
-    let bad_target = run_sync_json(
-        &[
-            "sync", "--check", "--target-root", target_root.to_str().unwrap(),
-            "--target", "nonexistent", "--json", "--no-receipt",
-        ],
-        tmp.path(),
-        &ledger_dir,
-        EXIT_TOOL_ERROR,
-    );
-    assert_eq!(bad_target["exit_code"], EXIT_TOOL_ERROR);
+    // 2. Removed/unknown --target (e.g. hermes or nonexistent) -> exit 5.
+    for target_name in ["hermes", "nonexistent"] {
+        let bad_target = run_sync_json(
+            &[
+                "sync", "--check", "--target-root", target_root.to_str().unwrap(),
+                "--target", target_name, "--json", "--no-receipt",
+            ],
+            tmp.path(),
+            &ledger_dir,
+            EXIT_TOOL_ERROR,
+        );
+        assert_eq!(bad_target["exit_code"], EXIT_TOOL_ERROR);
+    }
 
     // 3. Neither --check nor --apply -> exit 5.
     let neither = run_sync_json(

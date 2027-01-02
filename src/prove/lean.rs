@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const LEAN_PRELUDE: &str = include_str!("../prove_prelude.lean");
 
 const IMPORT_PRELUDE_HEADER: &str = "import BirkinProofPrelude\nset_option maxRecDepth 65536\nset_option maxHeartbeats 1000000\nnamespace BirkinProof\n";
+const FORBIDDEN_IMPORT_CHUNK_SIZE: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LayerEdgeFact {
@@ -417,14 +418,45 @@ pub fn generate_lean_obligation_with_mode(
             })
             .collect();
         out.push_str(&format!(
-            "\ndef repoForbiddenRules : List ForbiddenRuleFact := [{}]\ndef repoScopedImports : List ScopedImportFact := [{}]\n",
+            "\ndef repoForbiddenRules : List ForbiddenRuleFact := [{}]\n",
             frules.join(", "),
-            imps_lean.join(", "),
         ));
-        out.push_str(
-            "theorem repo_no_forbidden_imports : ∀ imp ∈ repoScopedImports, forbiddenHit repoForbiddenRules imp = false :=\n  noForbiddenImportsBool_sound (by decide)\n",
-        );
-        theorems.push("BirkinProof.repo_no_forbidden_imports".into());
+        if imps_lean.is_empty() {
+            out.push_str("def repoScopedImports : List ScopedImportFact := []\n");
+            out.push_str(
+                "theorem repo_no_forbidden_imports : ∀ imp ∈ repoScopedImports, forbiddenHit repoForbiddenRules imp = false :=\n  noForbiddenImportsBool_sound (by decide)\n",
+            );
+            theorems.push("BirkinProof.repo_no_forbidden_imports".into());
+        } else {
+            let chunks: Vec<&[String]> = imps_lean.chunks(FORBIDDEN_IMPORT_CHUNK_SIZE).collect();
+            for (idx, chunk) in chunks.iter().enumerate() {
+                out.push_str(&format!(
+                    "def repoScopedImports_chunk_{idx} : List ScopedImportFact := [{}]\n",
+                    chunk.join(", "),
+                ));
+                out.push_str(&format!(
+                    "theorem repo_no_forbidden_imports_chunk_{idx} : ∀ imp ∈ repoScopedImports_chunk_{idx}, forbiddenHit repoForbiddenRules imp = false :=\n  noForbiddenImportsBool_sound (by decide)\n",
+                ));
+                theorems.push(format!("BirkinProof.repo_no_forbidden_imports_chunk_{idx}"));
+            }
+            let chunk_defs: Vec<String> = (0..chunks.len())
+                .map(|idx| format!("repoScopedImports_chunk_{idx}"))
+                .collect();
+            out.push_str(&format!(
+                "def repoScopedImports : List ScopedImportFact := {}\n",
+                chunk_defs.join(" ++ "),
+            ));
+            let mut proof = String::from("repo_no_forbidden_imports_chunk_0");
+            for idx in 1..chunks.len() {
+                proof = format!(
+                    "noForbiddenImportsBool_append ({proof}) repo_no_forbidden_imports_chunk_{idx}"
+                );
+            }
+            out.push_str(&format!(
+                "theorem repo_no_forbidden_imports : ∀ imp ∈ repoScopedImports, forbiddenHit repoForbiddenRules imp = false :=\n  {proof}\n",
+            ));
+            theorems.push("BirkinProof.repo_no_forbidden_imports".into());
+        }
     }
 
     let mut state_machine_ids = Vec::new();
@@ -469,4 +501,92 @@ pub fn generate_lean_obligation_with_mode(
         ui_uniformity_proved,
         data_relations_proved,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_forbidden_spec() -> ProjectSpec {
+        serde_yaml::from_str(
+            r#"
+version: 1
+project:
+  name: chunk-test
+  languages: [rust]
+architecture:
+  forbidden_imports:
+    - id: no-http
+      from_globs: ["src/**"]
+      forbid_patterns: ["reqwest*"]
+      message: "no http"
+      remediation: "remove"
+proofs:
+  prove_architecture: true
+"#,
+        )
+        .unwrap()
+    }
+
+    fn make_imps(n: usize) -> Vec<ScopedImportFact> {
+        (0..n)
+            .map(|i| ScopedImportFact {
+                rule_id: "no-http".into(),
+                raw_import: format!("std::imp_{i:04}"),
+                resolved_path: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn forbidden_import_proof_chunks_at_256_boundary() {
+        let spec = minimal_forbidden_spec();
+
+        let empty = generate_lean_obligation_with_mode(&spec, &[], &[], None, None, false).unwrap();
+        assert_eq!(empty.forbidden_imports_proved, 0);
+        assert_eq!(empty.theorems, vec!["BirkinProof.repo_no_forbidden_imports"]);
+        assert!(!empty.source.contains("repo_no_forbidden_imports_chunk_"));
+
+        let exact = generate_lean_obligation_with_mode(
+            &spec,
+            &[],
+            &make_imps(FORBIDDEN_IMPORT_CHUNK_SIZE),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(exact.forbidden_imports_proved, FORBIDDEN_IMPORT_CHUNK_SIZE);
+        assert_eq!(
+            exact.theorems,
+            vec![
+                "BirkinProof.repo_no_forbidden_imports_chunk_0",
+                "BirkinProof.repo_no_forbidden_imports",
+            ]
+        );
+        assert!(!exact.source.contains("noForbiddenImportsBool_append"));
+
+        let spill = generate_lean_obligation_with_mode(
+            &spec,
+            &[],
+            &make_imps(FORBIDDEN_IMPORT_CHUNK_SIZE + 1),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(spill.forbidden_imports_proved, FORBIDDEN_IMPORT_CHUNK_SIZE + 1);
+        assert_eq!(
+            spill.theorems,
+            vec![
+                "BirkinProof.repo_no_forbidden_imports_chunk_0",
+                "BirkinProof.repo_no_forbidden_imports_chunk_1",
+                "BirkinProof.repo_no_forbidden_imports",
+            ]
+        );
+        assert!(spill.source.contains("repoScopedImports_chunk_0 ++ repoScopedImports_chunk_1"));
+        assert!(spill.source.contains(
+            "noForbiddenImportsBool_append (repo_no_forbidden_imports_chunk_0) repo_no_forbidden_imports_chunk_1"
+        ));
+    }
 }

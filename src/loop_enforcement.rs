@@ -589,7 +589,7 @@ pub fn check_loop_enforcement_static(policy: &LoopEnforcementPolicy, plugins_dir
             }
             if !missing.is_empty() {
                 findings.push(policy_finding("POLICY_LOOP_PLUGIN_HOOK_MISSING", format!("Birkin Hermes plugin loop hooks incomplete: {}.", missing.join(", ")),
-                    "Run `birkin install-hooks --target hermes` so plugins/birkin/plugin.yaml declares pre_tool_call, post_tool_call, and pre_verify.".into(),
+                    "Use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) so plugins/birkin/plugin.yaml declares pre_tool_call, post_tool_call, and pre_verify.".into(),
                     BTreeMap::from([("plugin_yaml".into(), json!(plugin_yaml.to_string_lossy().into_owned())), ("missing_hooks".into(), json!(missing))])));
             }
         }

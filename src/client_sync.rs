@@ -1,12 +1,11 @@
 //! Deterministic cross-client thin adapter sync and contract-hash drift detection.
 //!
 //! Layer 4 (`orchestration`): renders version- and hash-stamped adapters for Git, Claude Code,
-//! Hermes, and workflow skill shims, auditing or applying them under an explicit `--target-root`
+//! and workflow skill shims, auditing or applying them under an explicit `--target-root`
 //! while failing closed on symlinks and unmanaged regular files.
 
 use crate::config_utils::sha256_hex;
 use crate::constants::{EXIT_DRIFT, EXIT_PASS, EXIT_STATIC};
-use crate::hooks::{render_hermes_plugin_init_py, render_hermes_plugin_yaml};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -30,14 +29,14 @@ impl SyncMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SyncTarget { Git, Claude, Hermes, Skills }
+pub enum SyncTarget { Git, Claude, Skills }
 
 impl SyncTarget {
-    pub const ALL: [Self; 4] = [Self::Git, Self::Claude, Self::Hermes, Self::Skills];
+    pub const ALL: [Self; 3] = [Self::Git, Self::Claude, Self::Skills];
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Git => "git", Self::Claude => "claude",
-            Self::Hermes => "hermes", Self::Skills => "skills",
+            Self::Skills => "skills",
         }
     }
 }
@@ -105,11 +104,10 @@ pub fn parse_targets(raw: &[String]) -> Result<Vec<SyncTarget>, String> {
             "all" => selected.extend(SyncTarget::ALL),
             "git" => { selected.insert(SyncTarget::Git); }
             "claude" => { selected.insert(SyncTarget::Claude); }
-            "hermes" => { selected.insert(SyncTarget::Hermes); }
             "skills" => { selected.insert(SyncTarget::Skills); }
             other => {
                 return Err(format!(
-                    "Unknown --target '{other}' (expected one of: git, claude, hermes, skills, all)"
+                    "Unknown --target '{other}' (expected one of: git, claude, skills, all)"
                 ));
             }
         }
@@ -198,21 +196,6 @@ fn render_claude_adapter() -> AdapterSpec {
     make_adapter(SyncTarget::Claude, "claude/birkin-hooks.json", false, tmpl_sha, rendered)
 }
 
-fn render_hermes_adapters() -> Vec<AdapterSpec> {
-    let yaml_body = render_hermes_plugin_yaml();
-    let yaml_sha = template_hash(&yaml_body);
-    let yaml_content = format!("{}\n{yaml_body}", stamp_comment(SyncTarget::Hermes, &yaml_sha));
-
-    let py_body = render_hermes_plugin_init_py("birkin");
-    let py_sha = template_hash(&py_body);
-    let py_content = format!("{}\n{py_body}", stamp_comment(SyncTarget::Hermes, &py_sha));
-
-    vec![
-        make_adapter(SyncTarget::Hermes, "hermes/plugins/birkin/plugin.yaml", false, yaml_sha, yaml_content),
-        make_adapter(SyncTarget::Hermes, "hermes/plugins/birkin/__init__.py", false, py_sha, py_content),
-    ]
-}
-
 fn render_skill_adapters() -> Vec<AdapterSpec> {
     const SHIMS: [(&str, &str); 6] = [
         ("plan-verify.sh", "plan verify"),
@@ -244,7 +227,6 @@ pub fn render_adapters(targets: &[SyncTarget]) -> Vec<AdapterSpec> {
                 out.push(render_git_pre_push_adapter());
             }
             SyncTarget::Claude => out.push(render_claude_adapter()),
-            SyncTarget::Hermes => out.extend(render_hermes_adapters()),
             SyncTarget::Skills => out.extend(render_skill_adapters()),
         }
     }

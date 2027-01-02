@@ -2,7 +2,7 @@
 //!
 //! Integrates Birkin into:
 //!   1. Claude Code PostToolUse hooks (JSON stdin -> hookSpecificOutput.additionalContext)
-//!   2. Hermes Agent native plugin (~/.hermes/plugins/birkin/, invoking native birkin binary)
+//!   2. Claude Code hook settings (project-local or global)
 //!   3. Git pre-commit hooks (.git/hooks/pre-commit)
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC};
@@ -386,8 +386,3 @@ pub fn install_claude_hook(settings_path: &Path) -> Result<Value, String> {
         "backup": backup_path,
     }))
 }
-
-pub use crate::hermes_plugin::{
-    install_hermes_plugin, render_hermes_plugin_init_py, render_hermes_plugin_yaml,
-};
-pub use crate::hermes_skill_router::render_hermes_skill_router_py;
