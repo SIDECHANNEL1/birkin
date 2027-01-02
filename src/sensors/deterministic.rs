@@ -336,10 +336,7 @@ fn scan_single_file(
                             &rel, edge.line, &edge.raw, &matching_forbidden,
                             "ARCH_SWIFT_IMPORT_UNRESOLVED", "architecture",
                         )),
-                        Some(dst) if compiled.arch.layer_for_path(dst).is_none() => {
-                            unresolved_swift_dsts.push(dst.to_string());
-                        }
-                        _ => {}
+                        Some(dst) => unresolved_swift_dsts.push(dst.to_string()),
                     }
                 }
             }
@@ -551,7 +548,7 @@ pub fn run_project_sensors_with_cache_mode(
                 findings.extend(pkg.subdivided_target_findings(&compiled.arch, &refs, "ARCH_SWIFT_TARGET_SUBDIVIDED", "architecture"));
             } else {
                 for dst in &partial_dsts {
-                    findings.extend(pkg.subdivided_imported_target_finding(&resolved_root, &compiled.arch, dst, "ARCH_SWIFT_TARGET_SUBDIVIDED", "architecture"));
+                    findings.extend(pkg.subdivided_imported_target_finding(&compiled.arch, dst, "ARCH_SWIFT_TARGET_SUBDIVIDED", "architecture"));
                 }
             }
         }

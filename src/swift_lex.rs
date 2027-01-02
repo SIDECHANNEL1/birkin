@@ -68,7 +68,8 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
     if !prev_ok || next.is_whitespace() || next == '/' || next == '*' {
         return None;
     }
-    let (mut j, mut in_class, mut paren_depth) = (start + 1, false, 0usize);
+    let (mut j, mut class_depth, mut paren_depth, mut prev_unescaped_ws) =
+        (start + 1, 0usize, 0usize, false);
     while j < chars.len() {
         let ch = chars[j];
         if ch == '\n' || ch == '\r' {
@@ -76,28 +77,35 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
         }
         if ch == '\\' {
             if chars.get(j + 1).is_some_and(|&c| c != '\n' && c != '\r') {
+                prev_unescaped_ws = false;
                 j += 2;
                 continue;
             }
             return None;
         }
         if ch == '[' {
-            in_class = true;
+            class_depth += 1;
         } else if ch == ']' {
-            in_class = false;
-        } else if ch == '(' && !in_class {
+            class_depth = class_depth.saturating_sub(1);
+        } else if ch == '(' && class_depth == 0 {
             paren_depth += 1;
-        } else if ch == ')' && !in_class {
+        } else if ch == ')' && class_depth == 0 {
             if paren_depth == 0 {
                 return None;
             }
             paren_depth -= 1;
-        } else if ch == '/' && !in_class {
+        } else if ch == '/' && class_depth == 0 {
             if chars.get(j + 1).is_some_and(|&c| is_ident_cont(c) || c == '/' || c == '*') {
                 return None;
             }
+            if prev_unescaped_ws && chars.get(j + 1).is_some_and(|c| c.is_whitespace()) {
+                prev_unescaped_ws = false;
+                j += 1;
+                continue;
+            }
             return Some(j + 1);
         }
+        prev_unescaped_ws = ch.is_whitespace();
         j += 1;
     }
     None
@@ -275,10 +283,21 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                         });
                     } else if chars.get(after) == Some(&'/') {
                         i = after + 1;
+                        let mut class_depth = 0usize;
                         while i < n {
+                            if chars[i] == '\\' && chars.get(i + 1).is_some_and(|&c| c != '\n' && c != '\r') {
+                                i += 2;
+                                continue;
+                            }
                             if chars[i] == '\n' {
                                 line += 1;
-                            } else if chars[i] == '/'
+                                class_depth = 0;
+                            } else if chars[i] == '[' {
+                                class_depth += 1;
+                            } else if chars[i] == ']' {
+                                class_depth = class_depth.saturating_sub(1);
+                            } else if class_depth == 0
+                                && chars[i] == '/'
                                 && (0..h).all(|k| chars.get(i + 1 + k) == Some(&'#'))
                             {
                                 i += 1 + h;

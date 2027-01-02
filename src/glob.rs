@@ -7,6 +7,15 @@ fn is_literal_glob(pattern: &str) -> bool {
     !pattern.contains(['*', '?', '['])
 }
 
+fn char_class_regex(inner: &str, exclude_slash: bool) -> String {
+    let prefix = if exclude_slash { "/" } else { "" };
+    if let Some(neg) = inner.strip_prefix('!').or_else(|| exclude_slash.then(|| inner.strip_prefix('^')).flatten()) {
+        format!("[^{prefix}{}]", escape_char_class(neg))
+    } else {
+        format!("[{}]", escape_char_class(inner))
+    }
+}
+
 fn fnmatch_to_regex_str(pattern: &str) -> String {
     let mut regex_str = String::from("^");
     let chars: Vec<char> = pattern.chars().collect();
@@ -18,15 +27,7 @@ fn fnmatch_to_regex_str(pattern: &str) -> String {
             '[' => {
                 if let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') {
                     let inner: String = chars[i + 1..i + 1 + end].iter().collect();
-                    if let Some(rest) = inner.strip_prefix('!') {
-                        regex_str.push_str("[^");
-                        regex_str.push_str(&escape_char_class(rest));
-                        regex_str.push(']');
-                    } else {
-                        regex_str.push('[');
-                        regex_str.push_str(&escape_char_class(&inner));
-                        regex_str.push(']');
-                    }
+                    regex_str.push_str(&char_class_regex(&inner, false));
                     i += end + 2;
                     continue;
                 } else {
@@ -58,14 +59,9 @@ fn path_glob_to_regex_str(pat: &str, segment_exact: bool) -> String {
             match ch {
                 '*' => out.push_str("[^/]*"),
                 '?' => out.push_str("[^/]"),
-                '[' if segment_exact => {
+                '[' => {
                     if let Some(end) = pat[i + 1..].find(']') {
-                        let inner = &pat[i + 1..i + 1 + end];
-                        if let Some(neg) = inner.strip_prefix('!') {
-                            out.push_str(&format!("[^/{}]", escape_char_class(neg)));
-                        } else {
-                            out.push_str(&format!("[{}]", escape_char_class(inner)));
-                        }
+                        out.push_str(&char_class_regex(&pat[i + 1..i + 1 + end], true));
                         i += end + 2;
                         continue;
                     }
@@ -164,12 +160,17 @@ pub fn matches_any(rel_posix: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pat| match_glob(rel_posix, pat))
 }
 
+fn is_whole_dir_or_ext_leaf(leaf: &str) -> bool {
+    matches!(leaf, "*" | "**")
+        || leaf.strip_prefix("*.").is_some_and(|ext| !ext.is_empty() && !ext.contains(['*', '?', '[', '.']))
+}
+
 fn derive_dir_pattern(pat: &str) -> Option<String> {
     if pat.is_empty() || is_literal_glob(pat) { return None; }
     let segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
-    if segs.is_empty() || !segs.last()?.contains(['*', '?', '[']) { return None; }
+    if segs.is_empty() || !is_whole_dir_or_ext_leaf(segs.last()?) { return None; }
     let mut end = segs.len() - 1;
-    while end > 0 && matches!(segs[end - 1], "**" | "*") { end -= 1; }
+    while end > 0 && segs[end - 1] == "**" { end -= 1; }
     let last = (end > 0).then(|| segs[end - 1])?;
     if matches!(last, "." | ".." | "*" | "**" | "?") || !last.chars().any(|c| !matches!(c, '*' | '?')) {
         return None;
@@ -234,6 +235,8 @@ fn esc_cc_char(c: char) -> String {
         '[' => "\\[".into(),
         '-' => "\\-".into(),
         '^' => "\\^".into(),
+        '&' => "\\&".into(),
+        '~' => "\\~".into(),
         _ => c.to_string(),
     }
 }
@@ -392,18 +395,12 @@ fn compile_glob_tokens(pat: &str) -> Option<Vec<GlobToken>> {
                 '[' => {
                     if let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') {
                         let inner: String = chars[i + 1..i + 1 + end].iter().collect();
-                        let class_re = if let Some(rest) = inner.strip_prefix('!') {
-                            format!("^[^{}]$", escape_char_class(rest))
-                        } else {
-                            format!("^[{}]$", escape_char_class(&inner))
-                        };
-                        let re = Regex::new(&class_re).ok()?;
+                        let re = Regex::new(&format!("^{}$", char_class_regex(&inner, false))).ok()?;
                         tokens.push(GlobToken::CharClass(re));
                         i += end + 2;
                         continue;
-                    } else {
-                        tokens.push(GlobToken::Literal('['));
                     }
+                    tokens.push(GlobToken::Literal('['));
                 }
                 c => tokens.push(GlobToken::Literal(c)),
             }
@@ -426,6 +423,15 @@ fn compile_glob_tokens(pat: &str) -> Option<Vec<GlobToken>> {
             match ch {
                 '*' => tokens.push(GlobToken::NonSlashSeq),
                 '?' => tokens.push(GlobToken::NonSlashChar),
+                '[' => {
+                    if let Some(end) = pat[i + 1..].find(']') {
+                        let re = Regex::new(&format!("^{}$", char_class_regex(&pat[i + 1..i + 1 + end], true))).ok()?;
+                        tokens.push(GlobToken::CharClass(re));
+                        i += end + 2;
+                        continue;
+                    }
+                    tokens.push(GlobToken::Literal('['));
+                }
                 c => tokens.push(GlobToken::Literal(c)),
             }
             i += ch.len_utf8();
@@ -547,6 +553,9 @@ fn escape_char_class(inner: &str) -> String {
         match ch {
             '\\' => out.push_str("\\\\"),
             ']' => out.push_str("\\]"),
+            '[' => out.push_str("\\["),
+            '&' => out.push_str("\\&"),
+            '~' => out.push_str("\\~"),
             c => out.push(c),
         }
     }

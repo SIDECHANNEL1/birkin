@@ -29,7 +29,9 @@ pub struct SwiftPackageIndex {
     diagnostics: Vec<SwiftManifestDiagnostic>,
     local_dir_names: BTreeMap<String, String>,
     remote_package_names: BTreeSet<String>,
+    local_package_paths: Vec<(String, usize, String)>,
     manifest_dirs: BTreeSet<String>,
+    swift_files: Vec<String>,
 }
 
 fn pattern_matches_module_path(pat: &str, mod_name: &str, mod_c99: &str) -> bool {
@@ -105,6 +107,9 @@ impl SwiftPackageIndex {
         index.manifest_dirs.insert(parsed.manifest_dir);
         index.diagnostics.extend(parsed.diagnostics);
         index.remote_package_names.extend(parsed.remote_package_names);
+        for (line, path) in parsed.local_package_paths {
+            index.local_package_paths.push((manifest_rel.to_string(), line, path));
+        }
         for target in parsed.targets {
             index.push_target(target);
         }
@@ -114,13 +119,20 @@ impl SwiftPackageIndex {
     fn merge(&mut self, other: Self) {
         self.diagnostics.extend(other.diagnostics);
         self.remote_package_names.extend(other.remote_package_names);
+        self.local_package_paths.extend(other.local_package_paths);
         self.manifest_dirs.extend(other.manifest_dirs);
         for target in other.targets {
             self.push_target(target);
         }
     }
 
-    fn resolve_dirs_and_source_roots(&mut self, resolved_root: &Path) {
+    fn resolve_dirs_and_source_roots(&mut self, resolved_root: &Path, known_swift_files: Vec<String>) {
+        for (m_rel, line, local_dir) in self.local_package_paths.clone() {
+            let key = if local_dir == "." { "" } else { local_dir.as_str() };
+            if !self.manifest_dirs.contains(key) {
+                self.diag(&m_rel, line, SwiftManifestDiagKind::UnindexedLocalPackage { package_path: local_dir });
+            }
+        }
         let mut extra_roots = BTreeSet::new();
         for target in &mut self.targets {
             if target.is_remote_binary {
@@ -216,6 +228,29 @@ impl SwiftPackageIndex {
                 }
             }
         }
+        self.swift_files = known_swift_files;
+        if self.swift_files.is_empty() && self.targets.iter().any(|t| t.dir.as_deref() == Some(".")) {
+            self.swift_files = WalkDir::new(resolved_root)
+                .sort_by_file_name()
+                .into_iter()
+                .filter_entry(|e| {
+                    e.depth() == 0 || !e.file_name().to_str().is_some_and(|s| matches!(s, ".git" | ".build" | ".swiftpm" | ".birkin"))
+                })
+                .filter_map(Result::ok)
+                .filter(|e| {
+                    e.file_type().is_file()
+                        && e.path().extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("swift"))
+                        && !e.file_name().to_str().is_some_and(is_swift_manifest_filename)
+                })
+                .filter_map(|e| e.path().strip_prefix(resolved_root).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")))
+                .collect();
+        }
+        for idx in 0..self.targets.len() {
+            if self.targets[idx].dir.as_deref() == Some(".") {
+                let rep = self.swift_files.iter().find(|rel| self.target_index_for_file(rel) == Some(idx)).cloned();
+                self.targets[idx].rep_path = rep;
+            }
+        }
     }
 
     fn record_local_dir(&mut self, dir_name: &str, rel_dir: &str) {
@@ -228,15 +263,17 @@ impl SwiftPackageIndex {
 
     /// Build merged index from pre-collected repository files and probe source directories on disk.
     pub fn from_files(resolved_root: &Path, files: &[PathBuf]) -> Self {
-        let mut manifests: Vec<(String, PathBuf)> = files
-            .iter()
-            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_swift_manifest_filename))
-            .filter_map(|p| {
-                let rel = p.strip_prefix(resolved_root).ok()?;
-                let rel_s = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-                (!rel_s.split('/').any(|s| s == ".build" || s == ".swiftpm")).then_some((rel_s, p.clone()))
-            })
-            .collect();
+        let (mut manifests, mut swift_files) = (Vec::new(), BTreeSet::new());
+        for p in files {
+            let Ok(rel) = p.strip_prefix(resolved_root) else { continue; };
+            let rel_s = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+            if rel_s.split('/').any(|s| s == ".build" || s == ".swiftpm") { continue; }
+            if p.file_name().and_then(|n| n.to_str()).is_some_and(is_swift_manifest_filename) {
+                manifests.push((rel_s, p.clone()));
+            } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("swift")) {
+                swift_files.insert(rel_s);
+            }
+        }
         manifests.sort_by(|a, b| a.0.cmp(&b.0));
         let mut merged = Self::default();
         for (rel, path) in manifests {
@@ -248,7 +285,7 @@ impl SwiftPackageIndex {
                 }
             }
         }
-        merged.resolve_dirs_and_source_roots(resolved_root);
+        merged.resolve_dirs_and_source_roots(resolved_root, swift_files.into_iter().collect());
         merged
     }
 
@@ -277,7 +314,11 @@ impl SwiftPackageIndex {
                 }
             })
             .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file() && e.file_name().to_str().is_some_and(is_swift_manifest_filename))
+            .filter(|e| {
+                e.file_type().is_file()
+                    && (e.file_name().to_str().is_some_and(is_swift_manifest_filename)
+                        || e.path().extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("swift")))
+            })
             .map(|e| e.into_path())
             .collect();
         Self::from_files(&resolved, &files)
@@ -301,7 +342,14 @@ impl SwiftPackageIndex {
     }
 
     pub fn resolve_raw_import(&self, raw: &str) -> Option<String> {
-        self.module_dir(raw.split('.').next()?.trim()).map(str::to_owned)
+        let mod_name = raw.split('.').next()?.trim();
+        let idx = self.by_module.get(mod_name).or_else(|| self.by_module.get(&swift_c99_name(mod_name)))?;
+        let t = self.targets.get(*idx)?;
+        if t.dir.as_deref() == Some(".") {
+            t.rep_path.clone().or_else(|| t.dir.clone())
+        } else {
+            t.dir.clone()
+        }
     }
 
     pub fn targets(&self) -> &[SwiftTarget] {
@@ -342,6 +390,10 @@ impl SwiftPackageIndex {
                         "unrecognized_target_element",
                         format!("SwiftPM target element '{expr}' in {}:{} is not a recognized Target constructor.", d.manifest_rel, d.line),
                     ),
+                    SwiftManifestDiagKind::UnindexedLocalPackage { package_path } => (
+                        "unindexed_local_package",
+                        format!("SwiftPM local `.package(path: \"{package_path}\")` in {}:{} is not indexed (excluded or missing Package.swift).", d.manifest_rel, d.line),
+                    ),
                     SwiftManifestDiagKind::MalformedPackageCall => (
                         "malformed_package_call",
                         format!("SwiftPM manifest {}:{} has a malformed or missing `Package(...)` declaration.", d.manifest_rel, d.line),
@@ -366,19 +418,28 @@ impl SwiftPackageIndex {
     }
 
     fn target_index_for_file(&self, file_rel: &str) -> Option<usize> {
+        if Path::new(file_rel).file_name().and_then(|n| n.to_str()).is_some_and(is_swift_manifest_filename) {
+            return None;
+        }
         self.targets
             .iter()
             .enumerate()
             .filter_map(|(idx, t)| {
                 let d = t.dir.as_deref()?;
-                (file_rel == d || file_rel.strip_prefix(d).is_some_and(|r| r.starts_with('/'))).then_some((d.len(), idx))
+                if !t.explicit_sources.is_empty() {
+                    t.explicit_sources
+                        .iter()
+                        .filter(|s| file_rel == s.as_str() || file_rel.strip_prefix(s.as_str()).is_some_and(|r| r.starts_with('/')))
+                        .map(|s| (s.len().max(1), idx))
+                        .max_by_key(|(len, _)| *len)
+                } else if d == "." {
+                    Some((0usize, idx))
+                } else {
+                    (file_rel == d || file_rel.strip_prefix(d).is_some_and(|r| r.starts_with('/'))).then_some((d.len(), idx))
+                }
             })
             .max_by_key(|(len, _)| *len)
             .map(|(_, idx)| idx)
-    }
-
-    fn target_for_file(&self, file_rel: &str) -> Option<&SwiftTarget> {
-        self.target_index_for_file(file_rel).and_then(|idx| self.targets.get(idx))
     }
 
     /// Detect SwiftPM targets subdivided across multiple layers or whose source files classify to a
@@ -400,7 +461,7 @@ impl SwiftPackageIndex {
         for (idx, files) in by_target {
             let target = &self.targets[idx];
             let Some(dir) = target.dir.as_deref() else { continue; };
-            let root_layer = arch.layer_for_path(dir).map(|l| l.name.as_str());
+            let root_layer = if dir == "." { None } else { arch.layer_for_path(dir).map(|l| l.name.as_str()) };
             let file_layers: BTreeSet<Option<&str>> = files
                 .iter()
                 .map(|rel| arch.layer_for_path(rel).map(|l| l.name.as_str()))
@@ -409,7 +470,8 @@ impl SwiftPackageIndex {
                 continue;
             }
             let single_file_layer = (file_layers.len() == 1).then(|| *file_layers.iter().next().unwrap()).flatten();
-            if file_layers.len() > 1 || single_file_layer != root_layer {
+            let subdivided = if dir == "." { file_layers.len() > 1 } else { file_layers.len() > 1 || single_file_layer != root_layer };
+            if subdivided {
                 let layer_names: Vec<&str> = file_layers.iter().map(|l| l.unwrap_or("<unlayered>")).collect();
                 findings.push(ProjectFinding {
                     rule: rule.to_string(),
@@ -436,36 +498,22 @@ impl SwiftPackageIndex {
         findings
     }
 
-    /// Partial-scan check for a single resolved SwiftPM target directory whose root layer is None.
+    /// Partial-scan check for an imported SwiftPM target path (`dst`), honoring `exclude_globs`.
     pub fn subdivided_imported_target_finding(
         &self,
-        resolved_root: &Path,
         arch: &CompiledArchRules<'_>,
-        target_dir: &str,
+        dst: &str,
         rule: &str,
         category: &str,
     ) -> Option<ProjectFinding> {
-        let dir_abs = resolved_root.join(target_dir);
-        if !dir_abs.is_dir() {
-            return None;
-        }
-        let mut swift_files = Vec::new();
-        for entry in WalkDir::new(&dir_abs)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_str().is_some_and(|s| matches!(s, ".git" | ".build" | ".swiftpm")))
-            .filter_map(Result::ok)
-        {
-            if entry.file_type().is_file() && entry.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("swift")) {
-                if let Ok(rel) = entry.path().strip_prefix(resolved_root) {
-                    swift_files.push(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
-                }
-            }
-        }
-        let refs: Vec<&str> = swift_files.iter().map(String::as_str).collect();
-        self.subdivided_target_findings(arch, &refs, rule, category)
-            .into_iter()
-            .find(|f| f.details.get("target_dir").and_then(|v| v.as_str()) == Some(target_dir))
+        let target_idx = self.target_index_for_file(dst)?;
+        let refs: Vec<&str> = self
+            .swift_files
+            .iter()
+            .filter(|rel| self.target_index_for_file(rel) == Some(target_idx))
+            .map(String::as_str)
+            .collect();
+        self.subdivided_target_findings(arch, &refs, rule, category).into_iter().next()
     }
 
     fn is_remote_dep(&self, dep: &DeclaredDep) -> bool {
@@ -473,6 +521,26 @@ impl SwiftPackageIndex {
             Some(pkg) => self.remote_package_names.contains(pkg),
             None => self.remote_package_names.contains(&dep.name),
         }
+    }
+
+    fn has_missing_declared_dep(&self, file_rel: &str, mod_name: &str, mod_c99: &str) -> bool {
+        let dep_matches = |dep: &DeclaredDep| {
+            (dep.name == mod_name || swift_c99_name(&dep.name) == mod_c99)
+                && !self.is_remote_dep(dep)
+                && self.module_dir(&dep.name).is_none()
+        };
+        if let Some(src_idx) = self.target_index_for_file(file_rel) {
+            let (mut queue, mut seen) = (std::collections::VecDeque::from([src_idx]), BTreeSet::from([src_idx]));
+            while let Some(idx) = queue.pop_front() {
+                for dep in &self.targets[idx].declared_deps {
+                    if dep_matches(dep) { return true; }
+                    if let Some(&dep_idx) = self.by_module.get(&dep.name).or_else(|| self.by_module.get(&swift_c99_name(&dep.name))) {
+                        if seen.insert(dep_idx) { queue.push_back(dep_idx); }
+                    }
+                }
+            }
+        }
+        self.targets.iter().any(|t| t.declared_deps.iter().any(dep_matches))
     }
 
     /// Safety net for unresolved Swift imports (`resolved_path == None`) when architecture rules are active.
@@ -492,13 +560,7 @@ impl SwiftPackageIndex {
             .targets
             .iter()
             .any(|t| !t.is_remote_binary && t.dir.is_none() && (t.name == mod_name || swift_c99_name(&t.name) == mod_c99));
-        let declared_dep_missing = self.target_for_file(file_rel).is_some_and(|src| {
-            src.declared_deps.iter().any(|dep| {
-                (dep.name == mod_name || swift_c99_name(&dep.name) == mod_c99)
-                    && !self.is_remote_dep(dep)
-                    && self.module_dir(&dep.name).is_none()
-            })
-        });
+        let declared_dep_missing = self.has_missing_declared_dep(file_rel, mod_name, &mod_c99);
         let forbidden_match = active_forbidden.iter().any(|(frule, forbid_set)| {
             forbid_set.is_match(raw)
                 || forbid_set.is_match(mod_name)

@@ -30,6 +30,8 @@ pub struct SwiftTarget {
     pub line: usize,
     pub(crate) has_explicit_path: bool,
     pub(crate) is_remote_binary: bool,
+    pub(crate) explicit_sources: Vec<String>,
+    pub(crate) rep_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,7 @@ pub enum SwiftManifestDiagKind {
     DuplicateTargetName { target: String, first_manifest: String, first_dir: String },
     UnresolvedTargetsExpr { ident: String },
     UnrecognizedTargetElement { expr: String },
+    UnindexedLocalPackage { package_path: String },
     MalformedPackageCall,
     UnreadableManifest { reason: String },
 }
@@ -55,6 +58,7 @@ pub(crate) struct ParsedManifest {
     pub targets: Vec<SwiftTarget>,
     pub diagnostics: Vec<SwiftManifestDiagnostic>,
     pub remote_package_names: BTreeSet<String>,
+    pub local_package_paths: Vec<(usize, String)>,
     pub manifest_dir: String,
 }
 
