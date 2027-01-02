@@ -21,7 +21,7 @@ Imports may only point downward; `birkin check` enforces this mechanically, `bir
 3. **utils**: `contracts/cadence.rs`, `config_utils.rs`, `fanout_io.rs`, `fanout_journal.rs`, `fanout_kanban.rs`, `fanout_state.rs`, `fanout_state_lock.rs`, `gate_audit.rs`, `git/`, `contracts/skill_routing.rs`, `sensors/surface.rs`, `sensors/typography.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `lean_kernel_probe.rs`, `ledger.rs`, `prove/` -> `core`, `models`
 4. **engines**: `static_check.rs`, `falsify.rs`, `fanout_cancel.rs`, `fanout_certificate.rs`, `contracts/fanout.rs`, `guides.rs`, `lean_certify.rs`, `contracts/ops.rs`, `project_init.rs`, `sensors/mod.rs`, `sensors/deterministic.rs`, `sensors/semantic.rs`, `verify.rs`, `contracts/plan.rs`, `contracts/scope.rs`, `contracts/authority.rs`, `contracts/stage.rs`, `contracts/delivery.rs`, `contracts/loop_convergence.rs`, `contracts/mod.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
 5. **orchestration**: `client_sync.rs`, `gc.rs`, `steer.rs`, `hooks.rs`, `report.rs` -> `core`, `models`, `utils`, `engines`
-6. **cli**: `cli/`, `cli/falsify.rs`, `cli/project.rs`, `cli/ops.rs`, `cli/workflow.rs`, `cli/workflow_ops.rs`, `cli/workflow_stage.rs`, `cli/workflow_unit.rs`, `cli/workflow_unit_eval.rs`, `lib.rs`, `main.rs` -> lower layers
+6. **cli**: `cli/`, `cli/approval_gate.rs`, `cli/approval_rules.rs`, `cli/approval_surface.rs`, `cli/falsify.rs`, `cli/project.rs`, `cli/ops.rs`, `cli/workflow.rs`, `cli/workflow_ops.rs`, `cli/workflow_stage.rs`, `cli/workflow_unit.rs`, `cli/workflow_unit_eval.rs`, `lib.rs`, `main.rs` -> lower layers
 
 A module directory may hold files in more than one layer (`src/prove/` does); `.birkin/config.yaml` is the source of truth for the per-path layers, and this list names the directory once.
 
@@ -82,4 +82,10 @@ birkin sawyer verify --pack <pack.json> --phase <preflight|staged|post-push>
 birkin review-closure verify <review-state.json> [--plan <plan.json> --task <id>] [--reviewer-identity <id>]
 birkin blocker verify <blocker.json> [--certify]
 birkin cutover verify <cutover.json> [--certify]
+```
+
+Experimental pre-send approval gate (`approval_gate.enabled: false` by default in `.birkin/config.yaml`; automatic pre-send paths are no-ops while off, and explicit CLI runs emit `experimental: true, gate_enabled: false` unless enabled):
+
+```bash
+birkin approval-gate [--spec <config.yaml>] [--audit-log <file>] [--json]
 ```

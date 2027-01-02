@@ -136,6 +136,9 @@ architecture:
     - name: cli
       paths:
         - "src/cli/mod.rs"
+        - "src/cli/approval_gate.rs"
+        - "src/cli/approval_rules.rs"
+        - "src/cli/approval_surface.rs"
         - "src/cli/falsify.rs"
         - "src/cli/hook.rs"
         - "src/cli/loop_cmd.rs"
@@ -573,6 +576,10 @@ fanout:
   direct_delegation_limit: null
   plan_verifier_threshold: null
 
+# Experimental Stage-1 pre-send approval gate (default off until explicit-approval redesign lands).
+approval_gate:
+  enabled: false
+
 proofs:
   timeout_seconds: 120
   require_zero_sorry: true
@@ -877,6 +884,18 @@ proofs:
         - BirkinSpec.ClaimGate.gate_rejects_uncited_zmk
         - BirkinSpec.ClaimGate.gate_rejects_uncited_manual
         - BirkinSpec.ClaimGate.gate_rejects_clarify_only
+        - BirkinSpec.ApprovalGate.action_requires_approval
+        - BirkinSpec.ApprovalGate.approval_source_is_user
+        - BirkinSpec.ApprovalGate.approval_bound_to_payload
+        - BirkinSpec.ApprovalGate.adjacent_confirmation_rejected
+        - BirkinSpec.ApprovalGate.ambiguous_scope_rejected
+        - BirkinSpec.ApprovalGate.rejection_keeps_prior_work
+        - BirkinSpec.ApprovalGate.applyGuarded_dispatch_requires_approval
+        - BirkinSpec.ApprovalGate.single_approval_cannot_admit_two_actions
+        - BirkinSpec.ApprovalGate.approval_must_precede_action
+        - BirkinSpec.ApprovalGate.expired_approval_cannot_admit
+        - BirkinSpec.ApprovalGate.applyGuardedActions_sound
+        - BirkinSpec.ApprovalGate.applyGuardedActions_dispatch_requires_valid_pool
 
 workflow:
   enabled_contracts:

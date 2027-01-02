@@ -202,7 +202,19 @@ const GOLDEN_BIRKIN_SPEC_THEOREMS: &[&str] = &[
     "BirkinSpec.ClaimGate.gate_accepts_labelled_hypothesis",
     "BirkinSpec.ClaimGate.gate_rejects_uncited_zmk",
     "BirkinSpec.ClaimGate.gate_rejects_uncited_manual",
-    "BirkinSpec.ClaimGate.gate_rejects_clarify_only",];
+    "BirkinSpec.ClaimGate.gate_rejects_clarify_only",
+    "BirkinSpec.ApprovalGate.action_requires_approval",
+    "BirkinSpec.ApprovalGate.approval_source_is_user",
+    "BirkinSpec.ApprovalGate.approval_bound_to_payload",
+    "BirkinSpec.ApprovalGate.adjacent_confirmation_rejected",
+    "BirkinSpec.ApprovalGate.ambiguous_scope_rejected",
+    "BirkinSpec.ApprovalGate.rejection_keeps_prior_work",
+    "BirkinSpec.ApprovalGate.applyGuarded_dispatch_requires_approval",
+    "BirkinSpec.ApprovalGate.single_approval_cannot_admit_two_actions",
+    "BirkinSpec.ApprovalGate.approval_must_precede_action",
+    "BirkinSpec.ApprovalGate.expired_approval_cannot_admit",
+    "BirkinSpec.ApprovalGate.applyGuardedActions_sound",
+    "BirkinSpec.ApprovalGate.applyGuardedActions_dispatch_requires_valid_pool",];
 
 fn timing_budget_scale() -> Option<f64> {
     if let Ok(skip) = env::var("BIRKIN_SKIP_TIMING_GUARD") {
@@ -259,7 +271,7 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     for i in 0..chunk_count {
         expected_gen_owned.insert(format!("BirkinProof.repo_no_forbidden_imports_chunk_{i}"));
     }
-    assert_eq!(expected_spec.len(), 264);
+    assert_eq!(expected_spec.len(), 276);
     assert_eq!(GOLDEN_GENERATED_THEOREMS.len(), 11);
     assert_eq!(expected_gen_owned.len(), 11 + chunk_count);
 
@@ -292,8 +304,8 @@ fn fast_prove_matches_golden_theorem_set_and_timing_guard() {
     assert_eq!(warm_spec_audited, expected_spec);
     assert_eq!(warm_gen_proved, expected_gen_owned);
     assert_eq!(warm_gen_audited, expected_gen_owned);
-    assert_eq!(cold.custom_projects[0]["theorems_audited"], 264);
-    assert_eq!(warm.custom_projects[0]["theorems_audited"], 264);
+    assert_eq!(cold.custom_projects[0]["theorems_audited"], 276);
+    assert_eq!(warm.custom_projects[0]["theorems_audited"], 276);
     assert_eq!(cold.axioms_audited, warm.axioms_audited);
     assert_eq!(cold.files_checked, warm.files_checked);
     assert_eq!(cold.total_import_edges, warm.total_import_edges);

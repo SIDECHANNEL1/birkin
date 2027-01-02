@@ -530,3 +530,24 @@ surfaces:
       - BirkinSpec.ClaimGate.gate_rejects_uncited_manual
       - BirkinSpec.ClaimGate.gate_rejects_clarify_only
     last_checked: 2026-12-31
+  - name: ApprovalGate
+    lean_module: BirkinSpec.ApprovalGate
+    rust_counterpart: src/cli/approval_gate.rs
+    status: proven
+    axioms: [propext, Classical.choice, Quot.sound]
+    oracle_diff: tests/approval_gate.rs
+    theorems_audited: 12
+    theorems:
+      - BirkinSpec.ApprovalGate.action_requires_approval
+      - BirkinSpec.ApprovalGate.approval_source_is_user
+      - BirkinSpec.ApprovalGate.approval_bound_to_payload
+      - BirkinSpec.ApprovalGate.adjacent_confirmation_rejected
+      - BirkinSpec.ApprovalGate.ambiguous_scope_rejected
+      - BirkinSpec.ApprovalGate.rejection_keeps_prior_work
+      - BirkinSpec.ApprovalGate.applyGuarded_dispatch_requires_approval
+      - BirkinSpec.ApprovalGate.single_approval_cannot_admit_two_actions
+      - BirkinSpec.ApprovalGate.approval_must_precede_action
+      - BirkinSpec.ApprovalGate.expired_approval_cannot_admit
+      - BirkinSpec.ApprovalGate.applyGuardedActions_sound
+      - BirkinSpec.ApprovalGate.applyGuardedActions_dispatch_requires_valid_pool
+    last_checked: 2027-01-02
