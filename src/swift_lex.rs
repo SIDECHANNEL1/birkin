@@ -2,47 +2,20 @@
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
-    Ident { text: String, backticked: bool },
-    HashIdent(String),
-    StringLiteral(String),
-    InterpolatedString,
-    LParen,
-    RParen,
-    LBracket,
-    RBracket,
-    LBrace,
-    RBrace,
-    Comma,
-    Colon,
-    Semi,
-    Dot,
-    Plus,
-    PlusEq,
-    Eq,
-    At,
-    Newline,
-    LexError(&'static str),
-    Other,
+    Ident { text: String, backticked: bool }, HashIdent(String),
+    StringLiteral(String), InterpolatedString,
+    LParen, RParen, LBracket, RBracket, LBrace, RBrace,
+    Comma, Colon, Semi, Dot, Plus, PlusEq, Eq, At, Newline,
+    LexError(&'static str), Other,
 }
 
 #[derive(Debug, Clone)]
-pub struct Token {
-    pub kind: TokenKind,
-    pub line: usize,
-}
+pub struct Token { pub kind: TokenKind, pub line: usize }
 
 enum LexMode {
     Code,
-    String {
-        multiline: bool,
-        hashes: usize,
-        has_interp: bool,
-        buf: String,
-        start_line: usize,
-    },
-    InterpCode {
-        paren_depth: usize,
-    },
+    String { multiline: bool, hashes: usize, has_interp: bool, buf: String, start_line: usize },
+    InterpCode { paren_depth: usize },
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -58,6 +31,24 @@ fn is_ident_cont(c: char) -> bool {
         )
 }
 
+fn is_division_dot_member(chars: &[char], idx: usize) -> bool {
+    let Some(&c) = chars.get(idx) else { return false; };
+    if !is_ident_start(c) {
+        return false;
+    }
+    let mut end = idx + 1;
+    while chars.get(end).is_some_and(|&ch| is_ident_cont(ch)) {
+        end += 1;
+    }
+    if chars[idx..end] == ['i', 'n', 'i', 't'] {
+        return true;
+    }
+    while matches!(chars.get(end), Some(' ' | '\t')) {
+        end += 1;
+    }
+    chars.get(end) != Some(&'(')
+}
+
 fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
     let prev_ok = start == 0
         || chars[start - 1].is_whitespace()
@@ -71,20 +62,62 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
     }
     let (mut j, mut class_depth, mut paren_depth, mut prev_unescaped_ws, mut quote_count) =
         (start + 1, 0usize, 0usize, false, 0usize);
+    let (mut raw_hashes, mut in_triple_quote) = (0usize, false);
     while j < chars.len() {
         let ch = chars[j];
         if ch == '\n' || ch == '\r' {
             return None;
         }
         if ch == '\\' {
-            if chars.get(j + 1).is_some_and(|&c| c != '\n' && c != '\r') {
+            let closes_raw = raw_hashes > 0
+                && chars.get(j + 1) == Some(&'"')
+                && (0..raw_hashes).all(|k| chars.get(j + 2 + k) == Some(&'#'));
+            if !closes_raw {
+                if chars.get(j + 1).is_some_and(|&c| c != '\n' && c != '\r') {
+                    prev_unescaped_ws = false;
+                    j += 2;
+                    continue;
+                }
+                return None;
+            }
+        }
+        if class_depth == 0
+            && raw_hashes > 0
+            && ch == '"'
+            && (0..raw_hashes).all(|k| chars.get(j + 1 + k) == Some(&'#'))
+        {
+            j += 1 + raw_hashes;
+            raw_hashes = 0;
+            prev_unescaped_ws = false;
+            continue;
+        } else if class_depth == 0
+            && in_triple_quote
+            && ch == '"'
+            && chars.get(j + 1) == Some(&'"')
+            && chars.get(j + 2) == Some(&'"')
+        {
+            in_triple_quote = false;
+            quote_count += 3;
+            j += 3;
+            prev_unescaped_ws = false;
+            continue;
+        } else if class_depth == 0 && raw_hashes == 0 && !in_triple_quote && ch == '#' {
+            let mut h = 0usize;
+            while chars.get(j + h) == Some(&'#') { h += 1; }
+            if chars.get(j + h) == Some(&'"') {
+                raw_hashes = h;
+                j += h + 1;
                 prev_unescaped_ws = false;
-                j += 2;
                 continue;
             }
-            return None;
-        }
-        if ch == '"' && class_depth == 0 {
+        } else if ch == '"' && class_depth == 0 && raw_hashes == 0 && !in_triple_quote {
+            if chars.get(j + 1) == Some(&'"') && chars.get(j + 2) == Some(&'"') {
+                in_triple_quote = true;
+                quote_count += 3;
+                j += 3;
+                prev_unescaped_ws = false;
+                continue;
+            }
             quote_count += 1;
         } else if ch == '[' {
             class_depth += 1;
@@ -107,6 +140,12 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
             if prev_unescaped_ws && chars.get(j + 1).is_some_and(|&c| c == '/' || c == '*') {
                 return None;
             }
+            if chars.get(j + 1).is_some_and(|&c| c == '$' || c == '`')
+                || (chars.get(j + 1) == Some(&'.') && is_division_dot_member(chars, j + 2))
+                || (!prev_unescaped_ws && chars.get(j + 1) == Some(&'*') && quote_count % 2 == 0)
+            {
+                return None;
+            }
             if prev_unescaped_ws && chars.get(j + 1).is_some_and(|c| c.is_whitespace()) {
                 prev_unescaped_ws = false;
                 j += 1;
@@ -114,6 +153,23 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
             }
             if quote_count % 2 == 1
                 && chars[j + 1..].iter().take_while(|&&c| c != '\n' && c != '\r').any(|&c| c == '"')
+            {
+                return None;
+            }
+            if raw_hashes > 0
+                && chars[j + 1..]
+                    .iter()
+                    .take_while(|&&c| c != '\n' && c != '\r')
+                    .enumerate()
+                    .any(|(o, &c)| c == '"' && (0..raw_hashes).all(|k| chars.get(j + 2 + o + k) == Some(&'#')))
+            {
+                return None;
+            }
+            if in_triple_quote
+                && chars[j + 1..]
+                    .windows(3)
+                    .take_while(|w| w[0] != '\n' && w[0] != '\r')
+                    .any(|w| w == ['"', '"', '"'])
             {
                 return None;
             }
@@ -149,9 +205,7 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                 if !*multiline && (chars[i] == '\n' || chars[i] == '\r') {
                     let sl = *start_line;
                     stack.pop();
-                    if matches!(stack.last(), Some(LexMode::Code)) {
-                        tokens.push(Token { kind: TokenKind::InterpolatedString, line: sl });
-                    }
+                    if matches!(stack.last(), Some(LexMode::Code)) { tokens.push(Token { kind: TokenKind::InterpolatedString, line: sl }); }
                     continue;
                 }
                 if chars[i] == '\\' && (0..h).all(|k| chars.get(i + 1 + k) == Some(&'#')) {
@@ -166,50 +220,30 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                         if !*multiline && (esc == '\n' || esc == '\r') {
                             let sl = *start_line;
                             stack.pop();
-                            if matches!(stack.last(), Some(LexMode::Code)) {
-                                tokens.push(Token { kind: TokenKind::InterpolatedString, line: sl });
-                            }
+                            if matches!(stack.last(), Some(LexMode::Code)) { tokens.push(Token { kind: TokenKind::InterpolatedString, line: sl }); }
                             i = after;
                             continue;
                         }
                         match esc {
-                            'n' => buf.push('\n'),
-                            'r' => buf.push('\r'),
-                            't' => buf.push('\t'),
-                            '0' => buf.push('\0'),
+                            'n' => buf.push('\n'), 'r' => buf.push('\r'), 't' => buf.push('\t'), '0' => buf.push('\0'),
                             '\n' => line += 1,
-                            '\r' => {
-                                if chars.get(after + 1) == Some(&'\n') {
-                                    after += 1;
-                                }
-                                line += 1;
-                            }
+                            '\r' => { if chars.get(after + 1) == Some(&'\n') { after += 1; } line += 1; }
                             other => buf.push(other),
                         }
                         i = after + 1;
                         continue;
                     }
                 }
-                if (0..q_len).all(|k| chars.get(i + k) == Some(&'"'))
-                    && (0..h).all(|k| chars.get(i + q_len + k) == Some(&'#'))
-                {
-                    let kind = if *has_interp {
-                        TokenKind::InterpolatedString
-                    } else {
-                        TokenKind::StringLiteral(std::mem::take(buf))
-                    };
+                if (0..q_len).all(|k| chars.get(i + k) == Some(&'"')) && (0..h).all(|k| chars.get(i + q_len + k) == Some(&'#')) {
+                    let kind = if *has_interp { TokenKind::InterpolatedString } else { TokenKind::StringLiteral(std::mem::take(buf)) };
                     let sl = *start_line;
                     i += q_len + h;
                     stack.pop();
-                    if matches!(stack.last(), Some(LexMode::Code)) {
-                        tokens.push(Token { kind, line: sl });
-                    }
+                    if matches!(stack.last(), Some(LexMode::Code)) { tokens.push(Token { kind, line: sl }); }
                     continue;
                 }
                 let ch = chars[i];
-                if ch == '\n' || (*multiline && ch == '\r') {
-                    line += 1;
-                }
+                if ch == '\n' || (*multiline && ch == '\r') { line += 1; }
                 buf.push(ch);
                 i += 1;
             }
@@ -296,16 +330,15 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                             start_line: line,
                         });
                     } else if chars.get(after) == Some(&'/') {
-                        let (start_line, is_multiline_ext) = (line, matches!(chars.get(after + 1), Some('\n' | '\r')));
+                        let mut ws = after + 1;
+                        while matches!(chars.get(ws), Some(' ' | '\t')) { ws += 1; }
+                        let (start_line, is_multiline_ext) = (line, matches!(chars.get(ws), Some('\n' | '\r')));
                         i = after + 1;
                         let (mut class_depth, mut closed) = (0usize, false);
                         while i < n {
                             if chars[i] == '\\' && chars.get(i + 1).is_some_and(|&c| c != '\n' && c != '\r') {
                                 i += 2;
                                 continue;
-                            }
-                            if !is_multiline_ext && (chars[i] == '\n' || chars[i] == '\r') {
-                                break;
                             }
                             if chars[i] == '\n' {
                                 line += 1;
@@ -360,68 +393,29 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                         end += 1;
                     }
                     if end > i + 1 && chars.get(end) == Some(&'`') {
-                        if !in_interp {
-                            tokens.push(Token {
-                                kind: TokenKind::Ident {
-                                    text: chars[i + 1..end].iter().collect(),
-                                    backticked: true,
-                                },
-                                line,
-                            });
-                        }
+                        if !in_interp { tokens.push(Token { kind: TokenKind::Ident { text: chars[i + 1..end].iter().collect(), backticked: true }, line }); }
                         i = end + 1;
                     } else {
-                        if !in_interp {
-                            tokens.push(Token { kind: TokenKind::Other, line });
-                        }
+                        if !in_interp { tokens.push(Token { kind: TokenKind::Other, line }); }
                         i += 1;
                     }
                 } else if is_ident_start(ch) {
                     let mut end = i + 1;
-                    while end < n && is_ident_cont(chars[end]) {
-                        end += 1;
-                    }
-                    if !in_interp {
-                        tokens.push(Token {
-                            kind: TokenKind::Ident {
-                                text: chars[i..end].iter().collect(),
-                                backticked: false,
-                            },
-                            line,
-                        });
-                    }
+                    while end < n && is_ident_cont(chars[end]) { end += 1; }
+                    if !in_interp { tokens.push(Token { kind: TokenKind::Ident { text: chars[i..end].iter().collect(), backticked: false }, line }); }
                     i = end;
                 } else if in_interp {
                     if let Some(LexMode::InterpCode { paren_depth }) = stack.last_mut() {
-                        if ch == '(' {
-                            *paren_depth += 1;
-                        } else if ch == ')' {
-                            *paren_depth -= 1;
-                            if *paren_depth == 0 {
-                                stack.pop();
-                            }
-                        }
+                        if ch == '(' { *paren_depth += 1; } else if ch == ')' { *paren_depth -= 1; if *paren_depth == 0 { stack.pop(); } }
                     }
                     i += 1;
                 } else {
                     let kind = match ch {
-                        '(' => TokenKind::LParen,
-                        ')' => TokenKind::RParen,
-                        '[' => TokenKind::LBracket,
-                        ']' => TokenKind::RBracket,
-                        '{' => TokenKind::LBrace,
-                        '}' => TokenKind::RBrace,
-                        ',' => TokenKind::Comma,
-                        ':' => TokenKind::Colon,
-                        ';' => TokenKind::Semi,
-                        '.' => TokenKind::Dot,
-                        '+' if chars.get(i + 1) == Some(&'=') => {
-                            i += 1;
-                            TokenKind::PlusEq
-                        }
+                        '(' => TokenKind::LParen, ')' => TokenKind::RParen, '[' => TokenKind::LBracket, ']' => TokenKind::RBracket,
+                        '{' => TokenKind::LBrace, '}' => TokenKind::RBrace, ',' => TokenKind::Comma, ':' => TokenKind::Colon,
+                        ';' => TokenKind::Semi, '.' => TokenKind::Dot, '=' => TokenKind::Eq, '@' => TokenKind::At,
+                        '+' if chars.get(i + 1) == Some(&'=') => { i += 1; TokenKind::PlusEq }
                         '+' => TokenKind::Plus,
-                        '=' => TokenKind::Eq,
-                        '@' => TokenKind::At,
                         '\0' => TokenKind::LexError("binary NUL byte in Swift source"),
                         _ => TokenKind::Other,
                     };
@@ -450,21 +444,12 @@ pub fn is_kw(tok: &Token, words: &[&str]) -> bool {
     matches!(&tok.kind, TokenKind::Ident { text, backticked: false } if words.contains(&text.as_str()))
 }
 
-pub fn find_matching(
-    tokens: &[Token],
-    open_idx: usize,
-    open: &TokenKind,
-    close: &TokenKind,
-) -> Option<usize> {
+pub fn find_matching(tokens: &[Token], open_idx: usize, open: &TokenKind, close: &TokenKind) -> Option<usize> {
     let mut depth = 0usize;
     for (idx, tok) in tokens.iter().enumerate().skip(open_idx) {
-        if &tok.kind == open {
-            depth += 1;
-        } else if &tok.kind == close {
+        if &tok.kind == open { depth += 1; } else if &tok.kind == close {
             depth -= 1;
-            if depth == 0 {
-                return Some(idx);
-            }
+            if depth == 0 { return Some(idx); }
         }
     }
     None
@@ -485,25 +470,16 @@ pub fn split_top_level<'a>(tokens: &'a [Token], sep: &TokenKind) -> Vec<&'a [Tok
 }
 
 pub fn parse_labeled_args(tokens: &[Token]) -> Vec<(Option<&str>, &[Token])> {
-    split_top_level(tokens, &TokenKind::Comma)
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .map(|part| {
-            if part.len() >= 2 && part[1].kind == TokenKind::Colon {
-                if let TokenKind::Ident { text, .. } = &part[0].kind {
-                    return (Some(text.as_str()), &part[2..]);
-                }
-            }
-            (None, part)
-        })
-        .collect()
+    split_top_level(tokens, &TokenKind::Comma).into_iter().filter(|p| !p.is_empty()).map(|part| {
+        if part.len() >= 2 && part[1].kind == TokenKind::Colon {
+            if let TokenKind::Ident { text, .. } = &part[0].kind { return (Some(text.as_str()), &part[2..]); }
+        }
+        (None, part)
+    }).collect()
 }
 
 pub fn single_string(tokens: &[Token]) -> Option<&str> {
-    match tokens {
-        [Token { kind: TokenKind::StringLiteral(s), .. }] => Some(s.as_str()),
-        _ => None,
-    }
+    match tokens { [Token { kind: TokenKind::StringLiteral(s), .. }] => Some(s.as_str()), _ => None }
 }
 
 /// Extract unresolved `(line, raw_module_path)` pairs from `.swift` source text.

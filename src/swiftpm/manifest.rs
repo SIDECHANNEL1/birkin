@@ -1,6 +1,6 @@
 //! SwiftPM manifest AST/token parsing for `Package.swift` and `Package@swift-*.swift` (Layer 2: `utils`).
 
-use super::deps::{parse_package_dependencies_expr, parse_target_deps, parse_target_path_list, preview_tokens, ManifestEvalCtx};
+use super::deps::{parse_package_dependencies_expr, parse_target_deps_expr, parse_target_path_list, preview_tokens, ManifestEvalCtx};
 use super::types::{
     manifest_dir_of, normalize_manifest_path, ParsedManifest, SwiftManifestDiagKind,
     SwiftManifestDiagnostic, SwiftTarget, SwiftTargetKind,
@@ -219,7 +219,17 @@ fn parse_target_elem(
     };
     let explicit_sources = parse_target_path_list(manifest_rel, dir.as_deref(), &name, "sources", &args, bindings, diags);
     let excluded_paths = parse_target_path_list(manifest_rel, dir.as_deref(), &name, "exclude", &args, bindings, diags);
-    let declared_deps = args.iter().find(|(l, _)| *l == Some("dependencies")).map(|(_, v)| parse_target_deps(v)).unwrap_or_default();
+    let mut declared_deps = Vec::new();
+    if let Some((_, deps_expr)) = args.iter().find(|(l, _)| *l == Some("dependencies")) {
+        let mut ctx = ManifestEvalCtx {
+            manifest_rel,
+            manifest_dir,
+            bindings,
+            visiting: HashSet::new(),
+            diags,
+        };
+        parse_target_deps_expr(&mut ctx, deps_expr, &mut declared_deps);
+    }
     targets.push(SwiftTarget {
         name,
         dir,
@@ -286,6 +296,46 @@ fn is_subscript_assign(clean: &[Token], idx: usize) -> bool {
             .is_some_and(|t| matches!(t.kind, TokenKind::Eq | TokenKind::PlusEq))
 }
 
+fn is_subscript_mutation(clean: &[Token], idx: usize) -> bool {
+    is_subscript_assign(clean, idx)
+        || (clean.get(idx).is_some_and(|t| t.kind == TokenKind::LBracket)
+            && find_matching(clean, idx, &TokenKind::LBracket, &TokenKind::RBracket)
+                .and_then(|end| clean.get(end + 1))
+                .is_some_and(|t| t.kind == TokenKind::Dot))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_pkg_list_mutation(
+    clean: &[Token],
+    k: usize,
+    op_line: usize,
+    assigned: &mut Option<Vec<Token>>,
+    extra: &mut Vec<Vec<Token>>,
+    manifest_rel: &str,
+    diags: &mut Vec<SwiftManifestDiagnostic>,
+) {
+    if clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::Eq) {
+        let end = rhs_end_idx(clean, k + 4);
+        *assigned = Some(strip_newlines(&clean[k + 4..end]));
+        extra.clear();
+    } else if clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::PlusEq) {
+        let end = rhs_end_idx(clean, k + 4);
+        extra.push(strip_newlines(&clean[k + 4..end]));
+    } else if clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::Dot) && clean.get(k + 5).is_some_and(|t| t.kind == TokenKind::LParen) {
+        if let Some(TokenKind::Ident { text: m, .. }) = clean.get(k + 4).map(|t| &t.kind) {
+            if matches!(m.as_str(), "append" | "insert") {
+                if let Some(close) = find_matching(clean, k + 5, &TokenKind::LParen, &TokenKind::RParen) {
+                    extra.push(wrap_array_elem_expr(&clean[k + 6..close], op_line, m == "insert"));
+                }
+            } else if is_array_mut_method(m) {
+                push_diag(diags, manifest_rel, op_line, SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(&clean[k..]) });
+            }
+        }
+    } else if is_subscript_mutation(clean, k + 3) {
+        push_diag(diags, manifest_rel, op_line, SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(&clean[k..]) });
+    }
+}
+
 fn check_nested_target_mutation(
     clean: &[Token],
     k: usize,
@@ -304,23 +354,23 @@ fn check_nested_target_mutation(
                 && clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::LParen)
         }
         TokenKind::Ident { text, .. } => {
-            let is_targets_dot = clean.get(k + 1).is_some_and(|t| t.kind == TokenKind::Dot)
-                && matches!(clean.get(k + 2).map(|t| &t.kind), Some(TokenKind::Ident { text: f, .. }) if f == "targets")
+            let is_pkg_field_dot = clean.get(k + 1).is_some_and(|t| t.kind == TokenKind::Dot)
+                && matches!(clean.get(k + 2).map(|t| &t.kind), Some(TokenKind::Ident { text: f, .. }) if matches!(f.as_str(), "targets" | "dependencies"))
                 && (clean.get(k + 3).is_some_and(|t| {
                     matches!(t.kind, TokenKind::Eq | TokenKind::PlusEq)
                         || (t.kind == TokenKind::Dot
                             && matches!(clean.get(k + 4).map(|x| &x.kind), Some(TokenKind::Ident { text: a, .. }) if is_array_mut_method(a)))
-                }) || is_subscript_assign(clean, k + 3));
-            let is_bound_or_targets = text == "targets" || bindings.contains_key(text);
+                }) || is_subscript_mutation(clean, k + 3));
+            let is_bound_or_targets = matches!(text.as_str(), "targets" | "dependencies") || bindings.contains_key(text);
             let not_dot = k == 0 || clean[k - 1].kind != TokenKind::Dot;
             let is_var_mut = is_bound_or_targets
                 && not_dot
                 && (clean.get(k + 1).is_some_and(|t| matches!(t.kind, TokenKind::Eq | TokenKind::PlusEq))
-                    || is_subscript_assign(clean, k + 1)
+                    || is_subscript_mutation(clean, k + 1)
                     || (clean.get(k + 1).is_some_and(|t| t.kind == TokenKind::Dot)
                         && matches!(clean.get(k + 2).map(|t| &t.kind), Some(TokenKind::Ident { text: a, .. }) if is_array_mut_method(a))
                         && clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::LParen)));
-            is_targets_dot || is_var_mut
+            is_pkg_field_dot || is_var_mut
         }
         _ => false,
     };
@@ -376,13 +426,17 @@ pub(crate) fn parse_manifest_source(manifest_rel: &str, source: &str) -> ParsedM
         i += 1;
     }
 
-    let (mut bindings, mut pkg_args, mut assigned_targets, mut extra_targets) =
-        (BTreeMap::<String, Vec<Token>>::new(), None, None::<Vec<Token>>, Vec::<Vec<Token>>::new());
+    let (mut bindings, mut pkg_args, mut pkg_var_name) = (BTreeMap::<String, Vec<Token>>::new(), None, None::<String>);
+    let (mut assigned_targets, mut extra_targets) = (None::<Vec<Token>>, Vec::<Vec<Token>>::new());
+    let (mut assigned_pkg_deps, mut extra_pkg_deps) = (None::<Vec<Token>>, Vec::<Vec<Token>>::new());
     let mut diags = Vec::new();
     let (mut p, mut b, mut c, mut k) = (0usize, 0usize, 0usize, 0usize);
     while k < clean.len() {
         if p == 0 && b == 0 && c == 0 && is_kw(&clean[k], &["let", "var"]) {
             if let Some((var_name, eq_idx)) = find_var_decl_eq(&clean, k) {
+                if clean.get(eq_idx + 1).is_some_and(|t| is_kw(t, &["Package"])) && clean.get(eq_idx + 2).is_some_and(|t| t.kind == TokenKind::LParen) {
+                    pkg_var_name = Some(var_name.clone());
+                }
                 let rhs_end = rhs_end_idx(&clean, eq_idx + 1);
                 bindings.insert(var_name.clone(), strip_newlines(&clean[eq_idx + 1..rhs_end]));
                 k = eq_idx + 1;
@@ -396,6 +450,9 @@ pub(crate) fn parse_manifest_source(manifest_rel: &str, source: &str) -> ParsedM
             if let (Some(Token { kind: TokenKind::Ident { text: var_name, .. }, .. }), Some(op)) = (clean.get(k), clean.get(k + 1)) {
                 let at_stmt = k == 0 || matches!(clean[k - 1].kind, TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace);
                 if at_stmt && op.kind == TokenKind::Eq {
+                    if clean.get(k + 2).is_some_and(|t| is_kw(t, &["Package"])) && clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::LParen) {
+                        pkg_var_name = Some(var_name.clone());
+                    }
                     let end = rhs_end_idx(&clean, k + 2);
                     let rhs = strip_newlines(&clean[k + 2..end]);
                     let (expanded, self_ref) = substitute_self_var(&rhs, var_name, bindings.get(var_name).map(Vec::as_slice));
@@ -404,27 +461,14 @@ pub(crate) fn parse_manifest_source(manifest_rel: &str, source: &str) -> ParsedM
                     let end = rhs_end_idx(&clean, k + 2);
                     append_binding(&mut bindings, var_name, op.line, &clean[k + 2..end]);
                 } else if op.kind == TokenKind::Dot && matches!(clean.get(k + 2).map(|t| &t.kind), Some(TokenKind::Ident { text, .. }) if text == "targets") {
-                    if clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::Eq) {
-                        let end = rhs_end_idx(&clean, k + 4);
-                        assigned_targets = Some(strip_newlines(&clean[k + 4..end]));
-                        extra_targets.clear();
-                    } else if clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::PlusEq) {
-                        let end = rhs_end_idx(&clean, k + 4);
-                        extra_targets.push(strip_newlines(&clean[k + 4..end]));
-                    } else if clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::Dot) && clean.get(k + 5).is_some_and(|t| t.kind == TokenKind::LParen) {
-                        if let Some(TokenKind::Ident { text: m, .. }) = clean.get(k + 4).map(|t| &t.kind) {
-                            if matches!(m.as_str(), "append" | "insert") {
-                                if let Some(close) = find_matching(&clean, k + 5, &TokenKind::LParen, &TokenKind::RParen) {
-                                    extra_targets.push(wrap_array_elem_expr(&clean[k + 6..close], op.line, m == "insert"));
-                                }
-                            } else if is_array_mut_method(m) {
-                                push_diag(&mut diags, manifest_rel, op.line, SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(&clean[k..]) });
-                            }
-                        }
-                    } else if is_subscript_assign(&clean, k + 3) {
+                    apply_pkg_list_mutation(&clean, k, op.line, &mut assigned_targets, &mut extra_targets, manifest_rel, &mut diags);
+                } else if op.kind == TokenKind::Dot && matches!(clean.get(k + 2).map(|t| &t.kind), Some(TokenKind::Ident { text, .. }) if text == "dependencies") {
+                    if var_name == "package" || pkg_var_name.as_deref() == Some(var_name.as_str()) {
+                        apply_pkg_list_mutation(&clean, k, op.line, &mut assigned_pkg_deps, &mut extra_pkg_deps, manifest_rel, &mut diags);
+                    } else {
                         push_diag(&mut diags, manifest_rel, op.line, SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(&clean[k..]) });
                     }
-                } else if (var_name == "targets" || bindings.contains_key(var_name)) && is_subscript_assign(&clean, k + 1) {
+                } else if (matches!(var_name.as_str(), "targets" | "dependencies") || bindings.contains_key(var_name)) && is_subscript_mutation(&clean, k + 1) {
                     push_diag(&mut diags, manifest_rel, op.line, SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(&clean[k..]) });
                 } else if op.kind == TokenKind::Dot && clean.get(k + 3).is_some_and(|t| t.kind == TokenKind::LParen) {
                     if let Some(TokenKind::Ident { text: m, .. }) = clean.get(k + 2).map(|t| &t.kind) {
@@ -433,7 +477,7 @@ pub(crate) fn parse_manifest_source(manifest_rel: &str, source: &str) -> ParsedM
                                 let wrapped = wrap_array_elem_expr(&clean[k + 4..close], op.line, m == "insert");
                                 append_binding(&mut bindings, var_name, op.line, &wrapped);
                             }
-                        } else if (var_name == "targets" || bindings.contains_key(var_name)) && is_array_mut_method(m) {
+                        } else if (matches!(var_name.as_str(), "targets" | "dependencies") || bindings.contains_key(var_name)) && is_array_mut_method(m) {
                             push_diag(&mut diags, manifest_rel, op.line, SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(&clean[k..]) });
                         }
                     }
@@ -455,7 +499,8 @@ pub(crate) fn parse_manifest_source(manifest_rel: &str, source: &str) -> ParsedM
     let Some(args_toks) = pkg_args else { return malformed_manifest(manifest_rel, 1, diags, manifest_dir); };
     let labeled = parse_labeled_args(&args_toks);
     let (mut remote_package_names, mut local_package_paths) = (BTreeSet::new(), Vec::new());
-    if let Some((_, deps_expr)) = labeled.iter().find(|(l, _)| *l == Some("dependencies")) {
+    let base_deps = assigned_pkg_deps.as_deref().or_else(|| labeled.iter().find(|(l, _)| *l == Some("dependencies")).map(|(_, v)| *v));
+    if let Some(deps_expr) = base_deps {
         let mut ctx = ManifestEvalCtx {
             manifest_rel,
             manifest_dir: &manifest_dir,
@@ -464,6 +509,16 @@ pub(crate) fn parse_manifest_source(manifest_rel: &str, source: &str) -> ParsedM
             diags: &mut diags,
         };
         parse_package_dependencies_expr(&mut ctx, deps_expr, &mut remote_package_names, &mut local_package_paths);
+    }
+    for extra in extra_pkg_deps {
+        let mut ctx = ManifestEvalCtx {
+            manifest_rel,
+            manifest_dir: &manifest_dir,
+            bindings: &bindings,
+            visiting: HashSet::new(),
+            diags: &mut diags,
+        };
+        parse_package_dependencies_expr(&mut ctx, &extra, &mut remote_package_names, &mut local_package_paths);
     }
     let mut targets = Vec::new();
     let base_targets = assigned_targets.as_deref().or_else(|| labeled.iter().find(|(l, _)| *l == Some("targets")).map(|(_, v)| *v));

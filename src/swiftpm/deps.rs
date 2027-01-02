@@ -33,36 +33,111 @@ pub(crate) fn preview_tokens(tokens: &[Token]) -> String {
     if s.is_empty() { "<expr>".into() } else { s }
 }
 
-pub(crate) fn parse_target_deps(tokens: &[Token]) -> Vec<DeclaredDep> {
-    if tokens.len() < 2 || tokens[0].kind != TokenKind::LBracket || tokens.last().unwrap().kind != TokenKind::RBracket {
-        return Vec::new();
+fn parse_single_target_dep(
+    ctx: &mut ManifestEvalCtx<'_>,
+    item: &[Token],
+    deps_out: &mut Vec<DeclaredDep>,
+) {
+    if item.is_empty() {
+        return;
     }
-    let mut deps = Vec::new();
-    for item in split_top_level(&tokens[1..tokens.len() - 1], &TokenKind::Comma) {
-        if let Some(s) = single_string(item) {
-            deps.push(DeclaredDep { name: s.to_string(), package: None });
-            continue;
+    if let Some(s) = single_string(item) {
+        deps_out.push(DeclaredDep { name: s.to_string(), package: None });
+        return;
+    }
+    if let [Token { kind: TokenKind::Ident { text, .. }, line }] = item {
+        if let Some(bound) = ctx.bindings.get(text) {
+            if ctx.visiting.insert(text.clone()) {
+                parse_single_target_dep(ctx, bound, deps_out);
+                ctx.visiting.remove(text);
+            }
+        } else {
+            ctx.diags.push(SwiftManifestDiagnostic {
+                manifest_rel: ctx.manifest_rel.to_string(),
+                line: *line,
+                kind: SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: text.clone() },
+            });
         }
-        if item.len() >= 4 && item[0].kind == TokenKind::Dot && item[2].kind == TokenKind::LParen {
-            if let TokenKind::Ident { text: kind, .. } = &item[1].kind {
-                if matches!(kind.as_str(), "target" | "byName" | "product") {
-                    if let Some(end) = find_matching(item, 2, &TokenKind::LParen, &TokenKind::RParen) {
-                        let args = parse_labeled_args(&item[3..end]);
-                        let name = args.iter().find(|(l, _)| *l == Some("name")).and_then(|(_, v)| single_string(v));
-                        let package = if kind == "product" {
-                            args.iter().find(|(l, _)| *l == Some("package")).and_then(|(_, v)| single_string(v)).map(str::to_string)
+        return;
+    }
+    let ctor = if item.len() >= 4 && item[0].kind == TokenKind::Dot && item[2].kind == TokenKind::LParen {
+        Some((1usize, 2usize))
+    } else if item.len() >= 6
+        && matches!(&item[0].kind, TokenKind::Ident { text, .. } if text == "Target")
+        && item[1].kind == TokenKind::Dot
+        && matches!(&item[2].kind, TokenKind::Ident { text, .. } if text == "Dependency")
+        && item[3].kind == TokenKind::Dot
+        && item[5].kind == TokenKind::LParen
+    {
+        Some((4usize, 5usize))
+    } else {
+        None
+    };
+    if let Some((ci, oi)) = ctor {
+        if let TokenKind::Ident { text: kind, .. } = &item[ci].kind {
+            if matches!(
+                kind.as_str(),
+                "target" | "byName" | "product" | "targetItem" | "byNameItem" | "productItem"
+            ) {
+                if let Some(end) = find_matching(item, oi, &TokenKind::LParen, &TokenKind::RParen) {
+                    let args = parse_labeled_args(&item[oi + 1..end]);
+                    let name = args.iter().find(|(l, _)| *l == Some("name")).and_then(|(_, v)| single_string(v));
+                    let pkg_arg = args.iter().find(|(l, _)| *l == Some("package")).map(|(_, v)| *v);
+                    let pkg_ok = pkg_arg.is_none_or(|v| single_string(v).is_some());
+                    if let Some(n) = name.filter(|_| pkg_ok) {
+                        let package = if kind.starts_with("product") {
+                            pkg_arg.and_then(single_string).map(str::to_string)
                         } else {
                             None
                         };
-                        if let Some(n) = name {
-                            deps.push(DeclaredDep { name: n.to_string(), package });
-                        }
+                        deps_out.push(DeclaredDep { name: n.to_string(), package });
+                        return;
                     }
                 }
             }
         }
     }
-    deps
+    ctx.diags.push(SwiftManifestDiagnostic {
+        manifest_rel: ctx.manifest_rel.to_string(),
+        line: item[0].line,
+        kind: SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(item) },
+    });
+}
+
+pub(crate) fn parse_target_deps_expr(
+    ctx: &mut ManifestEvalCtx<'_>,
+    expr: &[Token],
+    deps_out: &mut Vec<DeclaredDep>,
+) {
+    for term in split_top_level(expr, &TokenKind::Plus) {
+        if term.is_empty() {
+            continue;
+        }
+        if term.len() >= 2 && term[0].kind == TokenKind::LBracket && term.last().unwrap().kind == TokenKind::RBracket {
+            for item in split_top_level(&term[1..term.len() - 1], &TokenKind::Comma) {
+                parse_single_target_dep(ctx, item, deps_out);
+            }
+        } else if let [Token { kind: TokenKind::Ident { text, .. }, line }] = term {
+            if let Some(bound) = ctx.bindings.get(text) {
+                if ctx.visiting.insert(text.clone()) {
+                    parse_target_deps_expr(ctx, bound, deps_out);
+                    ctx.visiting.remove(text);
+                }
+            } else {
+                ctx.diags.push(SwiftManifestDiagnostic {
+                    manifest_rel: ctx.manifest_rel.to_string(),
+                    line: *line,
+                    kind: SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: text.clone() },
+                });
+            }
+        } else {
+            ctx.diags.push(SwiftManifestDiagnostic {
+                manifest_rel: ctx.manifest_rel.to_string(),
+                line: term[0].line,
+                kind: SwiftManifestDiagKind::UnresolvedTargetsExpr { ident: preview_tokens(term) },
+            });
+        }
+    }
 }
 
 fn parse_single_package_dep(
