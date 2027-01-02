@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-12-14
 
-Birkin is a native Rust verification engine (sub-10ms cold start) backed by a machine-checked Lean 4 formal specification kernel (`BirkinSpec`), serving multi-language repositories (Python, Go, Rust, Lean 4, TypeScript/JavaScript) and fail-closed Hermes Agent runtime verification.
+Birkin is a native Rust verification engine (sub-10ms cold start) backed by a machine-checked Lean 4 formal specification kernel (`BirkinSpec`), serving multi-language repositories (Python, Go, Rust, Lean 4, TypeScript/JavaScript) and fail-closed verification of repository invariants (the Hermes runtime layer lives in SIDECHANNEL1/birkin-sidechannel).
 
 ## Repository Map
 

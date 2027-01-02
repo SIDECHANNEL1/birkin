@@ -2,7 +2,7 @@
 //!
 //! Integrates Birkin into:
 //!   1. Claude Code PostToolUse hooks (JSON stdin -> hookSpecificOutput.additionalContext)
-//!   2. Hermes Agent native plugin (~/.hermes/plugins/birkin/, invoking native birkin binary)
+//!   2. Claude Code hook settings (project-local or global)
 //!   3. Git pre-commit hooks (.git/hooks/pre-commit)
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC};

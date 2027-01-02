@@ -69,7 +69,7 @@ pub fn find_python3_abs() -> PathBuf {
             }
         }
     }
-    panic!("Python 3.9+ executable not found in PATH for rendered Hermes plugin tests");
+    panic!("Python 3.9+ executable not found in PATH for the Python-side admission tests");
 }
 
 #[allow(clippy::too_many_arguments)]

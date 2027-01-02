@@ -209,7 +209,7 @@ fn hook_installers_are_idempotent_and_cli_binary_works() {
     let tmp = init_sample_repo();
     let root = tmp.path();
 
-    // Idempotent git, claude, and hermes hook installation
+    // Idempotent git and claude hook installation
     git(root, &["config", "core.hooksPath", ".git/hooks"]);
     let g1 = install_git_pre_commit_hook(root).unwrap();
     let g2 = install_git_pre_commit_hook(root).unwrap();

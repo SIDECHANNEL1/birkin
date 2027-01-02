@@ -24,7 +24,7 @@ For example, Birkin's own policy keeps HTTP clients out of its static checks. Ad
 
 ```text
 [ERROR] ARCH_FORBIDDEN_IMPORT:no-network-in-static-or-models (src/constants.rs:59): Pure static, schema, and parser modules must stay offline and never import HTTP clients. (found import `ureq`)
-  remediation: Keep network I/O isolated to src/live.rs or src/semantic.rs.
+  remediation: Keep network I/O isolated to src/sensors/semantic.rs.
 ```
 
 ## Use it in your repository
