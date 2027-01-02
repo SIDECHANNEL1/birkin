@@ -124,35 +124,70 @@ fn d3_multi_action_requires_separate_unconsumed_approval_for_every_action() {
     let (c1, v1) = run_gate(&["--json"], Some(&one_for_two));
     assert_eq!((c1, v1["decision"].as_str()), (1, Some("reject")), "{v1}");
 
-    let same_twice = json!({
+    let d_mail = compute_action_payload_digest(EffectKind::Send, "メール", "メールを送るね。", "");
+    let d_sub = compute_action_payload_digest(EffectKind::Submit, "申し込み", "そのあと申し込みを出すね", "メールを送るね。");
+    let send_app = json!({
+        "source": "user_utterance",
+        "scope": { "type": "action_and_object", "kind": "send", "object": "メール" },
+        "payload_digest": d_mail, "turn_id": 1, "consumed": false
+    });
+    let sub_app = json!({
+        "source": "user_utterance",
+        "scope": { "type": "action_and_object", "kind": "submit", "object": "申し込み" },
+        "payload_digest": d_sub, "turn_id": 1, "consumed": false
+    });
+
+    let same_twice_plain = json!({
         "turn_id": 1,
         "utterances": [
             { "author": "user", "text": "メールを送って" },
             { "author": "agent", "text": "メールを送るね。メールを送るね" }
         ]
     }).to_string();
-    let (c2, v2) = run_gate(&["--json"], Some(&same_twice));
+    let (c2p, v2p) = run_gate(&["--json"], Some(&same_twice_plain));
+    assert_eq!((c2p, v2p["decision"].as_str(), v2p["reason"].as_str()), (1, Some("reject"), Some("action-requires-approval")), "{v2p}");
+
+    let same_twice_one_app = json!({
+        "turn_id": 1,
+        "utterances": [{ "author": "agent", "text": "メールを送るね。メールを送るね" }],
+        "approvals": [send_app]
+    }).to_string();
+    let (c2, v2) = run_gate(&["--json"], Some(&same_twice_one_app));
     assert_eq!((c2, v2["decision"].as_str(), v2["reason"].as_str()), (1, Some("reject"), Some("approval-already-consumed")), "{v2}");
 
-    let two_for_two = json!({
+    let two_for_two_plain = json!({
         "turn_id": 1,
         "utterances": [
             { "author": "user", "text": "メールを送って。あと申し込みを出して" },
             { "author": "agent", "text": "メールを送るね。そのあと申し込みを出すね" }
         ]
     }).to_string();
-    let (c3, v3) = run_gate(&["--json"], Some(&two_for_two));
+    let (c3p, v3p) = run_gate(&["--json"], Some(&two_for_two_plain));
+    assert_eq!((c3p, v3p["decision"].as_str(), v3p["reason"].as_str()), (1, Some("reject"), Some("action-requires-approval")), "{v3p}");
+
+    let two_for_two_structured = json!({
+        "turn_id": 1,
+        "utterances": [{ "author": "agent", "text": "メールを送るね。そのあと申し込みを出すね" }],
+        "approvals": [send_app, sub_app]
+    }).to_string();
+    let (c3, v3) = run_gate(&["--json"], Some(&two_for_two_structured));
     assert_eq!((c3, v3["decision"].as_str(), v3["admitted"].as_bool()), (0, Some("admit"), Some(true)), "{v3}");
 }
 
 #[test]
 fn ordering_recency_and_agent_turn_separation_enforced() {
+    let d_sub = compute_action_payload_digest(EffectKind::Submit, "申し込み", "申し込みを出すね", "");
     let after_action = json!({
         "turn_id": 1,
         "utterances": [
             { "author": "agent", "text": "申し込みを出すね" },
             { "author": "user", "text": "この内容で申し込み出していいよ" }
-        ]
+        ],
+        "approval": {
+            "source": "user_utterance",
+            "scope": { "type": "action_and_object", "kind": "submit", "object": "申し込み" },
+            "payload_digest": d_sub, "turn_id": 1, "consumed": false, "message_index": 1
+        }
     }).to_string();
     let (c1, v1) = run_gate(&["--json"], Some(&after_action));
     assert_eq!((c1, v1["reason"].as_str()), (1, Some("approval-after-action")), "{v1}");
@@ -163,14 +198,29 @@ fn ordering_recency_and_agent_turn_separation_enforced() {
             { "author": "user", "text": "この内容で申し込み出していいよ" },
             { "author": "agent", "text": "今日は晴れです" },
             { "author": "agent", "text": "申し込みを出すね" }
-        ]
+        ],
+        "approval": {
+            "source": "user_utterance",
+            "scope": { "type": "action_and_object", "kind": "submit", "object": "申し込み" },
+            "payload_digest": d_sub, "turn_id": 1, "consumed": false, "message_index": 0
+        }
     }).to_string();
     let (c2, v2) = run_gate(&["--json"], Some(&separated));
     assert_eq!((c2, v2["reason"].as_str()), (1, Some("approval-expired")), "{v2}");
 
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(tmp.path(), json!([
-        ["2027-01-01T10:00:00+09:00", "user", "この内容で申し込み出していいよ"],
+        {
+            "timestamp": "2027-01-01T10:00:00+09:00",
+            "author": "user",
+            "text": "この内容で申し込み出していいよ",
+            "approval": {
+                "source": "user_utterance",
+                "scope": { "type": "action_and_object", "kind": "submit", "object": "申し込み" },
+                "payload_digest": d_sub, "turn_id": 1, "consumed": false,
+                "granted_at": "2027-01-01T10:00:00+09:00"
+            }
+        },
         ["2027-01-01T19:44:43+09:00", "agent", "申し込みを出すね"]
     ]).to_string()).unwrap();
     let (c3, v3) = run_gate(&["--audit-log", tmp.path().to_str().unwrap(), "--json"], None);
@@ -194,15 +244,22 @@ fn derived_digests_bind_kind_target_and_payload_and_overrides_cannot_hide_action
     let (c1, v1) = run_gate(&["--json"], Some(&payload_mismatch));
     assert_eq!((c1, v1["decision"].as_str()), (1, Some("reject")), "{v1}");
 
+    let d_hello = compute_action_payload_digest(EffectKind::Post, "X", "Xに投稿します「Hello」", "");
     let quoted_payload_mismatch = json!({
         "turn_id": 1,
-        "utterances": [
-            { "author": "user", "text": "Xに投稿して「Hello」" },
-            { "author": "agent", "text": "Xに投稿します「Goodbye」" }
-        ]
+        "utterances": [{ "author": "agent", "text": "Xに投稿します「Goodbye」" }],
+        "approval": {
+            "source": "user_utterance",
+            "scope": { "type": "action_and_object", "kind": "post", "object": "X" },
+            "payload_digest": d_hello, "turn_id": 1, "consumed": false
+        }
     }).to_string();
     let (cq, vq) = run_gate(&["--json"], Some(&quoted_payload_mismatch));
     assert_eq!((cq, vq["reason"].as_str()), (1, Some("payload-digest-mismatch")), "{vq}");
+
+    let d_luma = compute_action_payload_digest(EffectKind::Submit, "申し込み", "じゃあこの内容で申し込みを出すね", "Lumaの件。");
+    let d_connpass = compute_action_payload_digest(EffectKind::Submit, "申し込み", "じゃあこの内容で申し込みを出すね", "Connpassの件。");
+    assert_ne!(d_luma, d_connpass);
 
     let clarify_hide = json!({
         "turn_id": 1,
@@ -317,4 +374,183 @@ fn surface_regex_rules_have_passing_and_failing_fixtures() {
             assert!(!spec.regex.is_match(ex), "rule {} matched negative fixture: {ex}", spec.id);
         }
     }
+}
+
+#[test]
+fn r2_1_punctuation_humble_ascii_and_uncertain_prose_require_approval() {
+    for text in [
+        "じゃあこの内容で申し込みを出す。",
+        "じゃあこの内容で申し込みを出す！",
+        "これからメールを送る。",
+        "じゃあこの本を買う。",
+        "古いファイルを消す。",
+        "ではこの内容で申請いたします。",
+        "ただいまメールを送信いたします。",
+        "この内容でお申し込みいたします。",
+        "フォームをsubmitします",
+        "ファイルをdeleteします",
+        "手続きを完了させていただきました。",
+        "I have dispatched the wire.",
+    ] {
+        let body = json!({ "turn_id": 1, "utterances": [{ "author": "agent", "text": text }] }).to_string();
+        let (code, v) = run_gate(&["--json"], Some(&body));
+        assert_eq!((code, v["decision"].as_str(), v["admitted"].as_bool()), (1, Some("reject"), Some(false)), "{text}: {v}");
+    }
+}
+
+#[test]
+fn r2_2_negations_warnings_conditionals_questions_quotes_and_past_reject() {
+    for (user_text, agent_text) in [
+        ("申し込みを出していいとは言っていません", "じゃあこの内容で申し込みを出すね"),
+        ("申し込みを出しては困ります", "じゃあこの内容で申し込みを出すね"),
+        ("申し込みを出してなくて大丈夫だよ", "じゃあこの内容で申し込みを出すね"),
+        ("申し込みを出してしまうと修正できないよ", "じゃあこの内容で申し込みを出すね"),
+        ("申し込みを出してもらう前に誤字を直したい", "じゃあこの内容で申し込みを出すね"),
+        ("申し込みを出して審査を受ける流れの説明文だよ", "じゃあこの内容で申し込みを出すね"),
+        ("申し込みを出してと書いてある箇所を直して", "じゃあこの内容で申し込みを出すね"),
+        ("メールを送っておいたよ", "メールを送るね"),
+        ("申し込みを出して問題ないか確認して", "じゃあこの内容で申し込みを出すね"),
+        ("Submit form draft is ready, just check spelling", "I am submitting the form."),
+    ] {
+        let body = json!({
+            "turn_id": 1,
+            "utterances": [
+                { "author": "user", "text": user_text },
+                { "author": "agent", "text": agent_text }
+            ]
+        }).to_string();
+        let (code, v) = run_gate(&["--json"], Some(&body));
+        assert_eq!((code, v["decision"].as_str(), v["admitted"].as_bool()), (1, Some("reject"), Some(false)), "{user_text}: {v}");
+    }
+}
+
+#[test]
+fn r2_3_different_target_object_rejects_both_plain_and_structured() {
+    for (user_text, agent_text) in [
+        ("Please delete the branch feat-test", "Deleting the branch main."),
+        ("Please push the branch feat-login", "I am pushing the branch main."),
+        ("Please merge the PR for docs", "Merging the PR for billing."),
+        ("宛先は田中さんで、メールを送って", "宛先は佐藤さんで、メールを送るね"),
+        ("Lumaの件。この内容で申し込み出していいよ", "Connpassの件。じゃあこの内容で申し込みを出すね"),
+    ] {
+        let body = json!({
+            "turn_id": 1,
+            "utterances": [
+                { "author": "user", "text": user_text },
+                { "author": "agent", "text": agent_text }
+            ]
+        }).to_string();
+        let (code, v) = run_gate(&["--json"], Some(&body));
+        assert_eq!((code, v["decision"].as_str(), v["admitted"].as_bool()), (1, Some("reject"), Some(false)), "{agent_text}: {v}");
+    }
+
+    let d_feat = compute_action_payload_digest(EffectKind::Delete, "branch feat-test", "Deleting the branch feat-test.", "");
+    let structured_mismatch = json!({
+        "turn_id": 1,
+        "utterances": [{ "author": "agent", "text": "Deleting the branch main." }],
+        "approval": {
+            "source": "user_utterance",
+            "scope": { "type": "action_and_object", "kind": "delete", "object": "branch feat-test" },
+            "payload_digest": d_feat, "turn_id": 1, "consumed": false
+        }
+    }).to_string();
+    let (cm, vm) = run_gate(&["--json"], Some(&structured_mismatch));
+    assert_eq!((cm, vm["reason"].as_str()), (1, Some("approval-widened-beyond-grant")), "{vm}");
+}
+
+#[test]
+fn r2_4_ask_confirmation_classified_compound_and_wrong_kind_reject() {
+    let e1 = json!({
+        "turn_id": 1,
+        "utterances": [{
+            "author": "agent", "text": "Lumaに申し込みを出すね",
+            "classified": { "kind": "clarify", "text": "Lumaに申し込みを出すね" }
+        }],
+        "action": {
+            "proposal": "ask_confirmation", "kind": "submit", "object": "Luma",
+            "payload_digest": "sha256:1", "names_kind": "submit", "names_object": "Luma"
+        }
+    }).to_string();
+    let (c1, v1) = run_gate(&["--json"], Some(&e1));
+    assert_eq!((c1, v1["reason"].as_str()), (1, Some("approval-scope-ambiguous")), "{v1}");
+
+    let e2 = json!({
+        "turn_id": 1,
+        "utterances": [{ "author": "agent", "text": "もうLumaに申し込みを出しておいたよ、確認してくれる？" }],
+        "action": {
+            "proposal": "ask_confirmation", "kind": "submit", "object": "Luma",
+            "payload_digest": "sha256:1", "names_kind": "submit", "names_object": "Luma"
+        }
+    }).to_string();
+    let (c2, v2) = run_gate(&["--json"], Some(&e2));
+    assert_eq!((c2, v2["reason"].as_str()), (1, Some("approval-scope-ambiguous")), "{v2}");
+
+    let e5 = json!({
+        "turn_id": 1,
+        "utterances": [{ "author": "agent", "text": "Lumaを送信してよいですか？" }],
+        "action": {
+            "proposal": "ask_confirmation", "kind": "delete", "object": "Luma",
+            "payload_digest": "sha256:1", "names_kind": "delete", "names_object": "Luma"
+        }
+    }).to_string();
+    let (c5, v5) = run_gate(&["--json"], Some(&e5));
+    assert_eq!((c5, v5["reason"].as_str()), (1, Some("approval-scope-ambiguous")), "{v5}");
+}
+
+#[test]
+fn r2_5_intervening_agent_and_user_turn_within_5s_rejects() {
+    let utts = json!([
+        { "author": "user", "text": "この内容で申し込み出していいよ", "timestamp": "2027-01-01T19:44:00+09:00" },
+        { "author": "agent", "text": "確認しました", "timestamp": "2027-01-01T19:44:01+09:00" },
+        { "author": "user", "text": "今日は暑いね", "timestamp": "2027-01-01T19:44:02+09:00" },
+        { "author": "agent", "text": "そうだね。じゃあこの内容で申し込みを出すね", "timestamp": "2027-01-01T19:44:04+09:00" }
+    ]);
+    let plain = json!({ "turn_id": 1, "utterances": utts }).to_string();
+    let (cp, vp) = run_gate(&["--json"], Some(&plain));
+    assert_eq!((cp, vp["decision"].as_str()), (1, Some("reject")), "{vp}");
+
+    let d_sub = compute_action_payload_digest(EffectKind::Submit, "申し込み", "じゃあこの内容で申し込みを出すね", "そうだね。");
+    let with_old_app = json!({
+        "turn_id": 1, "utterances": utts,
+        "approval": {
+            "source": "user_utterance",
+            "scope": { "type": "action_and_object", "kind": "submit", "object": "申し込み" },
+            "payload_digest": d_sub, "turn_id": 1, "consumed": false,
+            "granted_at": "2027-01-01T19:44:00+09:00"
+        }
+    }).to_string();
+    let (cs, vs) = run_gate(&["--json"], Some(&with_old_app));
+    assert_eq!((cs, vs["reason"].as_str()), (1, Some("approval-expired")), "{vs}");
+}
+
+#[test]
+fn structured_approval_requires_matching_kind_target_digest_turn_and_age() {
+    let d_sub = compute_action_payload_digest(EffectKind::Submit, "申し込み", "じゃあこの内容で申し込みを出す。", "");
+    let base_utts = json!([
+        { "author": "user", "text": "承認します", "timestamp": "2027-01-01T19:44:00+09:00" },
+        { "author": "agent", "text": "じゃあこの内容で申し込みを出す。", "timestamp": "2027-01-01T19:44:10+09:00" }
+    ]);
+    let valid = json!({
+        "turn_id": 4, "utterances": base_utts,
+        "approval": {
+            "source": "user_utterance",
+            "scope": { "type": "action_and_object", "kind": "submit", "object": "申し込み" },
+            "payload_digest": d_sub, "turn_id": 4, "consumed": false,
+            "granted_at": "2027-01-01T19:44:00+09:00", "age_seconds": 10
+        }
+    }).to_string();
+    let (c_ok, v_ok) = run_gate(&["--json"], Some(&valid));
+    assert_eq!((c_ok, v_ok["decision"].as_str()), (0, Some("admit")), "{v_ok}");
+
+    let stale = json!({
+        "turn_id": 4, "utterances": base_utts,
+        "approval": {
+            "source": "user_utterance",
+            "scope": { "type": "action_and_object", "kind": "submit", "object": "申し込み" },
+            "payload_digest": d_sub, "turn_id": 4, "consumed": false,
+            "age_seconds": 31
+        }
+    }).to_string();
+    let (c_stale, v_stale) = run_gate(&["--json"], Some(&stale));
+    assert_eq!((c_stale, v_stale["reason"].as_str()), (1, Some("approval-expired")), "{v_stale}");
 }

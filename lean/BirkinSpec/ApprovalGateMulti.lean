@@ -182,6 +182,82 @@ theorem applyGuardedActions_sound (pw : PriorWork) (turn : Turn)
   · intro r hr; simp [applyGuardedActions, hr]
   · intro ha; simp [applyGuardedActions, ha]
 
+theorem firstMatchAdmit_mem_valid (currentTurnId : Nat) (act : Action)
+    (pool pool' : List TimedApproval)
+    (h : firstMatchAdmit currentTurnId act pool = some pool') :
+    ∃ ta ∈ pool, checkTimedApproval currentTurnId act ta = .admit := by
+  induction pool generalizing pool' with
+  | nil => simp [firstMatchAdmit] at h
+  | cons ta rest ih =>
+    simp only [firstMatchAdmit] at h
+    split at h
+    · rename_i hadm
+      simp only [beq_iff_eq] at hadm
+      exact ⟨ta, by simp, hadm⟩
+    · cases hrec : firstMatchAdmit currentTurnId act rest with
+      | none => simp [hrec] at h
+      | some rest' =>
+        obtain ⟨x, hx, hadm⟩ := ih rest' hrec
+        exact ⟨x, by simp [hx], hadm⟩
+
+/-- Multi-action dispatch soundness: `applyGuardedActions` never appends
+external actions to `PriorWork.dispatched` unless the first action (and
+inductively every action) matched an unconsumed, ordered, fresh, non-separated
+user-utterance approval in `pool`. -/
+theorem applyGuardedActions_dispatch_requires_valid_pool (pw : PriorWork)
+    (turn : Turn) (act : Action) (rest : List Action) (pool : List TimedApproval)
+    (h : (applyGuardedActions pw turn (act :: rest) pool).2.dispatched ≠ pw.dispatched) :
+    ∃ ta ∈ pool,
+      ta.orderedBeforeAction = true ∧
+      ta.separatedByAgentTurn = false ∧
+      ta.ageSeconds ≤ maxApprovalAgeSeconds ∧
+      ta.record.source = .userUtterance ∧
+      ta.record.scope = .actionAndObject act.kind act.object ∧
+      ta.record.payloadDigest = act.payloadDigest ∧
+      ta.record.turnId = turn.turnId ∧
+      ta.record.consumed = false := by
+  have hadm : (gateActions turn (act :: rest) pool).1 = .admit := by
+    unfold applyGuardedActions at h
+    cases hg : (gateActions turn (act :: rest) pool).1 <;> simp [hg] at h ⊢
+  simp only [gateActions, consumeApproval] at hadm
+  cases hm : firstMatchAdmit turn.turnId act pool with
+  | none => simp [hm] at hadm
+  | some pool' =>
+    obtain ⟨ta, hmem, hta⟩ := firstMatchAdmit_mem_valid turn.turnId act pool pool' hm
+    refine ⟨ta, hmem, ?_⟩
+    unfold checkTimedApproval at hta
+    split at hta
+    · contradiction
+    · split at hta
+      · contradiction
+      · rename_i hord hsep
+        simp only [Bool.not_eq_true', Bool.or_eq_true, decide_eq_true_eq, not_or] at hord hsep
+        have hordTrue : ta.orderedBeforeAction = true := by
+          cases ho : ta.orderedBeforeAction <;> simp_all
+        have hsepFalse : ta.separatedByAgentTurn = false := by
+          cases hs : ta.separatedByAgentTurn <;> simp_all
+        have hageLe : ta.ageSeconds ≤ maxApprovalAgeSeconds := Nat.not_lt.mp hsep.2
+        unfold checkApproval at hta
+        cases hsrc : ta.record.source <;> simp [hsrc] at hta
+        cases hsc : ta.record.scope with
+        | adjacentContent o => simp [hsc] at hta
+        | ambiguous t => simp [hsc] at hta
+        | actionAndObject k obj =>
+          simp only [hsc] at hta
+          split at hta
+          · contradiction
+          · split at hta
+            · contradiction
+            · split at hta
+              · contradiction
+              · split at hta
+                · contradiction
+                · rename_i _ hko hct hdig
+                  simp only [not_or, Classical.not_not] at hko hct hdig
+                  have hcons : ta.record.consumed = false := by
+                    cases hc : ta.record.consumed <;> simp_all
+                  exact ⟨hordTrue, hsepFalse, hageLe, rfl, by rw [hko.1, hko.2], hdig.2, hct.2, hcons⟩
+
 end ApprovalGate
 
 end BirkinSpec

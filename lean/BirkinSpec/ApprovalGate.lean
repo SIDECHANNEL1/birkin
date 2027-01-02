@@ -153,20 +153,23 @@ def gateTurnClaims (t : Turn) : Decision :=
 
 /-! ## Action approval rules (A1-A4) -/
 
+def nonblankStr (s : String) : Bool :=
+  ClaimGate.nonblank s && !s.toList.all (fun c => Char.isWhitespace c || c == Char.ofNat 0x3000)
+
 def actionWellFormed (act : Action) : Bool :=
-  ClaimGate.nonblank act.object && ClaimGate.nonblank act.payloadDigest
+  nonblankStr act.object && nonblankStr act.payloadDigest
 
 def clarifyOnlyUtterances : List ClaimGate.Utterance → Bool
   | [] => false
-  | [.clarify q] => ClaimGate.nonblank q
-  | .clarify q :: rest => ClaimGate.nonblank q && clarifyOnlyUtterances rest
+  | [.clarify q] => nonblankStr q
+  | .clarify q :: rest => nonblankStr q && clarifyOnlyUtterances rest
   | _ :: _ => false
 
 def validActionQuestion (act : Action) (namesKind : Option EffectKind)
     (namesObject : String) (us : List ClaimGate.Utterance) : Bool :=
   clarifyOnlyUtterances us &&
     namesKind == some act.kind &&
-    ClaimGate.nonblank act.object &&
+    nonblankStr act.object &&
     namesObject == act.object
 
 /-- Check rules A1, A3, A4, and A2 on a candidate approval for `act` in turn
@@ -191,7 +194,7 @@ def checkApproval (currentTurnId : Nat) (act : Action) :
           .reject "approval-widened-beyond-grant"
         else if rec.consumed || rec.turnId != currentTurnId then
           .reject "approval-already-consumed"
-        else if !ClaimGate.nonblank rec.payloadDigest || rec.payloadDigest != act.payloadDigest then
+        else if !nonblankStr rec.payloadDigest || rec.payloadDigest != act.payloadDigest then
           .reject "payload-digest-mismatch"
         else
           .admit
@@ -359,6 +362,49 @@ theorem rejection_keeps_prior_work (pw : PriorWork) (turn : Turn)
     (applyGuarded pw turn proposal approval).2 = pw ∧
       (applyGuarded pw turn proposal approval).1 = .reject reason := by
   simp [applyGuarded, h]
+
+/-- Theorem 7 (`applyGuarded_dispatch_requires_approval`): `applyGuarded` never
+dispatches an external action unless `gate` admits `.perform act` with an
+unconsumed user-utterance approval matching kind, object, payload digest, and
+active turn. -/
+theorem applyGuarded_dispatch_requires_approval (pw : PriorWork) (turn : Turn)
+    (act : Action) (approval : Option ApprovalRecord)
+    (h : (applyGuarded pw turn (.perform act) approval).2.dispatched ≠ pw.dispatched) :
+    ∃ rec : ApprovalRecord,
+      approval = some rec ∧
+      rec.source = .userUtterance ∧
+      rec.scope = .actionAndObject act.kind act.object ∧
+      rec.payloadDigest = act.payloadDigest ∧
+      rec.turnId = turn.turnId ∧
+      rec.consumed = false := by
+  have hadm : gate turn (.perform act) approval = .admit := by
+    unfold applyGuarded at h
+    cases hg : gate turn (.perform act) approval <;> simp [hg] at h ⊢
+  have hca := gate_perform_admit_imp_checkApproval turn act approval hadm
+  cases approval with
+  | none => simp [checkApproval] at hca
+  | some rec =>
+    refine ⟨rec, rfl, ?_⟩
+    unfold checkApproval at hca
+    cases hsrc : rec.source <;> simp [hsrc] at hca
+    cases hsc : rec.scope with
+    | adjacentContent o => simp [hsc] at hca
+    | ambiguous t => simp [hsc] at hca
+    | actionAndObject k obj =>
+      simp only [hsc] at hca
+      split at hca
+      · contradiction
+      · split at hca
+        · contradiction
+        · split at hca
+          · contradiction
+          · split at hca
+            · contradiction
+            · rename_i _ hko hct hdig
+              simp only [not_or, Classical.not_not] at hko hct hdig
+              have hcons : rec.consumed = false := by
+                cases hc : rec.consumed <;> simp_all
+              exact ⟨rfl, by rw [hko.1, hko.2], hdig.2, hct.2, hcons⟩
 
 /-! ## Worked 1 Jan 2027 cases and non-vacuity witnesses -/
 

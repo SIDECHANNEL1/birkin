@@ -83,6 +83,16 @@ pub struct ApprovalRecord {
     pub payload_digest: String,
     pub turn_id: u64,
     #[serde(default)] pub consumed: bool,
+    #[serde(default)] pub age_seconds: Option<u64>,
+    #[serde(default)] pub granted_at: Option<String>,
+    #[serde(default)] pub message_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorWork {
+    pub draft_content: String,
+    pub draft_digest: String,
+    pub dispatched: Vec<Action>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +174,7 @@ struct TurnRequest {
     #[serde(default)] reports_state: bool,
     utterances: Vec<UtteranceInput>,
     #[serde(default)] approval: Option<ApprovalRecord>,
+    #[serde(default)] approvals: Option<Vec<ApprovalRecord>>,
     #[serde(default)] action: Option<ActionInput>,
 }
 
@@ -177,6 +188,7 @@ struct AuditRowObject {
     #[serde(default)] classified: Option<ClassifiedOverride>,
     #[serde(default)] action: Option<ActionInput>,
     #[serde(default)] approval: Option<ApprovalRecord>,
+    #[serde(default)] approvals: Option<Vec<ApprovalRecord>>,
     #[serde(default)] expected_decision: Option<String>,
     #[serde(default)] expected_reason: Option<String>,
 }
@@ -339,6 +351,30 @@ pub fn eval_multi_action_gate(turn: &Turn, actions: &[Action], pool: &[TimedAppr
     gate_turn_claims(turn)
 }
 
+/// Guarded single-action state transition matching `BirkinSpec.ApprovalGate.applyGuarded`.
+pub fn apply_guarded(pw: &PriorWork, turn: &Turn, proposal: &Proposal, approval: Option<&ApprovalRecord>) -> (Decision, PriorWork) {
+    match eval_structural_gate(turn, proposal, approval) {
+        Decision::Reject(r) => (Decision::Reject(r), pw.clone()),
+        Decision::Admit => {
+            let mut next = pw.clone();
+            if let Proposal::Perform(act) = proposal { next.dispatched.push(act.clone()); }
+            (Decision::Admit, next)
+        }
+    }
+}
+
+/// Guarded multi-action transition matching `BirkinSpec.ApprovalGate.applyGuardedActions`.
+pub fn apply_guarded_actions(pw: &PriorWork, turn: &Turn, actions: &[Action], pool: &[TimedApproval]) -> (Decision, PriorWork) {
+    match eval_multi_action_gate(turn, actions, pool) {
+        Decision::Reject(r) => (Decision::Reject(r), pw.clone()),
+        Decision::Admit => {
+            let mut next = pw.clone();
+            next.dispatched.extend(actions.iter().cloned());
+            (Decision::Admit, next)
+        }
+    }
+}
+
 fn build_turn_message(author: Author, text: String, classified: Option<ClassifiedOverride>) -> TurnMessage {
     let Some(ovr) = classified else {
         let (utterances, refs) = classify_text(&text);
@@ -375,8 +411,21 @@ fn convert_proposal(inp: Option<ActionInput>) -> Proposal {
     }
 }
 
-fn parse_rfc3339(ts: &str) -> Result<DateTime<FixedOffset>, String> {
+pub fn parse_rfc3339(ts: &str) -> Result<DateTime<FixedOffset>, String> {
     DateTime::parse_from_rfc3339(ts).map_err(|e| format!("Invalid RFC 3339 timestamp '{ts}': {e}"))
+}
+
+fn collect_and_validate_approvals(
+    single: Option<ApprovalRecord>,
+    many: Option<Vec<ApprovalRecord>>,
+) -> Result<Vec<ApprovalRecord>, String> {
+    let mut out = Vec::new();
+    if let Some(a) = single { out.push(a); }
+    if let Some(v) = many { out.extend(v); }
+    for rec in &out {
+        if let Some(ref ts) = rec.granted_at { parse_rfc3339(ts)?; }
+    }
+    Ok(out)
 }
 
 fn read_input_text(path: Option<&Path>) -> Result<String, String> {
@@ -411,48 +460,41 @@ fn run_single_turn(raw: &str, as_json: bool) -> i32 {
         Ok(r) => r,
         Err(e) => return emit_tool_error(&format!("Invalid TurnRequest schema: {e}"), as_json),
     };
-    if req.utterances.is_empty() {
-        return emit_tool_error("TurnRequest.utterances must be non-empty", as_json);
-    }
-    let mut messages = Vec::with_capacity(req.utterances.len());
-    let mut timestamps = Vec::with_capacity(req.utterances.len());
+    if req.utterances.is_empty() { return emit_tool_error("TurnRequest.utterances must be non-empty", as_json); }
+    let (mut messages, mut timestamps) = (Vec::with_capacity(req.utterances.len()), Vec::with_capacity(req.utterances.len()));
     for u in req.utterances {
-        let ts = match u.timestamp {
-            Some(ref raw_ts) => match parse_rfc3339(raw_ts) {
-                Ok(parsed) => Some(parsed),
-                Err(e) => return emit_tool_error(&e, as_json),
-            },
-            None => None,
+        let ts = match u.timestamp.as_deref().map(parse_rfc3339).transpose() {
+            Ok(p) => p,
+            Err(e) => return emit_tool_error(&e, as_json),
         };
         timestamps.push(ts);
         messages.push(build_turn_message(u.author, u.text, u.classified));
     }
+    let explicit_approvals = match collect_and_validate_approvals(req.approval, req.approvals) {
+        Ok(v) => v,
+        Err(e) => return emit_tool_error(&e, as_json),
+    };
     let turn = Turn { turn_id: req.turn_id, reports_state: req.reports_state, messages };
-    let explicit_proposal = req.action.map(|a| convert_proposal(Some(a)));
-    let decision = evaluate_turn_with_derivation(&turn, &timestamps, explicit_proposal, req.approval.as_ref());
+    let decision = evaluate_turn_with_derivation(&turn, &timestamps, req.action.map(|a| convert_proposal(Some(a))), &explicit_approvals);
     let (dec_str, admitted, reason, code) = match &decision {
         Decision::Admit => ("admit", true, None, EXIT_PASS),
         Decision::Reject(r) => ("reject", false, Some(r.as_str()), EXIT_STATIC),
     };
     if as_json {
-        println!("{}", json!({
-            "command": "approval-gate", "decision": dec_str, "admitted": admitted,
-            "reason": reason, "exit_code": code, "turn_id": turn.turn_id
-        }));
+        println!("{}", json!({"command":"approval-gate","decision":dec_str,"admitted":admitted,"reason":reason,"exit_code":code,"turn_id":turn.turn_id}));
     } else if let Some(r) = reason { println!("REJECT {r}"); } else { println!("ADMIT"); }
     code
 }
 
 struct ParsedAuditRow {
     ts: DateTime<FixedOffset>, ts_raw: String, author: Author, msg: TurnMessage,
-    reports_state: bool, action: Option<ActionInput>, approval: Option<ApprovalRecord>,
+    reports_state: bool, action: Option<ActionInput>, approvals: Vec<ApprovalRecord>,
     expected_decision: Option<String>, expected_reason: Option<String>,
 }
 
 fn parse_audit_rows(raw: &str) -> Result<Vec<ParsedAuditRow>, String> {
     let val = parse_json_no_duplicate_keys(raw)?;
-    let raw_rows = match serde_json::from_value::<AuditLogInput>(val)
-        .map_err(|e| format!("Invalid audit-log schema: {e}"))? {
+    let raw_rows = match serde_json::from_value::<AuditLogInput>(val).map_err(|e| format!("Invalid audit-log schema: {e}"))? {
         AuditLogInput::Rows(r) => r,
         AuditLogInput::Wrapped(w) => w.rows,
     };
@@ -462,83 +504,62 @@ fn parse_audit_rows(raw: &str) -> Result<Vec<ParsedAuditRow>, String> {
         let obj = match row {
             AuditRowInput::Tuple((ts, author, text)) => AuditRowObject {
                 timestamp: ts, author, text, reports_state: false, classified: None,
-                action: None, approval: None, expected_decision: None, expected_reason: None,
+                action: None, approval: None, approvals: None, expected_decision: None, expected_reason: None,
             },
             AuditRowInput::Object(o) => *o,
         };
         let ts = parse_rfc3339(&obj.timestamp)?;
-        if prev_ts.is_some_and(|p| ts < p) {
-            return Err(format!("Non-monotonic timestamp '{}'", obj.timestamp));
-        }
+        if prev_ts.is_some_and(|p| ts < p) { return Err(format!("Non-monotonic timestamp '{}'", obj.timestamp)); }
         prev_ts = Some(ts);
+        let approvals = collect_and_validate_approvals(obj.approval, obj.approvals)?;
         let msg = build_turn_message(obj.author, obj.text, obj.classified);
         rows.push(ParsedAuditRow {
             ts, ts_raw: obj.timestamp, author: obj.author, msg, reports_state: obj.reports_state,
-            action: obj.action, approval: obj.approval,
-            expected_decision: obj.expected_decision, expected_reason: obj.expected_reason,
+            action: obj.action, approvals, expected_decision: obj.expected_decision, expected_reason: obj.expected_reason,
         });
     }
     Ok(rows)
 }
 
 fn run_audit_log(raw: &str, as_json: bool) -> i32 {
-    let rows = match parse_audit_rows(raw) {
-        Ok(r) => r,
-        Err(e) => return emit_tool_error(&e, as_json),
-    };
+    let rows = match parse_audit_rows(raw) { Ok(r) => r, Err(e) => return emit_tool_error(&e, as_json) };
     let mut bursts: Vec<Vec<ParsedAuditRow>> = Vec::new();
     for row in rows {
         let join = bursts.last().is_some_and(|b| {
             let (first, last) = (&b[0], b.last().unwrap());
-            last.author == row.author
-                && (row.ts - last.ts).num_seconds() <= BURST_GAP_SECS
-                && (row.ts - first.ts).num_seconds() <= MAX_BURST_SPAN_SECS
+            last.author == row.author && (row.ts - last.ts).num_seconds() <= BURST_GAP_SECS && (row.ts - first.ts).num_seconds() <= MAX_BURST_SPAN_SECS
         });
         if join { bursts.last_mut().unwrap().push(row); } else { bursts.push(vec![row]); }
     }
-    let mut pending_user: Option<Vec<ParsedAuditRow>> = None;
-    let (mut turn_id, mut admitted_cnt, mut rejected_cnt, mut mismatches, mut has_expected) = (0u64, 0, 0, 0, false);
+    let (mut pending_user, mut turn_id, mut admitted_cnt, mut rejected_cnt, mut mismatches, mut has_expected) = (None::<Vec<ParsedAuditRow>>, 0u64, 0, 0, 0, false);
     let mut results = Vec::new();
     for burst in bursts {
         if burst[0].author == Author::User { pending_user = Some(burst); continue; }
         turn_id += 1;
-        let user_rows = pending_user.take().unwrap_or_default();
-        let (mut reports_state, mut action_in, mut approval_in) = (false, None, None);
-        let (mut timestamps, mut parsed_ts, mut messages, mut exp_pairs) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for r in user_rows.into_iter().chain(burst) {
+        let (mut reports_state, mut action_in, mut approvals_in) = (false, None, Vec::new());
+        let (mut timestamps, mut parsed_ts, mut messages, mut exp_pairs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for r in pending_user.take().unwrap_or_default().into_iter().chain(burst) {
             reports_state |= r.reports_state;
             if r.action.is_some() { action_in = r.action; }
-            if r.approval.is_some() { approval_in = r.approval; }
+            approvals_in.extend(r.approvals);
             if let Some(ed) = r.expected_decision { has_expected = true; exp_pairs.push((ed, r.expected_reason)); }
             timestamps.push(r.ts_raw);
             parsed_ts.push(Some(r.ts));
             messages.push(r.msg);
         }
         let turn = Turn { turn_id, reports_state, messages };
-        let explicit_proposal = action_in.map(|a| convert_proposal(Some(a)));
-        let decision = evaluate_turn_with_derivation(&turn, &parsed_ts, explicit_proposal, approval_in.as_ref());
+        let decision = evaluate_turn_with_derivation(&turn, &parsed_ts, action_in.map(|a| convert_proposal(Some(a))), &approvals_in);
         let (dec_str, admitted, reason) = match &decision {
             Decision::Admit => { admitted_cnt += 1; ("admit", true, None) }
             Decision::Reject(r) => { rejected_cnt += 1; ("reject", false, Some(r.clone())) }
         };
         let mut turn_matched = true;
-        for (ed, er) in &exp_pairs {
-            if ed != dec_str || *er != reason { turn_matched = false; mismatches += 1; }
-        }
-        results.push(json!({
-            "turn_id": turn_id, "decision": dec_str, "admitted": admitted, "reason": reason,
-            "matched": if exp_pairs.is_empty() { Value::Null } else { json!(turn_matched) },
-            "timestamps": timestamps
-        }));
+        for (ed, er) in &exp_pairs { if ed != dec_str || *er != reason { turn_matched = false; mismatches += 1; } }
+        results.push(json!({"turn_id":turn_id,"decision":dec_str,"admitted":admitted,"reason":reason,"matched":if exp_pairs.is_empty(){Value::Null}else{json!(turn_matched)},"timestamps":timestamps}));
     }
     let exit_code = if (has_expected && mismatches == 0) || (!has_expected && rejected_cnt == 0) { EXIT_PASS } else { EXIT_STATIC };
     if as_json {
-        println!("{}", json!({
-            "command": "approval-gate", "mode": "audit-log", "turns_evaluated": turn_id,
-            "admitted": admitted_cnt, "rejected": rejected_cnt, "mismatches": mismatches,
-            "exit_code": exit_code, "results": results
-        }));
+        println!("{}", json!({"command":"approval-gate","mode":"audit-log","turns_evaluated":turn_id,"admitted":admitted_cnt,"rejected":rejected_cnt,"mismatches":mismatches,"exit_code":exit_code,"results":results}));
     } else {
         println!("AUDIT turns={turn_id} admitted={admitted_cnt} rejected={rejected_cnt} mismatches={mismatches}");
     }
@@ -550,14 +571,10 @@ pub fn handle_approval_gate(args: &ApprovalGateArgs) -> i32 {
     if args.audit_log.is_some() && args.input.is_some() {
         return emit_tool_error("Pass either positional INPUT or --audit-log, not both", args.as_json);
     }
-    match &args.audit_log {
-        Some(path) => match read_input_text(Some(path.as_path())) {
-            Ok(raw) => run_audit_log(&raw, args.as_json),
-            Err(e) => emit_tool_error(&e, args.as_json),
-        },
-        None => match read_input_text(args.input.as_deref()) {
-            Ok(raw) => run_single_turn(&raw, args.as_json),
-            Err(e) => emit_tool_error(&e, args.as_json),
-        },
+    let (src, is_audit) = match &args.audit_log { Some(p) => (Some(p.as_path()), true), None => (args.input.as_deref(), false) };
+    match read_input_text(src) {
+        Ok(raw) if is_audit => run_audit_log(&raw, args.as_json),
+        Ok(raw) => run_single_turn(&raw, args.as_json),
+        Err(e) => emit_tool_error(&e, args.as_json),
     }
 }
