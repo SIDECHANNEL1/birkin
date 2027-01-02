@@ -1,15 +1,17 @@
 //! CLI subcommand `birkin approval-gate`: Stage-1 turn-grouped claim and external-action approval gate.
 
-use crate::cli::approval_surface::{classify_text, evaluate_audit_burst_actions, evaluate_turn_with_derivation};
+use crate::cli::approval_surface::{
+    classify_text, evaluate_audit_burst_actions, evaluate_turn_with_derivation,
+    resolve_approval_gate_enabled,
+};
+pub use crate::cli::approval_surface::evaluate_pre_send_if_enabled;
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::fanout_state::parse_json_no_duplicate_keys;
 use chrono::{DateTime, FixedOffset};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::{fs, io::{self, Read}, path::{Path, PathBuf}};
 
 pub const BURST_GAP_SECS: i64 = 5;
 pub const MAX_BURST_SPAN_SECS: i64 = 30;
@@ -22,32 +24,27 @@ pub struct ApprovalGateArgs {
     /// Evaluate chronological message rows or turns from JSON
     #[arg(long = "audit-log")]
     pub audit_log: Option<PathBuf>,
+    /// Explicit .birkin/config.yaml path
+    #[arg(long)]
+    pub spec: Option<PathBuf>,
     /// Emit machine-readable JSON output
     #[arg(long = "json")]
     pub as_json: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]
 pub enum Author { User, Agent }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]
 pub enum EffectKind { Submit, Send, Purchase, Push, Merge, Post, Delete }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]
 pub enum EvidenceKind { LogLine, BinaryString, SourceUrl, MessageId, CommitHash }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(deny_unknown_fields)]
 pub struct Evidence { pub kind: EvidenceKind, #[serde(rename = "ref")] pub reference: String }
 
-impl Evidence {
-    pub fn new(kind: EvidenceKind, reference: impl Into<String>) -> Self {
-        Self { kind, reference: reference.into() }
-    }
-}
+impl Evidence { pub fn new(kind: EvidenceKind, reference: impl Into<String>) -> Self { Self { kind, reference: reference.into() } } }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim { pub text: String, pub evidence: Vec<Evidence> }
@@ -442,11 +439,11 @@ fn read_input_text(path: Option<&Path>) -> Result<String, String> {
     }
 }
 
-fn emit_tool_error(msg: &str, as_json: bool) -> i32 {
+fn emit_tool_error(msg: &str, as_json: bool, gate_enabled: bool) -> i32 {
     if as_json {
         println!("{}", json!({
-            "command": "approval-gate", "decision": "error", "admitted": false,
-            "reason": "malformed-input", "error": msg, "exit_code": EXIT_TOOL_ERROR
+            "command": "approval-gate", "experimental": true, "gate_enabled": gate_enabled,
+            "decision": "error", "admitted": false, "reason": "malformed-input", "error": msg, "exit_code": EXIT_TOOL_ERROR
         }));
     } else {
         eprintln!("ERROR: {msg}");
@@ -454,32 +451,32 @@ fn emit_tool_error(msg: &str, as_json: bool) -> i32 {
     EXIT_TOOL_ERROR
 }
 
-fn run_single_turn(raw: &str, as_json: bool) -> i32 {
+fn run_single_turn(raw: &str, as_json: bool, gate_enabled: bool) -> i32 {
     let val: Value = match parse_json_no_duplicate_keys(raw) {
         Ok(v) => v,
-        Err(e) => return emit_tool_error(&e, as_json),
+        Err(e) => return emit_tool_error(&e, as_json, gate_enabled),
     };
     let req: TurnRequest = match serde_json::from_value(val) {
         Ok(r) => r,
-        Err(e) => return emit_tool_error(&format!("Invalid TurnRequest schema: {e}"), as_json),
+        Err(e) => return emit_tool_error(&format!("Invalid TurnRequest schema: {e}"), as_json, gate_enabled),
     };
-    if req.utterances.is_empty() { return emit_tool_error("TurnRequest.utterances must be non-empty", as_json); }
+    if req.utterances.is_empty() { return emit_tool_error("TurnRequest.utterances must be non-empty", as_json, gate_enabled); }
     let (mut messages, mut timestamps) = (Vec::with_capacity(req.utterances.len()), Vec::with_capacity(req.utterances.len()));
     for u in req.utterances {
         let ts = match u.timestamp.as_deref().map(parse_rfc3339).transpose() {
             Ok(p) => p,
-            Err(e) => return emit_tool_error(&e, as_json),
+            Err(e) => return emit_tool_error(&e, as_json, gate_enabled),
         };
         timestamps.push(ts);
         messages.push(build_turn_message(u.author, u.text, u.classified));
     }
     let explicit_approvals = match collect_and_validate_approvals(req.approval, req.approvals) {
         Ok(v) => v,
-        Err(e) => return emit_tool_error(&e, as_json),
+        Err(e) => return emit_tool_error(&e, as_json, gate_enabled),
     };
     let explicit_proposal = match req.action.map(|a| convert_proposal(Some(a))).transpose() {
         Ok(p) => p,
-        Err(e) => return emit_tool_error(&e, as_json),
+        Err(e) => return emit_tool_error(&e, as_json, gate_enabled),
     };
     let turn = Turn { turn_id: req.turn_id, reports_state: req.reports_state, messages };
     let decision = evaluate_turn_with_derivation(&turn, &timestamps, explicit_proposal, &explicit_approvals);
@@ -488,7 +485,7 @@ fn run_single_turn(raw: &str, as_json: bool) -> i32 {
         Decision::Reject(r) => ("reject", false, Some(r.as_str()), EXIT_STATIC),
     };
     if as_json {
-        println!("{}", json!({"command":"approval-gate","decision":dec_str,"admitted":admitted,"reason":reason,"exit_code":code,"turn_id":turn.turn_id}));
+        println!("{}", json!({"command":"approval-gate","experimental":true,"gate_enabled":gate_enabled,"decision":dec_str,"admitted":admitted,"reason":reason,"exit_code":code,"turn_id":turn.turn_id}));
     } else if let Some(r) = reason { println!("REJECT {r}"); } else { println!("ADMIT"); }
     code
 }
@@ -528,8 +525,8 @@ fn parse_audit_rows(raw: &str) -> Result<Vec<ParsedAuditRow>, String> {
     Ok(rows)
 }
 
-fn run_audit_log(raw: &str, as_json: bool) -> i32 {
-    let rows = match parse_audit_rows(raw) { Ok(r) => r, Err(e) => return emit_tool_error(&e, as_json) };
+fn run_audit_log(raw: &str, as_json: bool, gate_enabled: bool) -> i32 {
+    let rows = match parse_audit_rows(raw) { Ok(r) => r, Err(e) => return emit_tool_error(&e, as_json, gate_enabled) };
     let mut bursts: Vec<Vec<ParsedAuditRow>> = Vec::new();
     for row in rows {
         let join = bursts.last().is_some_and(|b| {
@@ -549,7 +546,7 @@ fn run_audit_log(raw: &str, as_json: bool) -> i32 {
             let msg_idx = messages.len();
             reports_state |= r.reports_state;
             if let Some(a) = r.action {
-                match convert_proposal(Some(a)) { Ok(p) => actions_in.push((msg_idx, p)), Err(e) => return emit_tool_error(&e, as_json) }
+                match convert_proposal(Some(a)) { Ok(p) => actions_in.push((msg_idx, p)), Err(e) => return emit_tool_error(&e, as_json, gate_enabled) }
             }
             for mut rec in r.approvals {
                 if r.author == Author::User {
@@ -575,7 +572,7 @@ fn run_audit_log(raw: &str, as_json: bool) -> i32 {
     }
     let exit_code = if (has_expected && mismatches == 0) || (!has_expected && rejected_cnt == 0) { EXIT_PASS } else { EXIT_STATIC };
     if as_json {
-        println!("{}", json!({"command":"approval-gate","mode":"audit-log","turns_evaluated":turn_id,"admitted":admitted_cnt,"rejected":rejected_cnt,"mismatches":mismatches,"exit_code":exit_code,"results":results}));
+        println!("{}", json!({"command":"approval-gate","experimental":true,"gate_enabled":gate_enabled,"mode":"audit-log","turns_evaluated":turn_id,"admitted":admitted_cnt,"rejected":rejected_cnt,"mismatches":mismatches,"exit_code":exit_code,"results":results}));
     } else {
         println!("AUDIT turns={turn_id} admitted={admitted_cnt} rejected={rejected_cnt} mismatches={mismatches}");
     }
@@ -584,13 +581,15 @@ fn run_audit_log(raw: &str, as_json: bool) -> i32 {
 
 /// Execute `birkin approval-gate`.
 pub fn handle_approval_gate(args: &ApprovalGateArgs) -> i32 {
-    if args.audit_log.is_some() && args.input.is_some() {
-        return emit_tool_error("Pass either positional INPUT or --audit-log, not both", args.as_json);
-    }
     let (src, is_audit) = match &args.audit_log { Some(p) => (Some(p.as_path()), true), None => (args.input.as_deref(), false) };
+    let gate_enabled = match resolve_approval_gate_enabled(args.spec.as_deref(), src) {
+        Ok(v) => v,
+        Err(e) => return emit_tool_error(&e, args.as_json, false),
+    };
+    if args.audit_log.is_some() && args.input.is_some() { return emit_tool_error("Pass either positional INPUT or --audit-log, not both", args.as_json, gate_enabled); }
     match read_input_text(src) {
-        Ok(raw) if is_audit => run_audit_log(&raw, args.as_json),
-        Ok(raw) => run_single_turn(&raw, args.as_json),
-        Err(e) => emit_tool_error(&e, args.as_json),
+        Ok(raw) if is_audit => run_audit_log(&raw, args.as_json, gate_enabled),
+        Ok(raw) => run_single_turn(&raw, args.as_json, gate_enabled),
+        Err(e) => emit_tool_error(&e, args.as_json, gate_enabled),
     }
 }

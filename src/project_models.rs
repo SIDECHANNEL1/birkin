@@ -330,6 +330,18 @@ pub struct FanoutSpec {
     pub plan_verifier_threshold: Option<u32>,
 }
 
+/// Opt-in configuration for the experimental Stage-1 pre-send approval gate
+/// (`approval_gate.enabled`, default `false`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalGateSpec {
+    /// Enable automatic pre-send approval gate enforcement (default `false`).
+    /// When `false`, automatic pre-send paths are no-ops and explicit
+    /// `birkin approval-gate --json` runs report `experimental: true` and `gate_enabled: false`.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSpec {
@@ -351,6 +363,9 @@ pub struct ProjectSpec {
     pub telemetry: TelemetrySpec,
     #[serde(default)]
     pub fanout: FanoutSpec,
+    /// Experimental pre-send approval gate settings (default `enabled: false`).
+    #[serde(default)]
+    pub approval_gate: ApprovalGateSpec,
     #[serde(default)]
     pub proofs: ProofsSpec,
     #[serde(default)]
@@ -369,6 +384,7 @@ impl Default for ProjectSpec {
             semantic: SemanticSpec::default(),
             telemetry: TelemetrySpec::default(),
             fanout: FanoutSpec::default(),
+            approval_gate: ApprovalGateSpec::default(),
             proofs: ProofsSpec::default(),
             workflow: WorkflowSpec::default(),
         }

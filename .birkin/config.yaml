@@ -575,6 +575,10 @@ fanout:
   direct_delegation_limit: null
   plan_verifier_threshold: null
 
+# Experimental Stage-1 pre-send approval gate (default off until explicit-approval redesign lands).
+approval_gate:
+  enabled: false
+
 proofs:
   timeout_seconds: 120
   require_zero_sorry: true

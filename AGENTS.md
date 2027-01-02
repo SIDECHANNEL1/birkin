@@ -82,3 +82,9 @@ birkin review-closure verify <review-state.json> [--plan <plan.json> --task <id>
 birkin blocker verify <blocker.json> [--certify]
 birkin cutover verify <cutover.json> [--certify]
 ```
+
+Experimental pre-send approval gate (`approval_gate.enabled: false` by default in `.birkin/config.yaml`; automatic pre-send paths are no-ops while off, and explicit CLI runs emit `experimental: true, gate_enabled: false` unless enabled):
+
+```bash
+birkin approval-gate [--spec <config.yaml>] [--audit-log <file>] [--json]
+```

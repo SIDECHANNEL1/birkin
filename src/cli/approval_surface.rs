@@ -8,9 +8,11 @@ use crate::cli::approval_gate::{
     MAX_APPROVAL_AGE_SECS,
 };
 use crate::cli::approval_rules::surface_regexes;
+use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
 use chrono::{DateTime, FixedOffset};
 use regex::Regex;
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -573,4 +575,26 @@ pub fn evaluate_audit_burst_actions(
         }
     }
     gate_turn_claims(turn)
+}
+
+/// Resolve `approval_gate.enabled` from `--spec`, CWD repo spec, or input path repo spec (default `false`).
+pub fn resolve_approval_gate_enabled(spec_path: Option<&Path>, input_path: Option<&Path>) -> Result<bool, String> {
+    if let Some(p) = spec_path {
+        return Ok(load_project_spec(&find_repo_root(p), Some(p))?.0.approval_gate.enabled);
+    }
+    let cwd = std::env::current_dir().ok();
+    let inp = input_path.filter(|p| *p != Path::new("-"));
+    for cand in [cwd.as_deref(), inp].into_iter().flatten() {
+        let root = find_repo_root(cand);
+        if find_spec_file(&root).is_some() { return Ok(load_project_spec(&root, None)?.0.approval_gate.enabled); }
+    }
+    Ok(false)
+}
+
+/// Config-gated pre-send entry point: no-op (`None`) when `spec.approval_gate.enabled` is `false`.
+pub fn evaluate_pre_send_if_enabled(
+    spec: &ProjectSpec, turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>],
+    explicit_proposal: Option<Proposal>, explicit_approvals: &[ApprovalRecord],
+) -> Option<Decision> {
+    spec.approval_gate.enabled.then(|| evaluate_turn_with_derivation(turn, timestamps, explicit_proposal, explicit_approvals))
 }
