@@ -1,10 +1,10 @@
-//! Birkin — Native Rust Verification Engine & Hermes Runtime Verifier.
+//! Birkin — Native Rust Verification Engine with a Lean 4 Verified Decision Kernel
 //!
 //! Enforced 6-layer architecture DAG:
 //!   0. core: constants, glob
 //!   1. models: models, project_models, proof_models, workflow_models
 //!   2. utils: config_utils, imports_parser, ledger
-//!   3. engines: static_check, live, model_sync, drift, guides, project_init, prove, sensors, verify,
+//!   3. engines: static_check, guides, project_init, prove, sensors, verify,
 //!      contracts, review_closure
 //!   4. orchestration: client_sync, gc, steer, hooks, report
 //!   5. cli: cli, lib, main
@@ -16,7 +16,6 @@ pub mod config_utils;
 pub mod constants;
 pub mod context_hygiene;
 pub mod contracts;
-pub mod drift;
 pub mod falsify;
 pub mod fanout_cancel;
 pub mod fanout_certificate;
@@ -32,22 +31,14 @@ pub use git as gate_guard;
 pub mod gc;
 pub mod glob;
 pub mod guides;
-pub mod hermes_context_guard;
-pub mod hermes_delegate_guard;
-pub mod hermes_delegate_reconcile;
-pub mod hermes_plugin;
-pub mod hermes_skill_router;
-pub mod hermes_stagnation;
 pub mod hooks;
 pub mod imports_parser;
 pub mod lean_certify;
 pub mod lean_kernel;
 pub mod lean_kernel_probe;
 pub mod ledger;
-pub mod live;
 pub mod loop_enforcement;
 pub mod loop_github;
-pub mod model_sync;
 pub mod models;
 pub mod pre_tool_guard;
 pub mod project_init;

@@ -277,7 +277,7 @@ pub fn check_skill_routing(
                     "Birkin Hermes skill-routing plugin hooks are incomplete: {}.",
                     missing_reasons.join("; ")
                 ),
-                "Run `birkin install-hooks --target hermes` to install plugin.yaml (`pre_llm_call` + `post_tool_call`) and `skill_router.py`.".into(),
+                "Use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) to install plugin.yaml (`pre_llm_call` + `post_tool_call`) and `skill_router.py`.".into(),
                 details,
             ));
         }

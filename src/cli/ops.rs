@@ -1,13 +1,13 @@
 //! Operational command handlers (hooks, install-hooks, sync, receipt verify, steer, gc).
 
 use crate::client_sync::{format_sync_human, parse_targets, run_client_sync, SyncMode};
-use crate::constants::{default_hermes_home, home_dir, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
+use crate::constants::{home_dir, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::gc::run_gc_scan;
 pub use crate::cli::hook::{
     handle_hook_post_edit, handle_hook_pre_commit, handle_hook_pre_complete, handle_hook_pre_tool,
 };
 use crate::contracts::delivery::install_git_pre_push_hook;
-use crate::hooks::{install_claude_hook, install_git_pre_commit_hook, install_hermes_plugin};
+use crate::hooks::{install_claude_hook, install_git_pre_commit_hook};
 use crate::ledger::{append_receipt, verify_receipts_for_current_state};
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
@@ -48,10 +48,11 @@ pub fn handle_install_hooks(
     hermes_home: Option<&Path>,
     as_json: bool,
 ) -> i32 {
+    if target == "hermes" || hermes_home.is_some() {
+        eprintln!("ERROR: Hermes plugin installation moved to SIDECHANNEL1/birkin-sidechannel (use `birkin-hermes`); `--hermes-home` is no longer supported.");
+        return EXIT_TOOL_ERROR;
+    }
     let repo_root = find_repo_root(path);
-    let hhome = hermes_home
-        .map(Path::to_path_buf)
-        .unwrap_or_else(default_hermes_home);
     let mut results = Vec::new();
 
     if target == "git" || target == "all" {
@@ -77,15 +78,6 @@ pub fn handle_install_hooks(
             repo_root.join(".claude").join("settings.local.json")
         };
         match install_claude_hook(&settings_path) {
-            Ok(v) => results.push(v),
-            Err(e) => {
-                eprintln!("ERROR: {e}");
-                return EXIT_TOOL_ERROR;
-            }
-        }
-    }
-    if target == "hermes" || target == "all" {
-        match install_hermes_plugin(&hhome.join("plugins"), None) {
             Ok(v) => results.push(v),
             Err(e) => {
                 eprintln!("ERROR: {e}");
@@ -391,7 +383,7 @@ pub struct SyncArgs {
     /// Required target root directory (never defaults to live $HOME)
     #[arg(long = "target-root")]
     pub target_root: Option<PathBuf>,
-    /// Repeatable target filter: git, claude, hermes, skills, all (default: all)
+    /// Repeatable target filter: git, claude, skills, all (default: all)
     #[arg(long = "target")]
     pub targets: Vec<String>,
     /// Emit machine-readable JSON output

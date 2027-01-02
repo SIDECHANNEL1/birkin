@@ -7,7 +7,6 @@
 use birkin::constants::{EXIT_PASS, EXIT_STATIC};
 use birkin::gate_audit::{audit_public_surface_tokens, audit_ui_native_dialogs};
 use birkin::cli::hook::{detect_fragment_only_handoff, SELF_CONTAINED_HANDOFF_CONTRACT};
-use birkin::hooks::render_hermes_plugin_init_py;
 use birkin::pre_tool_guard::evaluate_pre_tool_call_with_os;
 use birkin::project_models::load_project_spec;
 use serde_json::json;
@@ -251,11 +250,6 @@ fn pre_tool_unsafe_deploy_tar_overlay_blocks_git_archive_and_macos_tar_create() 
 
 #[test]
 fn pre_complete_and_pre_verify_enforce_self_contained_handoff_contract() {
-    let py = render_hermes_plugin_init_py("/usr/local/bin/birkin");
-    assert!(py.contains("final_response"));
-    assert!(py.contains("--response-stdin"));
-    assert!(py.contains("MANDATORY SELF-CONTAINED HANDOFF (F10)"));
-
     // Unit-level pass/fail on fragment detector
     assert!(detect_fragment_only_handoff("Standalone verification also passed.", 1).is_some());
     assert!(detect_fragment_only_handoff("単独検証も通過しました。", 1).is_some());

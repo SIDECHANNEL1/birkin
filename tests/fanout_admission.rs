@@ -6,8 +6,6 @@ mod common;
 #[cfg(unix)]
 #[path = "fanout_admission/followup_regressions.rs"]
 mod followup_regressions;
-#[path = "fanout_admission/hermes_plugin.rs"]
-mod hermes_plugin;
 #[path = "fanout_admission/kernel_and_cli.rs"]
 mod kernel_and_cli;
 #[path = "fanout_admission/kernel_matrix.rs"]
