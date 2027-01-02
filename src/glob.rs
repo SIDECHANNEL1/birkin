@@ -7,6 +7,15 @@ fn is_literal_glob(pattern: &str) -> bool {
     !pattern.contains(['*', '?', '['])
 }
 
+fn char_class_regex(inner: &str, exclude_slash: bool) -> String {
+    let prefix = if exclude_slash { "/" } else { "" };
+    if let Some(neg) = inner.strip_prefix('!').or_else(|| exclude_slash.then(|| inner.strip_prefix('^')).flatten()) {
+        format!("[^{prefix}{}]", escape_char_class(neg))
+    } else {
+        format!("[{}]", escape_char_class(inner))
+    }
+}
+
 fn fnmatch_to_regex_str(pattern: &str) -> String {
     let mut regex_str = String::from("^");
     let chars: Vec<char> = pattern.chars().collect();
@@ -18,15 +27,7 @@ fn fnmatch_to_regex_str(pattern: &str) -> String {
             '[' => {
                 if let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') {
                     let inner: String = chars[i + 1..i + 1 + end].iter().collect();
-                    if let Some(rest) = inner.strip_prefix('!') {
-                        regex_str.push_str("[^");
-                        regex_str.push_str(&escape_char_class(rest));
-                        regex_str.push(']');
-                    } else {
-                        regex_str.push('[');
-                        regex_str.push_str(&escape_char_class(&inner));
-                        regex_str.push(']');
-                    }
+                    regex_str.push_str(&char_class_regex(&inner, false));
                     i += end + 2;
                     continue;
                 } else {
@@ -41,33 +42,38 @@ fn fnmatch_to_regex_str(pattern: &str) -> String {
     regex_str
 }
 
-fn glob_to_regex_str(pat: &str) -> String {
-    if !pat.contains("**") {
-        return fnmatch_to_regex_str(pat);
-    }
-    let bytes = pat.as_bytes();
-    let mut regex_parts = String::from("^");
-    let mut i = 0;
-    let n = bytes.len();
+fn glob_to_regex_str(pat: &str) -> String { path_glob_to_regex_str(pat, false) }
+
+fn path_glob_to_regex_str(pat: &str, segment_exact: bool) -> String {
+    if !segment_exact && !pat.contains("**") { return fnmatch_to_regex_str(pat); }
+    let (mut out, mut i, n) = (String::from("^"), 0usize, pat.len());
     while i < n {
         if pat[i..].starts_with("**/") {
-            regex_parts.push_str("(?:.*/)?");
+            out.push_str("(?:.*/)?");
             i += 3;
         } else if pat[i..].starts_with("**") {
-            regex_parts.push_str(".*");
+            out.push_str(".*");
             i += 2;
         } else {
             let ch = pat[i..].chars().next().unwrap();
             match ch {
-                '*' => regex_parts.push_str("[^/]*"),
-                '?' => regex_parts.push_str("[^/]"),
-                c => regex_parts.push_str(&regex::escape(&c.to_string())),
+                '*' => out.push_str("[^/]*"),
+                '?' => out.push_str("[^/]"),
+                '[' => {
+                    if let Some(end) = pat[i + 1..].find(']') {
+                        out.push_str(&char_class_regex(&pat[i + 1..i + 1 + end], true));
+                        i += end + 2;
+                        continue;
+                    }
+                    out.push_str("\\[");
+                }
+                c => out.push_str(&regex::escape(&c.to_string())),
             }
             i += ch.len_utf8();
         }
     }
-    regex_parts.push('$');
-    regex_parts
+    out.push('$');
+    out
 }
 
 enum CompiledRegexes {
@@ -154,6 +160,149 @@ pub fn matches_any(rel_posix: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pat| match_glob(rel_posix, pat))
 }
 
+fn is_whole_dir_or_ext_leaf(leaf: &str) -> bool {
+    matches!(leaf, "*" | "**")
+        || leaf.eq_ignore_ascii_case("*.swift")
+        || leaf.eq_ignore_ascii_case("*.go")
+}
+
+fn derive_dir_pattern(pat: &str) -> Option<String> {
+    if pat.is_empty() || is_literal_glob(pat) { return None; }
+    let segs: Vec<&str> = pat.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.is_empty() || !is_whole_dir_or_ext_leaf(segs.last()?) { return None; }
+    let mut end = segs.len() - 1;
+    while end > 0 && segs[end - 1] == "**" { end -= 1; }
+    let last = (end > 0).then(|| segs[end - 1])?;
+    if matches!(last, "." | ".." | "*" | "**" | "?") || !last.chars().any(|c| !matches!(c, '*' | '?')) {
+        return None;
+    }
+    let prefix = if pat.starts_with('/') { "/" } else { "" };
+    Some(format!("{prefix}{}", segs[..end].join("/")))
+}
+
+/// Derive a directory-level pattern when a layer glob selects files under a directory
+/// (e.g. `Sources/Foo/**`, `**/Motor/**`, `Sources/Mo*/**`, `Sources/Foo/*.swift` -> `Sources/Foo`,
+/// `**/Motor`, `Sources/Mo*`), without deriving parent directories of wildcard segments
+/// (`Sources/Lib*/**` does not match `Sources`) or catch-alls (`**/*.test.ts`, `*/*.py`, `**/*.swift`, `*.ts`).
+pub fn derive_layer_dir_pattern(raw: &str) -> Option<String> {
+    derive_dir_pattern(raw.trim().trim_start_matches("./"))
+}
+
+/// Expand raw globs with any derived directory-level patterns (preserving original globs).
+pub fn expand_layer_dir_patterns(patterns: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(patterns.len() * 2);
+    for raw in patterns {
+        let pat = raw.trim().trim_start_matches("./");
+        if pat.is_empty() { continue; }
+        out.push(pat.to_string());
+        if let Some(dir_pat) = derive_dir_pattern(pat) { out.push(dir_pat); }
+    }
+    out
+}
+
+/// Expand `forbid_patterns` without stripping leading `./`, preserving TS/JS relative imports.
+pub fn expand_forbid_patterns(patterns: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(patterns.len() * 2);
+    for pat in patterns {
+        if pat.is_empty() { continue; }
+        out.push(pat.clone());
+        if let Some(dir_pat) = derive_dir_pattern(pat) { out.push(dir_pat); }
+    }
+    out
+}
+
+fn parse_forbid_char_class(inner: &[char]) -> Option<(bool, Vec<(char, char)>)> {
+    if inner.is_empty() { return None; }
+    let (neg, rest) = if matches!(inner[0], '!' | '^') { (true, &inner[1..]) } else { (false, inner) };
+    if rest.is_empty() { return None; }
+    let (mut ranges, mut i) = (Vec::new(), 0);
+    while i < rest.len() {
+        if i + 2 < rest.len() && rest[i + 1] == '-' {
+            if rest[i] > rest[i + 2] { return None; }
+            ranges.push((rest[i], rest[i + 2]));
+            i += 3;
+        } else {
+            ranges.push((rest[i], rest[i]));
+            i += 1;
+        }
+    }
+    Some((neg, ranges))
+}
+
+fn esc_cc_char(c: char) -> String {
+    match c {
+        '\\' => "\\\\".into(),
+        ']' => "\\]".into(),
+        '[' => "\\[".into(),
+        '-' => "\\-".into(),
+        '^' => "\\^".into(),
+        '&' => "\\&".into(),
+        '~' => "\\~".into(),
+        _ => c.to_string(),
+    }
+}
+
+fn forbid_class_to_regex(neg: bool, ranges: &[(char, char)]) -> String {
+    let mut body = String::new();
+    for &(lo, hi) in ranges {
+        if neg {
+            if lo == hi { body.push_str(&esc_cc_char(lo)); }
+            else { body.push_str(&format!("{}-{}", esc_cc_char(lo), esc_cc_char(hi))); }
+        } else if lo == '/' && hi == '/' {
+            continue;
+        } else if lo <= '/' && hi >= '/' {
+            if lo < '/' {
+                let prev = char::from_u32('/' as u32 - 1).unwrap();
+                body.push_str(&if lo == prev { esc_cc_char(lo) } else { format!("{}-{}", esc_cc_char(lo), esc_cc_char(prev)) });
+            }
+            if hi > '/' {
+                let next = char::from_u32('/' as u32 + 1).unwrap();
+                body.push_str(&if hi == next { esc_cc_char(hi) } else { format!("{}-{}", esc_cc_char(next), esc_cc_char(hi)) });
+            }
+        } else if lo == hi {
+            body.push_str(&esc_cc_char(lo));
+        } else {
+            body.push_str(&format!("{}-{}", esc_cc_char(lo), esc_cc_char(hi)));
+        }
+    }
+    if neg { format!("[^/{body}]") } else if body.is_empty() { "a^".into() } else { format!("[{body}]") }
+}
+
+/// Compile a `forbid_patterns` glob using the exact same language as Lean's `forbidGlobMatchChars`.
+pub fn forbid_glob_to_regex_str(pat: &str) -> String {
+    let chars: Vec<char> = pat.chars().collect();
+    let (mut out, mut i) = (String::from("^"), 0usize);
+    while i < chars.len() {
+        if i + 2 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' && chars[i + 2] == '/' {
+            out.push_str("(?:.*/)?");
+            i += 3;
+        } else if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            out.push_str(".*");
+            i += 2;
+        } else {
+            match chars[i] {
+                '*' => out.push_str("[^/]*"),
+                '?' => out.push_str("[^/]"),
+                '[' => {
+                    if let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') {
+                        let Some((neg, ranges)) = parse_forbid_char_class(&chars[i + 1..i + 1 + end]) else {
+                            return String::from("^a^$");
+                        };
+                        out.push_str(&forbid_class_to_regex(neg, &ranges));
+                        i += end + 2;
+                        continue;
+                    }
+                    out.push_str("\\[");
+                }
+                c => out.push_str(&regex::escape(&c.to_string())),
+            }
+            i += 1;
+        }
+    }
+    out.push('$');
+    out
+}
+
 /// Precompiled set of repo-relative POSIX globs matching `matches_any` semantics.
 pub struct CompiledGlobSet {
     literals: HashSet<String>,
@@ -161,24 +310,35 @@ pub struct CompiledGlobSet {
 }
 
 impl CompiledGlobSet {
-    pub fn new(patterns: &[String]) -> Self {
-        let mut literals = HashSet::new();
-        let mut regexes = Vec::new();
-        for pattern in patterns {
-            let pat = pattern.trim().trim_start_matches("./");
-            if pat.is_empty() {
-                continue;
-            }
-            if is_literal_glob(pat) {
-                literals.insert(pat.to_string());
-            } else {
-                regexes.push(glob_to_regex_str(pat));
+    fn build(patterns: &[String], derive_dirs: bool) -> Self {
+        let (mut literals, mut regexes) = (HashSet::new(), Vec::new());
+        for raw in patterns {
+            let pat = raw.trim().trim_start_matches("./");
+            if pat.is_empty() { continue; }
+            if is_literal_glob(pat) { literals.insert(pat.to_string()); } else { regexes.push(glob_to_regex_str(pat)); }
+            if derive_dirs {
+                if let Some(dir_pat) = derive_layer_dir_pattern(pat) {
+                    if is_literal_glob(&dir_pat) { literals.insert(dir_pat); } else { regexes.push(path_glob_to_regex_str(&dir_pat, true)); }
+                }
             }
         }
-        Self {
-            literals,
-            regexes: build_compiled_regexes(regexes, None),
+        Self { literals, regexes: build_compiled_regexes(regexes, None) }
+    }
+
+    pub fn new(patterns: &[String]) -> Self { Self::build(patterns, false) }
+
+    /// Compile layer path globs along with segment-exact derived directory patterns
+    /// so directory-level module targets (SwiftPM, Go) match even when a wildcard precedes the
+    /// target directory (`**/Motor/**`, `Sources/Mo*/**`) without hijacking parent directories.
+    pub fn for_layer_paths(patterns: &[String]) -> Self { Self::build(patterns, true) }
+
+    /// Compile `forbid_patterns` without stripping `./` and with exact Lean `forbidGlobMatchChars` parity.
+    pub fn for_forbid_patterns(patterns: &[String]) -> Self {
+        let (mut literals, mut regexes) = (HashSet::new(), Vec::new());
+        for pat in expand_forbid_patterns(patterns) {
+            if is_literal_glob(&pat) { literals.insert(pat); } else { regexes.push(forbid_glob_to_regex_str(&pat)); }
         }
+        Self { literals, regexes: build_compiled_regexes(regexes, None) }
     }
 
     pub fn is_match(&self, rel_posix: &str) -> bool {
@@ -236,18 +396,12 @@ fn compile_glob_tokens(pat: &str) -> Option<Vec<GlobToken>> {
                 '[' => {
                     if let Some(end) = chars[i + 1..].iter().position(|&c| c == ']') {
                         let inner: String = chars[i + 1..i + 1 + end].iter().collect();
-                        let class_re = if let Some(rest) = inner.strip_prefix('!') {
-                            format!("^[^{}]$", escape_char_class(rest))
-                        } else {
-                            format!("^[{}]$", escape_char_class(&inner))
-                        };
-                        let re = Regex::new(&class_re).ok()?;
+                        let re = Regex::new(&format!("^{}$", char_class_regex(&inner, false))).ok()?;
                         tokens.push(GlobToken::CharClass(re));
                         i += end + 2;
                         continue;
-                    } else {
-                        tokens.push(GlobToken::Literal('['));
                     }
+                    tokens.push(GlobToken::Literal('['));
                 }
                 c => tokens.push(GlobToken::Literal(c)),
             }
@@ -270,6 +424,15 @@ fn compile_glob_tokens(pat: &str) -> Option<Vec<GlobToken>> {
             match ch {
                 '*' => tokens.push(GlobToken::NonSlashSeq),
                 '?' => tokens.push(GlobToken::NonSlashChar),
+                '[' => {
+                    if let Some(end) = pat[i + 1..].find(']') {
+                        let re = Regex::new(&format!("^{}$", char_class_regex(&pat[i + 1..i + 1 + end], true))).ok()?;
+                        tokens.push(GlobToken::CharClass(re));
+                        i += end + 2;
+                        continue;
+                    }
+                    tokens.push(GlobToken::Literal('['));
+                }
                 c => tokens.push(GlobToken::Literal(c)),
             }
             i += ch.len_utf8();
@@ -391,6 +554,9 @@ fn escape_char_class(inner: &str) -> String {
         match ch {
             '\\' => out.push_str("\\\\"),
             ']' => out.push_str("\\]"),
+            '[' => out.push_str("\\["),
+            '&' => out.push_str("\\&"),
+            '~' => out.push_str("\\~"),
             c => out.push(c),
         }
     }
@@ -400,119 +566,6 @@ fn escape_char_class(inner: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_glob_recursive() {
-        assert!(match_glob("src/birkin/cli.rs", "src/**/*.rs"));
-        assert!(match_glob("src/cli.rs", "src/**/*.rs"));
-        assert!(!match_glob("tests/cli.rs", "src/**/*.rs"));
-        assert!(match_glob(".git/HEAD", ".git/**"));
-        assert!(fnmatch_ci("anthropic/claude-opus-4", "*opus*"));
-    }
-
-    #[test]
-    fn test_glob_intersects_dir_prefix() {
-        assert!(glob_intersects_dir_prefix(
-            "tests/unit/",
-            "tests/*/fixtures/expected*.json"
-        ));
-        assert!(glob_intersects_dir_prefix(
-            "tests/unit/",
-            "tests/*/fixtures/**/expected*.json"
-        ));
-        assert!(!glob_intersects_dir_prefix(
-            "tests/unit/other/",
-            "tests/*/fixtures/**/expected*.json"
-        ));
-        assert!(!glob_intersects_dir_prefix(
-            "tests/unit/",
-            "tests/unit_extra/expected.json"
-        ));
-        assert!(glob_intersects_dir_prefix(
-            "tests/abc/",
-            "tests/[a-z]*/fixtures/expected*.json"
-        ));
-        assert!(!glob_intersects_dir_prefix(
-            "tests/123/",
-            "tests/[a-z]*/fixtures/expected*.json"
-        ));
-        assert!(!glob_intersects_dir_prefix(
-            "tests/a/",
-            "tests/[z-a]/expected.json"
-        ));
-        assert!(glob_intersects_dir_prefix(".birkin/", ".birkin/config.yaml"));
-        assert!(glob_intersects_dir_prefix(
-            ".github/workflows/sub/",
-            ".github/workflows/**"
-        ));
-        assert!(!glob_intersects_dir_prefix("src/", "tests/**/expected*.json"));
-    }
-
-    #[test]
-    fn test_compiled_sets_match_legacy_functions() {
-        let glob_patterns: Vec<String> = vec![
-            "",
-            "./src/constants.rs",
-            "src/**/*.rs",
-            "tests/*/fixtures/[a-z]*.json",
-            "docs/[!0-9]?.md",
-            "broken/[unclosed",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        let glob_set = CompiledGlobSet::new(&glob_patterns);
-        for candidate in [
-            "",
-            "src/constants.rs",
-            "src/deep/mod.rs",
-            "tests/a/fixtures/alpha.json",
-            "tests/a/fixtures/1.json",
-            "docs/a1.md",
-            "docs/9a.md",
-            "broken/[unclosed",
-            "other/file.txt",
-        ] {
-            assert_eq!(
-                glob_set.is_match(candidate),
-                matches_any(candidate, &glob_patterns),
-                "glob mismatch for {candidate}"
-            );
-        }
-
-        let fn_patterns: Vec<String> = vec![
-            "ureq*",
-            "exact::mod",
-            "./leading",
-            "foo?bar",
-            "pkg/[a-z]*",
-            "pkg/[!0-9]*",
-            "bad[",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        let fn_set = CompiledFnmatchSet::new(&fn_patterns);
-        for candidate in [
-            "ureq",
-            "ureq::get",
-            "exact::mod",
-            "./leading",
-            "leading",
-            "fooXbar",
-            "foobar",
-            "pkg/abc",
-            "pkg/9bc",
-            "bad[",
-            "serde_json",
-        ] {
-            assert_eq!(
-                fn_set.is_match(candidate),
-                fn_patterns.iter().any(|p| fnmatch(candidate, p)),
-                "fnmatch mismatch for {candidate}"
-            );
-        }
-    }
 
     #[test]
     fn test_compiled_regexes_fail_closed_fallback_when_set_too_big() {
@@ -530,19 +583,5 @@ mod tests {
         assert!(compiled.is_match("gamma/z/three/c.rs"));
         assert!(compiled.is_match("delta/w/four/d.rs"));
         assert!(!compiled.is_match("other/file.rs"));
-    }
-
-    #[test]
-    fn test_compiled_sets_preserve_valid_patterns_alongside_invalid_char_class() {
-        let glob_patterns: Vec<String> = vec!["tests/[z-a]/*.rs".into(), "src/**/*.rs".into()];
-        let glob_set = CompiledGlobSet::new(&glob_patterns);
-        assert_eq!(glob_set.is_match("src/lib.rs"), matches_any("src/lib.rs", &glob_patterns));
-        assert!(glob_set.is_match("src/lib.rs"));
-        assert!(!glob_set.is_match("tests/a/lib.rs"));
-
-        let fn_patterns: Vec<String> = vec!["bad[z-a]*".into(), "ureq*".into()];
-        let fn_set = CompiledFnmatchSet::new(&fn_patterns);
-        assert!(fn_set.is_match("ureq::get"));
-        assert!(!fn_set.is_match("serde_json"));
     }
 }

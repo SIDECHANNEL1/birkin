@@ -29,7 +29,7 @@ struct LoopEditState {
 }
 
 const FRONTEND_EXTS: &[&str] = &[".tsx", ".jsx", ".svelte", ".vue", ".html", ".htm", ".ts", ".js"];
-const BACKEND_EXTS: &[&str] = &[".rs", ".go", ".py", ".ts", ".js", ".mjs", ".cjs"];
+const BACKEND_EXTS: &[&str] = &[".rs", ".go", ".py", ".ts", ".js", ".mjs", ".cjs", ".swift"];
 const SELF_EXEMPT_GUARDS: &[&str] = &[
     "src/sensors/deterministic.rs", "src/sensors/surface.rs", "src/loop_enforcement.rs",
     "src/pre_tool_guard.rs", "src/script_guard.rs", "src/gate_audit.rs",
@@ -145,7 +145,7 @@ pub fn is_test_source_path(rel: &str) -> bool {
     if dirs.iter().any(|d| low.starts_with(d) || low.contains(&format!("/{d}"))) { return true; }
     let base = low.rsplit('/').next().unwrap_or(low.as_str());
     base == "conftest.py" || (base.starts_with("test_") && base.ends_with(".py"))
-        || base.ends_with("_test.go") || base.ends_with("_test.rs")
+        || base.ends_with("_test.go") || base.ends_with("_test.rs") || base.ends_with("tests.swift")
         || base.contains(".test.") || base.contains(".spec.") || base.contains("_spec.") || base.contains(".stories.")
 }
 
@@ -166,7 +166,7 @@ pub fn production_subsystem(rel: &str) -> Option<String> {
     if clean.is_empty() || is_bootstrap_or_plan_path(clean) || is_test_source_path(clean) { return None; }
     let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
     if segs.len() <= 1 { return Some("root".to_string()); }
-    const CONTAINERS: &[&str] = &["src", "app", "apps", "packages", "services", "crates", "cmd", "internal", "pkg", "lib"];
+    const CONTAINERS: &[&str] = &["src", "sources", "app", "apps", "packages", "services", "crates", "cmd", "internal", "pkg", "lib"];
     let seg0 = segs[0].to_ascii_lowercase();
     if segs.len() >= 3 && CONTAINERS.contains(&seg0.as_str()) { return Some(format!("{seg0}/{}", segs[1].to_ascii_lowercase())); }
     Some(seg0)
@@ -248,7 +248,7 @@ pub fn check_orchestration_gate(path: &Path, session_id: Option<&str>, state_dir
 }
 
 fn is_frontend_path(rel: &str) -> bool { let l = rel.replace('\\', "/").to_ascii_lowercase(); !l.ends_with(".d.ts") && FRONTEND_EXTS.iter().any(|e| l.ends_with(e)) }
-fn is_backend_path(rel: &str) -> bool { let l = rel.replace('\\', "/").to_ascii_lowercase(); !l.ends_with(".d.ts") && BACKEND_EXTS.iter().any(|e| l.ends_with(e)) }
+fn is_backend_path(rel: &str, swift_on: bool) -> bool { let l = rel.replace('\\', "/").to_ascii_lowercase(); !l.ends_with(".d.ts") && (swift_on || !l.ends_with(".swift")) && BACKEND_EXTS.iter().any(|e| l.ends_with(e)) }
 fn is_self_exempt_guard(rel: &str, is_birkin: bool) -> bool { is_birkin && SELF_EXEMPT_GUARDS.contains(&rel.replace('\\', "/").trim_start_matches("./")) }
 
 fn class_tokens(line: &str) -> Vec<&str> {
@@ -370,19 +370,20 @@ pub fn audit_global_ui_anti_slop_repo(repo_root: &Path, spec: &ProjectSpec, ui_p
 }
 
 fn scan_backend_floor_content(
-    rel: &str, content: &str, loop_policy: &LoopEnforcementPolicy, pretool: bool, is_birkin_repo: bool,
+    rel: &str, content: &str, loop_policy: &LoopEnforcementPolicy, pretool: bool, is_birkin_repo: bool, swift_on: bool,
 ) -> Vec<(String, usize, String, String)> {
     let mut hits = Vec::new();
     if !loop_policy.enforce_loop_gates || !loop_policy.enforce_global_backend_floor
-        || !is_backend_path(rel) || is_test_source_path(rel) || is_self_exempt_guard(rel, is_birkin_repo)
+        || !is_backend_path(rel, swift_on) || is_test_source_path(rel) || is_self_exempt_guard(rel, is_birkin_repo)
     { return hits; }
     let low = rel.to_ascii_lowercase();
-    let (is_rs, is_go, is_py) = (low.ends_with(".rs"), low.ends_with(".go"), low.ends_with(".py"));
+    let (is_rs, is_go, is_py, is_sw) = (low.ends_with(".rs"), low.ends_with(".go"), low.ends_with(".py"), low.ends_with(".swift"));
     let is_js = low.ends_with(".ts") || low.ends_with(".js") || low.ends_with(".mjs") || low.ends_with(".cjs");
-    static RE: std::sync::OnceLock<[Regex; 8]> = std::sync::OnceLock::new();
-    let [rs_stub, py_stub, go_stub, js_stub, go_http, py_req, timeout_kw, cfg_test] = RE.get_or_init(|| [
+    static RE: std::sync::OnceLock<[Regex; 9]> = std::sync::OnceLock::new();
+    let [rs_stub, py_stub, go_stub, js_stub, sw_stub, go_http, py_req, timeout_kw, cfg_test] = RE.get_or_init(|| [
         Regex::new(r"\b(?:todo|unimplemented)!\s*\(").unwrap(), Regex::new(r"\braise\s+NotImplementedError\b").unwrap(),
         Regex::new(r#"\bpanic\s*\(\s*"(?i:todo|not implemented|unimplemented|stub)"#).unwrap(), Regex::new(r#"\bthrow\s+new\s+Error\s*\(\s*['"](?i:todo|not implemented|unimplemented|stub)"#).unwrap(),
+        Regex::new(r#"\bfatalError\s*\(\s*"(?i:todo|not implemented|unimplemented|stub)"#).unwrap(),
         Regex::new(r"(?:\bhttp\.(?:Get|Post|PostForm|Head)\s*\(|&\s*http\.Client\s*\{\s*\})").unwrap(), Regex::new(r"\brequests\.(?:get|post|put|patch|delete|head|request)\s*\([^)]*\)").unwrap(),
         Regex::new(r"\btimeout\s*=").unwrap(), Regex::new(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap(),
     ]);
@@ -393,7 +394,7 @@ fn scan_backend_floor_content(
         if t.is_empty() || t.starts_with("//") || t.starts_with('#') || t.starts_with('*') || t.starts_with("/*") { continue; }
         let ln = idx + 1;
         let stub_count = if is_rs { rs_stub.find_iter(line).count() } else if is_py { py_stub.find_iter(line).count() }
-            else if is_go { go_stub.find_iter(line).count() } else if is_js { js_stub.find_iter(line).count() } else { 0 };
+            else if is_go { go_stub.find_iter(line).count() } else if is_js { js_stub.find_iter(line).count() } else if is_sw { sw_stub.find_iter(line).count() } else { 0 };
         for _ in 0..stub_count {
             hits.push(((if pretool { "PRETOOL_BACKEND_PROD_STUB" } else { "BACKEND_PROD_STUB" }).into(), ln,
                 format!("Production stub / unimplemented placeholder found in {rel}:{ln}."), "Implement real production behavior or return a typed domain error instead of shipping stubs.".into()));
@@ -410,9 +411,12 @@ fn scan_backend_floor_content(
 fn check_backend_edit_baseline(path: &Path, existing: Option<&str>, resulting: &str, loop_policy: &LoopEnforcementPolicy) -> Option<LoopBlock> {
     let (rel, repo_root) = edit_rel_and_repo(path);
     let is_birkin = repo_root.as_deref().is_some_and(is_birkin_repo_root);
-    let next_hits = scan_backend_floor_content(&rel, resulting, loop_policy, true, is_birkin);
+    let spec = repo_root.as_deref().and_then(|r| crate::project_models::load_project_spec(r, None).ok());
+    let swift_on = !rel.to_ascii_lowercase().ends_with(".swift") || spec.is_none_or(|(s, _)| s.swift_enabled()
+        || (!path.is_absolute() && !s.project.languages.iter().any(|l| l == "swift") && !repo_root.as_deref().is_some_and(|r| r.join(&rel).exists())));
+    let next_hits = scan_backend_floor_content(&rel, resulting, loop_policy, true, is_birkin, swift_on);
     if next_hits.is_empty() { return None; }
-    first_new_hit(existing.map(|p| scan_backend_floor_content(&rel, p, loop_policy, true, is_birkin)).unwrap_or_default(), next_hits)
+    first_new_hit(existing.map(|p| scan_backend_floor_content(&rel, p, loop_policy, true, is_birkin, swift_on)).unwrap_or_default(), next_hits)
 }
 
 /// Gate D (pre-tool): Check backend file edit against global production-floor guards.
@@ -422,11 +426,12 @@ pub fn check_global_backend_floor_edit(path: &Path, content: &str, loop_policy: 
 pub fn audit_global_backend_floor_repo(repo_root: &Path, spec: &ProjectSpec, loop_policy: &LoopEnforcementPolicy) -> Vec<ProjectFinding> {
     if !loop_policy.enforce_loop_gates || !loop_policy.enforce_global_backend_floor { return Vec::new(); }
     let is_birkin = spec.project.name == "birkin" || is_birkin_repo_root(repo_root);
+    let swift_on = spec.swift_enabled();
     let mut findings = Vec::new();
     for (path, rel) in walk_repo_files(repo_root, &spec.project.exclude_globs) {
-        if !is_backend_path(&rel) || is_test_source_path(&rel) || is_self_exempt_guard(&rel, is_birkin) { continue; }
+        if !is_backend_path(&rel, swift_on) || is_test_source_path(&rel) || is_self_exempt_guard(&rel, is_birkin) { continue; }
         let Ok(raw) = fs::read_to_string(&path) else { continue };
-        for (r, ln, m, rem) in scan_backend_floor_content(&rel, &raw, loop_policy, false, is_birkin) { findings.push(proj_finding(r, "invariant", Some(rel.clone()), Some(ln), m, rem)); }
+        for (r, ln, m, rem) in scan_backend_floor_content(&rel, &raw, loop_policy, false, is_birkin, swift_on) { findings.push(proj_finding(r, "invariant", Some(rel.clone()), Some(ln), m, rem)); }
     }
     findings
 }
@@ -555,7 +560,7 @@ pub fn audit_unspecced_repo_files(repo_root: &Path, files: Option<&[PathBuf]>, p
     for (path, rel) in &targets {
         let Ok(raw) = fs::read_to_string(path) else { continue };
         for (r, ln, m, rem) in scan_ui_anti_slop_content(rel, &raw, &policy.ui_philosophy, true, false) { findings.push(proj_finding(r, "invariant", Some(rel.clone()), Some(ln), m, rem)); }
-        for (r, ln, m, rem) in scan_backend_floor_content(rel, &raw, &policy.loop_enforcement, false, is_birkin) { findings.push(proj_finding(r, "invariant", Some(rel.clone()), Some(ln), m, rem)); }
+        for (r, ln, m, rem) in scan_backend_floor_content(rel, &raw, &policy.loop_enforcement, false, is_birkin, false) { findings.push(proj_finding(r, "invariant", Some(rel.clone()), Some(ln), m, rem)); }
     }
     findings
 }
@@ -572,12 +577,10 @@ pub fn check_loop_enforcement_static(policy: &LoopEnforcementPolicy, plugins_dir
     if !policy.enforce_loop_gates { return Vec::new(); }
     let mut findings = Vec::new();
     if policy.max_inline_edit_files < 1 {
-        findings.push(policy_finding("POLICY_LOOP_MAX_FILES_INVALID", format!("`loop_enforcement.max_inline_edit_files` ({}) must be >= 1.", policy.max_inline_edit_files),
-            "Set `loop_enforcement.max_inline_edit_files` to at least 1 (recommended: 3) in birkin-policy.yaml.".into(), BTreeMap::from([("configured".into(), json!(policy.max_inline_edit_files)), ("min".into(), json!(1))])));
+        findings.push(policy_finding("POLICY_LOOP_MAX_FILES_INVALID", format!("`loop_enforcement.max_inline_edit_files` ({}) must be >= 1.", policy.max_inline_edit_files), "Set `loop_enforcement.max_inline_edit_files` to at least 1 (recommended: 3) in birkin-policy.yaml.".into(), BTreeMap::from([("configured".into(), json!(policy.max_inline_edit_files)), ("min".into(), json!(1))])));
     }
     if policy.max_inline_subsystems < 2 {
-        findings.push(policy_finding("POLICY_LOOP_MAX_SUBSYSTEMS_INVALID", format!("`loop_enforcement.max_inline_subsystems` ({}) must be >= 2.", policy.max_inline_subsystems),
-            "Set `loop_enforcement.max_inline_subsystems` to at least 2 in birkin-policy.yaml.".into(), BTreeMap::from([("configured".into(), json!(policy.max_inline_subsystems)), ("min".into(), json!(2))])));
+        findings.push(policy_finding("POLICY_LOOP_MAX_SUBSYSTEMS_INVALID", format!("`loop_enforcement.max_inline_subsystems` ({}) must be >= 2.", policy.max_inline_subsystems), "Set `loop_enforcement.max_inline_subsystems` to at least 2 in birkin-policy.yaml.".into(), BTreeMap::from([("configured".into(), json!(policy.max_inline_subsystems)), ("min".into(), json!(2))])));
     }
     if policy.require_plugin_loop_hooks {
         if let Some(dir) = plugins_dir {
@@ -588,9 +591,7 @@ pub fn check_loop_enforcement_static(policy: &LoopEnforcementPolicy, plugins_dir
                 Some(hooks) => for req in ["pre_tool_call", "post_tool_call", "pre_verify"] { if !hooks.contains(req) { missing.push(req.to_string()); } },
             }
             if !missing.is_empty() {
-                findings.push(policy_finding("POLICY_LOOP_PLUGIN_HOOK_MISSING", format!("Birkin Hermes plugin loop hooks incomplete: {}.", missing.join(", ")),
-                    "Use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) so plugins/birkin/plugin.yaml declares pre_tool_call, post_tool_call, and pre_verify.".into(),
-                    BTreeMap::from([("plugin_yaml".into(), json!(plugin_yaml.to_string_lossy().into_owned())), ("missing_hooks".into(), json!(missing))])));
+                findings.push(policy_finding("POLICY_LOOP_PLUGIN_HOOK_MISSING", format!("Birkin Hermes plugin loop hooks incomplete: {}.", missing.join(", ")), "Use the private Hermes layer in SIDECHANNEL1/birkin-sidechannel (`birkin-hermes`) so plugins/birkin/plugin.yaml declares pre_tool_call, post_tool_call, and pre_verify.".into(), BTreeMap::from([("plugin_yaml".into(), json!(plugin_yaml.to_string_lossy().into_owned())), ("missing_hooks".into(), json!(missing))])));
             }
         }
     }

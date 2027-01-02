@@ -97,50 +97,6 @@ def matchesAnyGlobChars (pats : List (List Char)) (text : List Char) : Bool :=
 def matchesAnyGlob (pats : List String) (text : String) : Bool :=
   pats.any (fun p => globMatch p text)
 
-structure ScopedImportFact where
-  ruleId : String
-  rawImport : List Char
-  resolvedPath : Option (List Char)
-  deriving DecidableEq, Repr
-
-structure ForbiddenRuleFact where
-  id : String
-  forbidPatterns : List (List Char)
-  deriving DecidableEq, Repr
-
-def importViolatesRule (r : ForbiddenRuleFact) (imp : ScopedImportFact) : Bool :=
-  if r.id != imp.ruleId then false
-  else
-    matchesAnyGlobChars r.forbidPatterns imp.rawImport ||
-      match imp.resolvedPath with
-      | some rp => matchesAnyGlobChars r.forbidPatterns rp
-      | none => false
-
-def forbiddenHit (rules : List ForbiddenRuleFact) (imp : ScopedImportFact) : Bool :=
-  rules.any (fun r => importViolatesRule r imp)
-
-def noForbiddenImportsBool (rules : List ForbiddenRuleFact) (imps : List ScopedImportFact) : Bool :=
-  imps.all (fun imp => !forbiddenHit rules imp)
-
-theorem noForbiddenImportsBool_sound {rules : List ForbiddenRuleFact} {imps : List ScopedImportFact}
-    (h : noForbiddenImportsBool rules imps = true) :
-    ∀ imp ∈ imps, forbiddenHit rules imp = false := by
-  intro imp himp
-  have hb := List.all_eq_true.mp h imp himp
-  cases hhit : forbiddenHit rules imp
-  · rfl
-  · simp [hhit] at hb
-
-theorem noForbiddenImportsBool_append {rules : List ForbiddenRuleFact}
-    {xs ys : List ScopedImportFact}
-    (hx : ∀ imp ∈ xs, forbiddenHit rules imp = false)
-    (hy : ∀ imp ∈ ys, forbiddenHit rules imp = false) :
-    ∀ imp ∈ xs ++ ys, forbiddenHit rules imp = false := by
-  intro imp himp
-  rcases List.mem_append.mp himp with h | h
-  · exact hx imp h
-  · exact hy imp h
-
 def policyAllowed (deny allow : List String) (x : String) : Bool :=
   (!matchesAnyGlob deny x) && matchesAnyGlob allow x
 

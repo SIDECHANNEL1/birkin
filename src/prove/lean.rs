@@ -4,13 +4,18 @@
 //! declarative state machines, and boundary policies into a self-contained Lean 4 module
 //! verified strictly by Lean's kernel (zero `sorry`, zero `native_decide`, zero custom axioms).
 
+use crate::glob::expand_forbid_patterns;
 use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec};
 use crate::proof_models::{PolicyProofSpec, StateMachineSpec};
 use crate::prove::data::{emit_data_relations_lean, DataRelationsFacts};
 use crate::prove::ui::{emit_ui_uniformity_lean, UiUniformityFacts};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const LEAN_PRELUDE: &str = include_str!("../prove_prelude.lean");
+pub const LEAN_PRELUDE: &str = concat!(
+    include_str!("../prove_prelude.lean"),
+    "\n",
+    include_str!("../prove_forbid_prelude.lean"),
+);
 
 const IMPORT_PRELUDE_HEADER: &str = "import BirkinProofPrelude\nset_option maxRecDepth 65536\nset_option maxHeartbeats 1000000\nnamespace BirkinProof\n";
 const FORBIDDEN_IMPORT_CHUNK_SIZE: usize = 256;
@@ -394,10 +399,11 @@ pub fn generate_lean_obligation_with_mode(
             .forbidden_imports
             .iter()
             .map(|r| {
+                let expanded = expand_forbid_patterns(&r.forbid_patterns);
                 format!(
                     "{{ id := {}, forbidPatterns := {} }}",
                     escape_lean_str(&r.id),
-                    lean_char_list_list(&r.forbid_patterns)
+                    lean_char_list_list(&expanded)
                 )
             })
             .collect();
@@ -424,7 +430,7 @@ pub fn generate_lean_obligation_with_mode(
         if imps_lean.is_empty() {
             out.push_str("def repoScopedImports : List ScopedImportFact := []\n");
             out.push_str(
-                "theorem repo_no_forbidden_imports : ∀ imp ∈ repoScopedImports, forbiddenHit repoForbiddenRules imp = false :=\n  noForbiddenImportsBool_sound (by decide)\n",
+                "theorem repo_no_forbidden_imports : ∀ imp ∈ repoScopedImports, forbiddenHit repoForbiddenRules imp = false :=\n  noForbiddenImportsFast_sound (by decide)\n",
             );
             theorems.push("BirkinProof.repo_no_forbidden_imports".into());
         } else {
@@ -435,7 +441,7 @@ pub fn generate_lean_obligation_with_mode(
                     chunk.join(", "),
                 ));
                 out.push_str(&format!(
-                    "theorem repo_no_forbidden_imports_chunk_{idx} : ∀ imp ∈ repoScopedImports_chunk_{idx}, forbiddenHit repoForbiddenRules imp = false :=\n  noForbiddenImportsBool_sound (by decide)\n",
+                    "theorem repo_no_forbidden_imports_chunk_{idx} : ∀ imp ∈ repoScopedImports_chunk_{idx}, forbiddenHit repoForbiddenRules imp = false :=\n  noForbiddenImportsFast_sound (by decide)\n",
                 ));
                 theorems.push(format!("BirkinProof.repo_no_forbidden_imports_chunk_{idx}"));
             }

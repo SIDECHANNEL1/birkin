@@ -163,6 +163,11 @@ fn prove_positive_full_stack_and_receipt_pinning() {
         .contains_key("BirkinProof.pol_model_boundary_deny_dominates"));
 
     // Record prove receipt and verify revision-pinned admission gate
+    let mut meta = serde_json::Map::new();
+    meta.insert("architecture_dag_proved".into(), serde_json::json!(outcome.architecture_dag_proved));
+    meta.insert("layer_edges_proved".into(), serde_json::json!(outcome.layer_edges_proved));
+    meta.insert("cross_layer_edges_proved".into(), serde_json::json!(outcome.cross_layer_edges_proved));
+    meta.insert("forbidden_imports_proved".into(), serde_json::json!(outcome.forbidden_imports_proved));
     append_receipt(
         root,
         &clean_spec,
@@ -173,7 +178,7 @@ fn prove_positive_full_stack_and_receipt_pinning() {
         outcome.duration_ms,
         &[],
         &outcome.files_checked,
-        serde_json::Map::new(),
+        meta,
     )
     .unwrap();
     let gate = verify_receipts_for_current_state(root, &clean_spec, &["prove".into()], true);
@@ -461,8 +466,12 @@ proofs:
         fail_out.findings
     );
 
-    // Fix the violation and confirm Lean proves compliance.
-    fs::write(root.join("src/bridge/tools.rs"), "pub fn good() -> usize { 42 }\n").unwrap();
+    // Fix the violation with a permitted import and confirm Lean proves compliance.
+    fs::write(
+        root.join("src/bridge/tools.rs"),
+        "use std::collections::BTreeMap;\npub fn good() -> usize { BTreeMap::<u8, u8>::new().len() }\n",
+    )
+    .unwrap();
     let pass_out = run_prove(root, &spec, None, false);
     assert_eq!(pass_out.exit_code, EXIT_PASS, "findings={:?}", pass_out.findings);
     assert!(pass_out.theorems_proved.iter().any(|t| t == "BirkinProof.repo_no_forbidden_imports"));

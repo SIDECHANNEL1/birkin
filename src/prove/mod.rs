@@ -12,6 +12,7 @@ pub mod scan;
 pub mod scan_cache;
 pub mod ui;
 
+use crate::arch_vacuity::{maybe_arch_no_edges_finding, ArchVacuityCounts};
 use crate::constants::{combine_exit_codes, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::prove::audit::{
@@ -26,7 +27,7 @@ use crate::prove::data::extract_data_relations_facts;
 use crate::prove::lean::{
     generate_lean_obligation_with_mode, LayerEdgeFact, ScopedImportFact, LEAN_PRELUDE,
 };
-use crate::prove::scan::extract_codebase_facts_with_cache_mode;
+use crate::prove::scan::extract_codebase_facts_detailed;
 use crate::prove::scan_cache::{is_default_cache_outside_repo, ProveCacheMode};
 use crate::prove::ui::extract_ui_uniformity_facts;
 use serde_json::Value;
@@ -47,6 +48,7 @@ pub struct ProveOutcome {
     pub architecture_dag_proved: bool,
     pub total_import_edges: usize,
     pub layer_edges_proved: usize,
+    pub cross_layer_edges_proved: usize,
     pub forbidden_imports_proved: usize,
     pub state_machine_ids: Vec<String>,
     pub policy_ids: Vec<String>,
@@ -70,7 +72,7 @@ pub fn extract_codebase_facts(
     usize,
     Vec<ProjectFinding>,
 ) {
-    extract_codebase_facts_with_cache_mode(repo_root, spec, ProveCacheMode::Default)
+    crate::prove::scan::extract_codebase_facts_with_cache_mode(repo_root, spec, ProveCacheMode::Default)
 }
 
 fn emit_io_err(file: Option<String>, message: String, remediation: &str) -> Box<ProjectFinding> {
@@ -144,8 +146,18 @@ pub fn run_prove_with_options(
     } else {
         ProveCacheMode::Disabled
     };
-    let (layer_edges, scoped_imports, files_checked, total_import_edges, counterexamples) =
-        extract_codebase_facts_with_cache_mode(&resolved_root, spec, cache_mode);
+    let facts = extract_codebase_facts_detailed(&resolved_root, spec, cache_mode);
+    let (layer_edges, scoped_imports, files_checked, total_import_edges, layered_code_files, forbidden_from_files, layer_file_counts, forbidden_file_counts, counterexamples) = (
+        facts.layer_edges,
+        facts.scoped_imports,
+        facts.checked,
+        facts.total_edges,
+        facts.layered_code_files,
+        facts.forbidden_from_files,
+        facts.layer_file_counts,
+        facts.forbidden_file_counts,
+        facts.counterexamples,
+    );
 
     let has_generated = (spec.proofs.prove_architecture
         && (!spec.architecture.layers.is_empty()
@@ -175,6 +187,7 @@ pub fn run_prove_with_options(
             architecture_dag_proved: false,
             total_import_edges,
             layer_edges_proved: 0,
+            cross_layer_edges_proved: 0,
             forbidden_imports_proved: 0,
             state_machine_ids: Vec::new(),
             policy_ids: Vec::new(),
@@ -213,6 +226,28 @@ pub fn run_prove_with_options(
         findings.extend(dr_findings);
         facts
     });
+
+    let cross_layer_edges_proved = layer_edges.iter().filter(|e| e.src_layer != e.dst_layer).count();
+    let vacuity_finding = if spec.proofs.prove_architecture {
+        let counts = ArchVacuityCounts {
+            layered_code_files,
+            cross_layer_edges: cross_layer_edges_proved,
+            forbidden_from_files,
+            scoped_import_facts: scoped_imports.len(),
+            total_import_edges,
+            layer_file_counts: &layer_file_counts,
+            forbidden_file_counts: &forbidden_file_counts,
+            checked_files: &files_checked,
+        };
+        maybe_arch_no_edges_finding(spec, &counts, "proof")
+    } else {
+        None
+    };
+    let vacuous_arch = vacuity_finding.is_some();
+    if let Some(vf) = vacuity_finding {
+        findings.push(vf);
+        codes.push(EXIT_STATIC);
+    }
 
     let wants_emit = emit_override.is_some() || spec.proofs.emit_path.is_some();
     let effective_mem = crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb);
@@ -278,7 +313,7 @@ pub fn run_prove_with_options(
                             )
                         });
                         if let Some(ref key) = ckey {
-                            if !wants_emit {
+                            if !wants_emit && !vacuous_arch {
                                 if let Some(hit) = lookup_proof_cache(key) {
                                     g_axioms.extend(hit.axioms_audited);
                                     g_theorems.extend(hit.theorems_proved);
@@ -319,7 +354,7 @@ pub fn run_prove_with_options(
                                         g_axioms.extend(parsed);
                                         g_theorems.extend(ob.theorems);
                                         g_codes.push(EXIT_PASS);
-                                        if ok_ax {
+                                        if ok_ax && !vacuous_arch {
                                             if let (Some(ref key), Some(ref ver)) = (&ckey, &lean_ver) {
                                                 store_proof_cache(key, ver, &g_theorems, &g_axioms);
                                             }
@@ -428,7 +463,7 @@ pub fn run_prove_with_options(
                     emitted_path = ge;
                     if ghit { cache_hits += 1; }
                     prelude_cached = gpre;
-                    architecture_dag_proved = gm.0;
+                    architecture_dag_proved = gm.0 && !vacuous_arch && theorems_proved.iter().any(|t| t == "BirkinProof.repo_dag_acyclic");
                     layer_edges_proved = gm.1;
                     forbidden_imports_proved = gm.2;
                     state_machine_ids = gm.3;
@@ -489,6 +524,7 @@ pub fn run_prove_with_options(
         architecture_dag_proved,
         total_import_edges,
         layer_edges_proved,
+        cross_layer_edges_proved,
         forbidden_imports_proved,
         state_machine_ids,
         policy_ids,

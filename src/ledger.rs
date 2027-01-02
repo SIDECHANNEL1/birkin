@@ -499,14 +499,64 @@ pub fn append_receipt_durable_with_io(
     Ok(entry)
 }
 
+fn receipt_satisfies_base(entry: &Map<String, Value>, req: &str, spec: &ProjectSpec, spec_sha: &str) -> bool {
+    let base_ok = !entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
+        && entry.get("command").and_then(Value::as_str) == Some(req)
+        && entry.get("exit_code").and_then(Value::as_i64) == Some(0)
+        && entry.get("outcome").and_then(Value::as_str) == Some("PASS")
+        && entry.get("spec_sha256").and_then(Value::as_str) == Some(spec_sha);
+    if !base_ok { return false; }
+    let meta = entry.get("meta").and_then(Value::as_object);
+    if (req == "check" || req == "verify")
+        && meta.and_then(|m| m.get("partial")).and_then(Value::as_bool) == Some(true)
+    {
+        return false;
+    }
+    if req == "prove" && spec.proofs.prove_architecture {
+        let swift_disabled_only = !spec.swift_enabled()
+            && !spec.project.languages.is_empty()
+            && spec.project.languages.iter().all(|l| l == "swift")
+            && !entry.get("files_checked").and_then(Value::as_array)
+                .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|r| crate::constants::is_code_path(r, false)));
+        let (n_layers, has_forb) = (spec.architecture.layers.len(), !spec.architecture.forbidden_imports.is_empty());
+        let dag_ok = meta.and_then(|m| m.get("architecture_dag_proved")).and_then(Value::as_bool) == Some(true);
+        let cross = meta.and_then(|m| m.get("cross_layer_edges_proved")).and_then(Value::as_u64).unwrap_or(0);
+        let forb = meta.and_then(|m| m.get("forbidden_imports_proved")).and_then(Value::as_u64).unwrap_or(0);
+        if swift_disabled_only {
+            if n_layers >= 1 && !dag_ok { return false; }
+        } else if (n_layers >= 2 && (!dag_ok || cross == 0))
+            || (n_layers == 1 && (!dag_ok || !has_forb || forb == 0))
+            || (n_layers == 0 && has_forb && forb == 0)
+        { return false; }
+    }
+    true
+}
+
+fn match_required_receipts<F>(
+    entries: &[Map<String, Value>], required_commands: &[String], spec: &ProjectSpec, spec_sha: &str, pred: F,
+) -> (Map<String, Value>, Vec<String>)
+where F: Fn(&Map<String, Value>) -> bool {
+    let (mut matched, mut missing) = (Map::new(), Vec::new());
+    for req in required_commands {
+        let found = entries.iter().rev().find_map(|entry| {
+            let ok = receipt_satisfies_base(entry, req.as_str(), spec, spec_sha) && pred(entry);
+            ok.then(|| json!({
+                "recorded_at": entry.get("recorded_at"), "surface": entry.get("surface"),
+                "receipt_sha256": entry.get("receipt_sha256"), "duration_ms": entry.get("duration_ms"),
+            }))
+        });
+        match found { Some(v) => { matched.insert(req.clone(), v); } None => missing.push(req.clone()), }
+    }
+    (matched, missing)
+}
+
 pub fn verify_receipts_for_current_state(
     repo_root: &Path, spec: &ProjectSpec, required_commands: &[String], require_clean: bool,
 ) -> Value {
     let ledger_path = resolve_ledger_path(repo_root, spec);
     let entries = read_receipts(&ledger_path);
     let (chain_ok, chain_errors) = verify_chain(&entries);
-    let ignore_rel = relative_ignore(repo_root, &ledger_path);
-    let rev = git_revision_state(repo_root, ignore_rel.as_deref());
+    let rev = git_revision_state(repo_root, relative_ignore(repo_root, &ledger_path).as_deref());
     let spec_sha = canonical_spec_sha256(spec);
     if rev.tree_digest.is_none() || (require_clean && rev.git_dirty) {
         let reason = if rev.tree_digest.is_none() { "Cannot snapshot working tree" } else { "Working tree is dirty while --require-clean is set" };
@@ -517,26 +567,10 @@ pub fn verify_receipts_for_current_state(
             "matched": {}, "missing": required_commands,
         });
     }
-    let (mut matched, mut missing) = (Map::new(), Vec::new());
-    for req in required_commands {
-        let found = entries.iter().rev().find_map(|entry| {
-            let ok_entry = !entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
-                && entry.get("command").and_then(Value::as_str) == Some(req.as_str())
-                && entry.get("exit_code").and_then(Value::as_i64) == Some(0)
-                && entry.get("outcome").and_then(Value::as_str) == Some("PASS")
-                && entry.get("spec_sha256").and_then(Value::as_str) == Some(spec_sha.as_str())
-                && rev.tree_digest.as_deref().is_none_or(|td| entry.get("tree_digest").and_then(Value::as_str) == Some(td))
-                && rev.git_head.as_deref().is_none_or(|gh| entry.get("git_head").and_then(Value::as_str) == Some(gh));
-            ok_entry.then(|| json!({
-                "recorded_at": entry.get("recorded_at"), "surface": entry.get("surface"),
-                "receipt_sha256": entry.get("receipt_sha256"), "duration_ms": entry.get("duration_ms"),
-            }))
-        });
-        match found {
-            Some(v) => { matched.insert(req.clone(), v); }
-            None => missing.push(req.clone()),
-        }
-    }
+    let (matched, missing) = match_required_receipts(&entries, required_commands, spec, &spec_sha, |entry| {
+        rev.tree_digest.as_deref().is_none_or(|td| entry.get("tree_digest").and_then(Value::as_str) == Some(td))
+            && rev.git_head.as_deref().is_none_or(|gh| entry.get("git_head").and_then(Value::as_str) == Some(gh))
+    });
     let ok = chain_ok && missing.is_empty() && !required_commands.is_empty();
     json!({
         "status": if ok { "PASS" } else { "FAIL" }, "chain_ok": chain_ok, "chain_errors": chain_errors,
@@ -553,26 +587,10 @@ pub fn verify_receipts_for_commit_sha(
     let entries = read_receipts(&ledger_path);
     let (chain_ok, chain_errors) = verify_chain(&entries);
     let spec_sha = canonical_spec_sha256(spec);
-    let (mut matched, mut missing) = (Map::new(), Vec::new());
-    for req in required_commands {
-        let found = entries.iter().rev().find_map(|entry| {
-            let ok_entry = !entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false)
-                && entry.get("command").and_then(Value::as_str) == Some(req.as_str())
-                && entry.get("exit_code").and_then(Value::as_i64) == Some(0)
-                && entry.get("outcome").and_then(Value::as_str) == Some("PASS")
-                && entry.get("spec_sha256").and_then(Value::as_str) == Some(spec_sha.as_str())
-                && entry.get("git_dirty").and_then(Value::as_bool) == Some(false)
-                && entry.get("git_head").and_then(Value::as_str) == Some(commit_sha);
-            ok_entry.then(|| json!({
-                "recorded_at": entry.get("recorded_at"), "surface": entry.get("surface"),
-                "receipt_sha256": entry.get("receipt_sha256"), "duration_ms": entry.get("duration_ms"),
-            }))
-        });
-        match found {
-            Some(v) => { matched.insert(req.clone(), v); }
-            None => missing.push(req.clone()),
-        }
-    }
+    let (matched, missing) = match_required_receipts(&entries, required_commands, spec, &spec_sha, |entry| {
+        entry.get("git_dirty").and_then(Value::as_bool) == Some(false)
+            && entry.get("git_head").and_then(Value::as_str) == Some(commit_sha)
+    });
     let ok = chain_ok && missing.is_empty() && !required_commands.is_empty();
     json!({
         "status": if ok { "PASS" } else { "FAIL" }, "chain_ok": chain_ok, "chain_errors": chain_errors,

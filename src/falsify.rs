@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 use tempfile::TempDir;
 
-const SKIP_EPHEMERAL_DIRS: &[&str] = &[".git", "target", ".next", "__pycache__"];
+const SKIP_EPHEMERAL_DIRS: &[&str] = &[".git", "target", ".next", "__pycache__", ".build"];
 const MAX_COPY_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Serialize)]

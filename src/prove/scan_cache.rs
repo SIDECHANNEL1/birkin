@@ -49,6 +49,7 @@ pub enum CachedFileItems {
     Go(Vec<CachedLineTarget>),
     Ts(Vec<CachedLineTarget>),
     Lean(Vec<CachedLineTarget>),
+    Swift(Vec<CachedLineTarget>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +341,7 @@ fn expected_cache_lang(path: &str) -> Option<&'static str> {
         "rs" => Some("rust"),
         "go" => Some("go"),
         "lean" => Some("lean"),
+        "swift" => Some("swift"),
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some("ts"),
         _ => None,
     }
@@ -375,6 +377,9 @@ fn is_valid_import_entry(key: &str, entry: &CachedImportFileEntry) -> bool {
         }
         CachedFileItems::Lean(items) => {
             expected_lang == "lean" && items.iter().all(|it| it.line >= 1 && !it.target.is_empty())
+        }
+        CachedFileItems::Swift(items) => {
+            expected_lang == "swift" && items.iter().all(|it| it.line >= 1 && !it.target.is_empty())
         }
     }
 }

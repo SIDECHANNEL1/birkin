@@ -120,6 +120,56 @@ fn parsers_extract_python_go_rust_ts_and_lean_imports() {
         rules.contains(&"ARCH_FORBIDDEN_IMPORT:no-std-hashmap"),
         "missing Lean forbidden import: {rules:?}"
     );
+
+    // Swift: modifiers, `@testable`, `@_spi(...)`, declaration imports, comments, strings, `#if canImport(...)`
+    fs::create_dir_all(root.join("Sources/Core")).unwrap();
+    fs::create_dir_all(root.join("Sources/Motor")).unwrap();
+    fs::write(
+        root.join("Package.swift"),
+        r#"// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(
+    name: "Demo",
+    targets: [
+        .target(name: "Core"),
+        .target(name: "Motor", dependencies: ["Core"]),
+    ]
+)
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("Sources/Core/Types.swift"), "public struct CoreType {}\n").unwrap();
+    let swift_motor = root.join("Sources/Motor/Engine.swift");
+    fs::write(
+        &swift_motor,
+        concat!(
+            "// import DecoyLine\n",
+            "/* outer /* import DecoyNested */ import DecoyOuter */\n",
+            "\"\"\"\nimport DecoyMultiline\n\"\"\"\n",
+            "#\"import DecoyRaw\"#\n",
+            "#if canImport(GhostMod)\n",
+            "let hasGhost = true\n",
+            "#endif\n",
+            "import Foundation\n",
+            "@testable import Core\n",
+            "public import Motor\n",
+            "@_spi(Internals) package import Core\n",
+            "import struct Core.Types\n",
+        ),
+    )
+    .unwrap();
+    let swift_edges = extract_imports_for_file(&swift_motor, root, None);
+    let swift_raws: Vec<&str> = swift_edges.iter().map(|e| e.raw.as_str()).collect();
+    assert_eq!(
+        swift_raws,
+        vec!["Foundation", "Core", "Motor", "Core", "Core.Types"],
+        "swift_edges={swift_edges:?}"
+    );
+    assert!(!swift_raws.iter().any(|r| r.contains("Decoy") || *r == "GhostMod"));
+    assert_eq!(swift_edges[0].resolved_path, None);
+    assert_eq!(swift_edges[1].resolved_path.as_deref(), Some("Sources/Core"));
+    assert_eq!(swift_edges[2].resolved_path.as_deref(), Some("Sources/Motor"));
+    assert_eq!(swift_edges[4].resolved_path.as_deref(), Some("Sources/Core"));
 }
 
 #[test]

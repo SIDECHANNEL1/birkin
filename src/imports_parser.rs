@@ -2,7 +2,10 @@
 //!
 //! Supports Python, Go, Rust, Lean 4, and TypeScript/JavaScript natively with zero external runtimes.
 
+use crate::glob::CompiledGlobSet;
 use crate::rust_ast_imports::{CachedRustFileEntry, RustAstParseCache};
+use crate::swift_lex::parse_swift_raw_imports;
+use crate::swiftpm::SwiftPackageIndex;
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -516,20 +519,37 @@ fn extract_lean_imports_from_str(file_path: &Path, repo_root: &Path, rel: &str, 
         .collect()
 }
 
+/// Extract Swift `import` statements using the unified Swift lexer and SwiftPM index.
+pub fn extract_swift_imports_from_str(
+    repo_root: &Path, rel: &str, text: &str, swift_pkg: Option<&SwiftPackageIndex>,
+) -> Vec<ImportEdge> {
+    let owned_pkg;
+    let pkg = match swift_pkg {
+        Some(p) => p,
+        None => { owned_pkg = SwiftPackageIndex::discover(repo_root, &CompiledGlobSet::new(&[])); &owned_pkg }
+    };
+    parse_swift_raw_imports(text)
+        .into_iter()
+        .map(|(line, raw)| ImportEdge::new(rel, line, raw.clone(), pkg.resolve_raw_import(&raw)))
+        .collect()
+}
+
+/// Extract Swift `import` statements from `file_path` on disk.
+pub fn extract_swift_imports(
+    file_path: &Path, repo_root: &Path, swift_pkg: Option<&SwiftPackageIndex>,
+) -> Vec<ImportEdge> {
+    let (Some(rel), Ok(text)) = (rel_posix(file_path, repo_root), fs::read_to_string(file_path)) else {
+        return Vec::new();
+    };
+    extract_swift_imports_from_str(repo_root, &rel, &text, swift_pkg)
+}
+
 /// Extract imports using already-loaded file text and an optional Rust AST parse cache.
 pub fn extract_imports_for_file_with_content(
-    file_path: &Path,
-    repo_root: &Path,
-    rel_path: &str,
-    content: &str,
-    go_module: Option<&str>,
-    rust_cache: Option<&RustAstParseCache>,
+    file_path: &Path, repo_root: &Path, rel_path: &str, content: &str,
+    go_module: Option<&str>, rust_cache: Option<&RustAstParseCache>, swift_pkg: Option<&SwiftPackageIndex>,
 ) -> (Vec<ImportEdge>, Option<CachedRustFileEntry>) {
-    let ext = file_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| format!(".{}", s.to_lowercase()))
-        .unwrap_or_default();
+    let ext = file_path.extension().and_then(|e| e.to_str()).map(|s| format!(".{}", s.to_lowercase())).unwrap_or_default();
     match ext.as_str() {
         ".py" => (extract_python_imports_from_str(file_path, repo_root, rel_path, content), None),
         ".go" => (extract_go_imports_from_str(repo_root, rel_path, content, go_module), None),
@@ -537,10 +557,10 @@ pub fn extract_imports_for_file_with_content(
             let (hits, entry, _) = crate::rust_ast_imports::extract_rust_ast_imports_cached(
                 file_path, repo_root, rel_path, content, rust_cache,
             );
-            let edges = hits.into_iter().map(|h| ImportEdge::new(rel_path, h.line, h.raw, h.resolved_path)).collect();
-            (edges, entry)
+            (hits.into_iter().map(|h| ImportEdge::new(rel_path, h.line, h.raw, h.resolved_path)).collect(), entry)
         }
         ".lean" => (extract_lean_imports_from_str(file_path, repo_root, rel_path, content), None),
+        ".swift" => (extract_swift_imports_from_str(repo_root, rel_path, content, swift_pkg), None),
         s if TS_EXTENSIONS.contains(&s) => (extract_ts_imports_from_str(file_path, repo_root, rel_path, content), None),
         _ => (Vec::new(), None),
     }
@@ -558,6 +578,7 @@ pub fn extract_imports_for_file(file_path: &Path, repo_root: &Path, go_module: O
         ".go" => extract_go_imports(file_path, repo_root, go_module),
         ".rs" => extract_rust_imports(file_path, repo_root),
         ".lean" => extract_lean_imports(file_path, repo_root),
+        ".swift" => extract_swift_imports(file_path, repo_root, None),
         s if TS_EXTENSIONS.contains(&s) => extract_ts_imports(file_path, repo_root),
         _ => Vec::new(),
     }

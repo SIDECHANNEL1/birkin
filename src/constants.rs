@@ -10,6 +10,24 @@ pub const EXIT_LIVE_TRANSIENT: i32 = 3;
 pub const EXIT_DRIFT: i32 = 4;
 pub const EXIT_TOOL_ERROR: i32 = 5;
 
+/// Code file extensions scanned for import graphs, line budgets, and architecture proofs.
+pub const CODE_EXTENSIONS: &[&str] = &[
+    ".py", ".go", ".rs", ".lean", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+];
+
+/// Returns whether `ext` (lowercased, leading dot) is scanned as a code file for this spec.
+pub fn is_code_extension(ext: &str, swift_enabled: bool) -> bool {
+    CODE_EXTENSIONS.contains(&ext) && (swift_enabled || ext != ".swift")
+}
+
+/// Returns whether a repo-relative path has an enabled code-file extension.
+pub fn is_code_path(rel: &str, swift_enabled: bool) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    CODE_EXTENSIONS
+        .iter()
+        .any(|ext| lower.ends_with(ext) && (swift_enabled || *ext != ".swift"))
+}
+
 const PRECEDENCE: [i32; 6] = [
     EXIT_TOOL_ERROR,
     EXIT_STATIC,

@@ -50,6 +50,7 @@ architecture:
       remediation: "Model modules may only depend on core."
     - name: utils
       paths:
+        - "src/arch_vacuity.rs"
         - "src/autonomy_guard.rs"
         - "src/contracts/cadence.rs"
         - "src/config_utils.rs"
@@ -75,6 +76,8 @@ architecture:
         - "src/prove/coverage.rs"
         - "src/sensors/surface.rs"
         - "src/sensors/typography.rs"
+        - "src/swift_lex.rs"
+        - "src/swiftpm/**"
         - "src/verification_separation.rs"
       allowed_dependencies:
         - core
@@ -158,6 +161,7 @@ architecture:
   forbidden_imports:
     - id: no-network-in-static-or-models
       from_globs:
+        - "src/arch_vacuity.rs"
         - "src/contracts/authority.rs"
         - "src/autonomy_guard.rs"
         - "src/contracts/cadence.rs"
@@ -182,6 +186,8 @@ architecture:
         - "src/prove/coverage.rs"
         - "src/sensors/surface.rs"
         - "src/sensors/typography.rs"
+        - "src/swift_lex.rs"
+        - "src/swiftpm/**"
         - "src/verification_separation.rs"
         - "src/glob.rs"
         - "src/models.rs"
@@ -193,6 +199,8 @@ architecture:
         - "src/workflow_models.rs"
         - "src/imports_parser.rs"
         - "src/rust_ast_imports.rs"
+        - "src/swift_lex.rs"
+        - "src/swiftpm/**"
         - "src/lean_kernel.rs"
         - "src/lean_kernel_probe.rs"
         - "src/lean_certify.rs"
@@ -337,6 +345,7 @@ invariants:
         - "src/sensors/semantic.rs"
         - "src/ledger.rs"
         - "src/rust_ast_imports.rs"
+        - "src/swiftpm/**"
         - "src/client_sync.rs"
         - "src/steer.rs"
         - "src/gc.rs"

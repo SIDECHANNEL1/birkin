@@ -37,7 +37,7 @@ birkin init --write
 birkin guide
 ```
 
-Birkin detects Python, Go, Rust, Lean, and JavaScript or TypeScript project files. In `.birkin/config.yaml`, review the detected test commands, point `orientation.entry_docs` at your agent instructions, and add the dependency boundaries your project needs. Commit the configuration with your project. Birkin's own [configuration](.birkin/config.yaml) shows a working layer map and the HTTP import rule above.
+Birkin detects Python, Go, Rust, Lean, Swift, and JavaScript or TypeScript project files. In `.birkin/config.yaml`, review the detected test commands, point `orientation.entry_docs` at your agent instructions, and add the dependency boundaries your project needs. Commit the configuration with your project. Birkin's own [configuration](.birkin/config.yaml) shows a working layer map and the HTTP import rule above.
 
 ```sh
 birkin check --run-verify

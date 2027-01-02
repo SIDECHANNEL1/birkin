@@ -96,7 +96,7 @@ jobs:
       - name: Lint (clippy)
         run: cargo clippy --all-targets -- -D warnings
       - name: Test (Rust unit, Lean kernel, and integration suites)
-        run: cargo test --lib --test project_engine --test parsers_and_verify --test semantic_and_hooks --test git_workflows --test lean_kernel_and_certify --test lean_oracle_diff --test ops_admission --test context_hygiene_and_plugin --test cadence_policy --test static_policy_skills
+        run: cargo test --lib --test project_engine --test parsers_and_verify --test semantic_and_hooks --test git_workflows --test lean_kernel_and_certify --test lean_oracle_diff --test ops_admission --test context_hygiene_and_plugin --test cadence_policy --test static_policy_skills --test glob_unit --test swift_support --test swift_round2 --test swift_round3 --test swift_round4 --test swift_round5 --test swift_round6
       - name: Verify policy YAML schema contract
         run: cargo test --test context_hygiene_and_plugin example_policy_schema_deserializes_and_validates
       - name: Test (workflow plan and scope contracts backed by birkin-kernel)
