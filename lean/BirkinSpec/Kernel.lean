@@ -18,7 +18,7 @@ def supportedOps : List String :=
   [ "info", "plan_valid", "plan_dispatch", "scope_admit", "authority_admit"
   , "stage_admit", "review_closure", "blocker_admit", "cutover_admit"
   , "delivery_admit", "typography_admit", "loop_admit"
-  , "unit_convergence_admit", "fanout_admit"
+  , "unit_convergence_admit", "fanout_admit", "approval_admit"
   ]
 
 private def optStr (obj : JVal) (key : String) (defaultVal : String := "") : Except String String :=
@@ -426,6 +426,9 @@ def handleRequest (req : JVal) : Except String JVal := do
       ("require_review_on_evaluate", .bool (fanoutRequiresReview freq)),
       ("initial_admission_proves_review", .bool (initialAdmissionProvesReview freq))
     ])
+  | "approval_admit" =>
+    let (admitted, reason?, nextState) ← BirkinSpec.ApprovalGateJson.evalApprovalRequest req
+    pure (BirkinSpec.ApprovalGateJson.encodeApprovalResponse kernelVersion contractVersion admitted reason? nextState)
   | other =>
     .error s!"unknown kernel operation '{other}'"
 

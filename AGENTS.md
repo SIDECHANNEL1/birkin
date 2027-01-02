@@ -17,11 +17,11 @@ Birkin is a native Rust verification engine (sub-10ms cold start) backed by a ma
 Imports may only point downward; `birkin check` enforces this mechanically, `birkin prove` proves layer-DAG acyclicity and extracted import compliance in Lean 4, and `BirkinSpec.LayerDag` proves acyclicity for Birkin itself:
 
 1. **core**: `constants.rs`, `glob.rs` (no internal imports)
-2. **models**: `models.rs`, `project_models.rs`, `proof_models.rs`, `unit_models.rs`, `workflow_models.rs` -> `core`
+2. **models**: `approval_models.rs`, `models.rs`, `project_models.rs`, `proof_models.rs`, `unit_models.rs`, `workflow_models.rs` -> `core`
 3. **utils**: `contracts/cadence.rs`, `config_utils.rs`, `fanout_io.rs`, `fanout_journal.rs`, `fanout_kanban.rs`, `fanout_state.rs`, `fanout_state_lock.rs`, `gate_audit.rs`, `git/`, `contracts/skill_routing.rs`, `sensors/surface.rs`, `sensors/typography.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `lean_kernel_probe.rs`, `ledger.rs`, `prove/` -> `core`, `models`
-4. **engines**: `static_check.rs`, `falsify.rs`, `fanout_cancel.rs`, `fanout_certificate.rs`, `contracts/fanout.rs`, `guides.rs`, `lean_certify.rs`, `contracts/ops.rs`, `project_init.rs`, `sensors/mod.rs`, `sensors/deterministic.rs`, `sensors/semantic.rs`, `verify.rs`, `contracts/plan.rs`, `contracts/scope.rs`, `contracts/authority.rs`, `contracts/stage.rs`, `contracts/delivery.rs`, `contracts/loop_convergence.rs`, `contracts/mod.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
+4. **engines**: `static_check.rs`, `falsify.rs`, `fanout_cancel.rs`, `fanout_certificate.rs`, `contracts/approval.rs`, `contracts/approval_adapter.rs`, `contracts/approval_codec.rs`, `contracts/approval_state.rs`, `contracts/fanout.rs`, `guides.rs`, `lean_certify.rs`, `contracts/ops.rs`, `project_init.rs`, `sensors/mod.rs`, `sensors/deterministic.rs`, `sensors/semantic.rs`, `verify.rs`, `contracts/plan.rs`, `contracts/scope.rs`, `contracts/authority.rs`, `contracts/stage.rs`, `contracts/delivery.rs`, `contracts/loop_convergence.rs`, `contracts/mod.rs`, `review_closure.rs`, `unit_convergence.rs`, `unit_runner.rs` -> `core`, `models`, `utils`
 5. **orchestration**: `client_sync.rs`, `gc.rs`, `steer.rs`, `hooks.rs`, `report.rs` -> `core`, `models`, `utils`, `engines`
-6. **cli**: `cli/`, `cli/falsify.rs`, `cli/project.rs`, `cli/ops.rs`, `cli/workflow.rs`, `cli/workflow_ops.rs`, `cli/workflow_stage.rs`, `cli/workflow_unit.rs`, `cli/workflow_unit_eval.rs`, `lib.rs`, `main.rs` -> lower layers
+6. **cli**: `cli/`, `cli/approval_gate.rs`, `cli/falsify.rs`, `cli/project.rs`, `cli/ops.rs`, `cli/workflow.rs`, `cli/workflow_ops.rs`, `cli/workflow_stage.rs`, `cli/workflow_unit.rs`, `cli/workflow_unit_eval.rs`, `lib.rs`, `main.rs` -> lower layers
 
 A module directory may hold files in more than one layer (`src/prove/` does); `.birkin/config.yaml` is the source of truth for the per-path layers, and this list names the directory once.
 
@@ -36,6 +36,7 @@ Zero `sorry` placeholders permitted:
 - `CadenceContract.lean`: fail-closed fleet live-cadence defaults and silent-streak nudge bounds.
 - `SkillRoutingContract.lean`: fail-closed fleet skill-routing bounds, turn-start hint budgets, and one-shot pre-tool gate invariants.
 - `PlanContract.lean`, `ScopeContract.lean`, `AuthorityContract.lean`, `FanoutAdmission.lean`, `StageAdmission.lean`, `ReviewClosure.lean`, `OpsAdmission.lean`, `UnitConvergence.lean`: workflow, pre-spawn fan-out & Kanban verifier-group admission (where initial admission never proves review), zero-trust worker evaluation, anti-negative-loop convergence, and operational admission invariants.
+- `ApprovalGate.lean`, `ApprovalGateJson.lean`: structured `ActionIntent` & `Approval` gate specification, single-use linearity, transactional batches, and `approval_admit` kernel exposure.
 - `Json.lean`, `Diagnostics.lean`, `Kernel.lean`: zero-dependency JSON codec, proved diagnostic equivalence theorems, and the production `birkin-kernel` executable (Mode A, ~10 ms, fail-closed) paired with `--certify` Lean kernel certificates (Mode B, ~0.3 s, `#print axioms` audited).
 - `Oracle.lean`: legacy line-oriented `birkin-oracle` retained for differential checks.
 
@@ -49,6 +50,8 @@ Zero `sorry` placeholders permitted:
 - Pair every new guard with both positive and negative (Proof-of-Life) tests.
 - Protected gate artifacts (`workflow.protected_paths`: `.birkin/config.yaml`, `lean/spec-coverage.yaml`, `.github/workflows/**`, `tests/**/expected*.json`) cannot be altered to hide failures; `birkin check` (`PROTECTED_PATH_MODIFIED`) and plan validation (`PLAN_PROTECTED_PATH`) fail closed unless justified by a `Gate-Change-Justification: <reason>` trailer (>= 20 chars) on every offending commit (and in plan `constraints`/`outcome`).
 - Boundary rule (`no-hermes-layer-in-core` in `.birkin/config.yaml`): the Hermes/SIDECHANNEL runtime layer (`hermes_*`, `model_sync`, `live`, `drift`) lives in `SIDECHANNEL1/birkin-sidechannel` and must not be imported under `src/`.
+- Capability-adapter boundary (`contracts/approval_adapter.rs`): when `approval_gate.enabled: true`, the only supported way to execute an external effect (`send`, `submit`, `post`, `delete`, `purchase`, `push`, `merge`) is an adapter that constructs `ActionIntent` from execution args, evaluates `decide`, and writes an `AdapterReceipt` before acting; prose is never classified.
+- Bypass observability (SHP-69): when `approval_gate.enabled: true`, Birkin observes Git tracked file deletions (`birkin check`, `hook pre-commit`), outbound `git push` updates (`hook pre-push`), merged PR heads, and `--detect-bypasses` streams, failing closed (`APPROVAL_BYPASS_DETECTED`) without a matching `AdapterReceipt`. Birkin cannot observe out-of-band external tools (`curl`, `sendmail`, `gh`, MCP servers) unless the host emits `ObservedExternalEffect`s.
 
 ## Canonical Admission Gate (Identical to CI)
 
@@ -82,4 +85,6 @@ birkin sawyer verify --pack <pack.json> --phase <preflight|staged|post-push>
 birkin review-closure verify <review-state.json> [--plan <plan.json> --task <id>] [--reviewer-identity <id>]
 birkin blocker verify <blocker.json> [--certify]
 birkin cutover verify <cutover.json> [--certify]
+birkin approval-gate [INPUT] [--audit-log <file>] [--detect-bypasses <file>] [--state <file>] [--now <rfc3339>] [--json]
+birkin hook pre-send [--input <file> | --json-stdin] [--state <file>] [--now <rfc3339>] [--json]
 ```

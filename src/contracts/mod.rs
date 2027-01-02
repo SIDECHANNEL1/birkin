@@ -7,6 +7,10 @@
 //! re-exports `delivery::current_git_branch` at the top level while keeping
 //! `loop_convergence::current_git_branch` available via its submodule path.
 
+pub mod approval;
+pub mod approval_adapter;
+pub mod approval_codec;
+pub mod approval_state;
 pub mod authority;
 pub mod cadence;
 pub mod delivery;
@@ -18,6 +22,18 @@ pub mod scope;
 pub mod skill_routing;
 pub mod stage;
 
+pub use approval::{
+    apply_guarded, apply_guarded_batch, build_signed_intent, compute_intent_digest,
+    compute_payload_digest, decide, decide_batch, decode_gate_request_bytes, decode_intent_bytes,
+    evaluate_decoded_request, evaluate_pre_dispatch_if_enabled, intent_well_formed,
+    parse_rfc3339_ms, DecodedGateRequest, GateEvalOutcome,
+};
+pub use approval_adapter::{
+    audit_pre_push_bypasses, audit_repo_observable_bypasses, detect_bypassed_effects,
+    detect_bypasses_from_bytes, execute_guarded_effect, execute_guarded_if_enabled,
+    observe_git_file_deletions, observe_git_push_updates, payload_from_json_bytes,
+    payload_from_raw_bytes, AdapterError, AdapterExecutionArgs, AdapterOutcome,
+};
 pub use authority::{build_authority_kernel_request, verify_dispatch, verify_dispatch_checked};
 pub use cadence::check_live_cadence;
 pub use delivery::{

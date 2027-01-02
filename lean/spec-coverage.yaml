@@ -530,3 +530,38 @@ surfaces:
       - BirkinSpec.ClaimGate.gate_rejects_uncited_manual
       - BirkinSpec.ClaimGate.gate_rejects_clarify_only
     last_checked: 2026-12-31
+  - name: ApprovalGate
+    lean_module: BirkinSpec.ApprovalGate
+    rust_counterpart: src/contracts/approval.rs
+    status: proven
+    axioms: [propext, Classical.choice, Quot.sound]
+    oracle_diff: tests/approval_gate_props.rs
+    theorems_audited: 16
+    theorems:
+      - BirkinSpec.ApprovalGate.admit_implies_matching_unconsumed_approval
+      - BirkinSpec.ApprovalGate.no_admit_without_valid_intent
+      - BirkinSpec.ApprovalGate.consumption_is_linear_single_approval
+      - BirkinSpec.ApprovalGate.consumption_decrements_supply_and_bounds_batch
+      - BirkinSpec.ApprovalGate.intent_nonce_single_use
+      - BirkinSpec.ApprovalGate.rejected_intent_preserves_prior_work
+      - BirkinSpec.ApprovalGate.rejected_batch_preserves_prior_work
+      - BirkinSpec.ApprovalGate.digest_mismatch_never_admits
+      - BirkinSpec.ApprovalGate.non_user_source_never_admits
+      - BirkinSpec.ApprovalGate.expired_or_unordered_never_admits
+      - BirkinSpec.ApprovalGate.revoked_approval_never_admits
+      - BirkinSpec.ApprovalGate.witness_valid_intent_and_approval_admits
+      - BirkinSpec.ApprovalGate.witness_missing_and_malformed_reject
+      - BirkinSpec.ApprovalGate.witness_linear_second_use_rejects
+      - BirkinSpec.ApprovalGate.witness_rejection_keeps_nonempty_prior_work
+      - BirkinSpec.ApprovalGate.witness_ttl_revocation_and_source_reject
+    last_checked: 2027-01-02
+  - name: ApprovalGateJson
+    lean_module: BirkinSpec.ApprovalGateJson
+    rust_counterpart: src/lean_kernel.rs
+    status: no_theorem
+    axioms: []
+    oracle_diff: tests/approval_gate_props.rs
+    theorems_audited: 0
+    theorems: []
+    last_checked: 2027-01-02
+    notes: Kernel JSON codec for approval_admit; defines no theorems. Differential tested against Rust.

@@ -1,0 +1,84 @@
+{
+  "events": [
+    {
+      "event": "intent_registered",
+      "intent": {
+        "schema_version": 1,
+        "kind": "submit",
+        "target": {
+          "form_id": "luma-application",
+          "kind": "submit",
+          "url": "https://lu.ma/apply/evt-2027-rust"
+        },
+        "payload": {
+          "applicant": "dev@example.com",
+          "seats": 1
+        },
+        "payload_digest": "sha256:b88395b313ca6771dc1d6a0718c7e626622ec813320a3e99881c43f2b846c7b7",
+        "intent_digest": "sha256:c36a55b362ac248241679b3f3ebdc8e1847c187ea19d64f351ac8ae15cad597b",
+        "turn_id": 1,
+        "created_at": "2027-01-02T15:00:00+09:00",
+        "nonce": "audit_nonce_00000000000001"
+      }
+    },
+    {
+      "event": "approval_granted",
+      "approval": {
+        "schema_version": 1,
+        "approval_id": "appr_fixture_000000001",
+        "producer": "user_confirm_action",
+        "intent_digest": "sha256:c36a55b362ac248241679b3f3ebdc8e1847c187ea19d64f351ac8ae15cad597b",
+        "turn_id": 1,
+        "granted_at": "2027-01-02T15:00:03+09:00",
+        "ttl_seconds": 120
+      }
+    },
+    {
+      "event": "dispatch_evaluated",
+      "now": "2027-01-02T15:00:10+09:00",
+      "intent": {
+        "schema_version": 1,
+        "kind": "submit",
+        "target": {
+          "form_id": "luma-application",
+          "kind": "submit",
+          "url": "https://lu.ma/apply/evt-2027-rust"
+        },
+        "payload": {
+          "applicant": "dev@example.com",
+          "seats": 1
+        },
+        "payload_digest": "sha256:b88395b313ca6771dc1d6a0718c7e626622ec813320a3e99881c43f2b846c7b7",
+        "intent_digest": "sha256:c36a55b362ac248241679b3f3ebdc8e1847c187ea19d64f351ac8ae15cad597b",
+        "turn_id": 1,
+        "created_at": "2027-01-02T15:00:00+09:00",
+        "nonce": "audit_nonce_00000000000001"
+      },
+      "expected_decision": "admit"
+    },
+    {
+      "event": "dispatch_evaluated",
+      "now": "2027-01-02T15:00:12+09:00",
+      "intent": {
+        "schema_version": 1,
+        "kind": "submit",
+        "target": {
+          "form_id": "luma-application",
+          "kind": "submit",
+          "url": "https://lu.ma/apply/evt-2027-rust"
+        },
+        "payload": {
+          "applicant": "dev@example.com",
+          "seats": 1
+        },
+        "payload_digest": "sha256:b88395b313ca6771dc1d6a0718c7e626622ec813320a3e99881c43f2b846c7b7",
+        "intent_digest": "sha256:c36a55b362ac248241679b3f3ebdc8e1847c187ea19d64f351ac8ae15cad597b",
+        "turn_id": 1,
+        "created_at": "2027-01-02T15:00:00+09:00",
+        "nonce": "audit_nonce_00000000000001"
+      },
+      "expected_decision": "reject",
+      "expected_reason": "intent-nonce-replayed"
+    }
+  ]
+}

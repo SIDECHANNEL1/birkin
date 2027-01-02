@@ -1,5 +1,6 @@
 //! Strict fail-closed models for per-repository Birkin specifications (.birkin/config.yaml).
 
+use crate::approval_models::ApprovalGateSpec;
 use crate::proof_models::ProofsSpec;
 use crate::workflow_models::WorkflowSpec;
 use serde::{Deserialize, Serialize};
@@ -330,6 +331,10 @@ pub struct FanoutSpec {
     pub plan_verifier_threshold: Option<u32>,
 }
 
+fn is_default_approval_gate(g: &ApprovalGateSpec) -> bool {
+    *g == ApprovalGateSpec::default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSpec {
@@ -355,6 +360,8 @@ pub struct ProjectSpec {
     pub proofs: ProofsSpec,
     #[serde(default)]
     pub workflow: WorkflowSpec,
+    #[serde(default, skip_serializing_if = "is_default_approval_gate")]
+    pub approval_gate: ApprovalGateSpec,
 }
 
 impl Default for ProjectSpec {
@@ -371,6 +378,7 @@ impl Default for ProjectSpec {
             fanout: FanoutSpec::default(),
             proofs: ProofsSpec::default(),
             workflow: WorkflowSpec::default(),
+            approval_gate: ApprovalGateSpec::default(),
         }
     }
 }
@@ -436,6 +444,7 @@ impl ProjectSpec {
         }
         self.proofs.validate()?;
         self.workflow.validate()?;
+        self.approval_gate.validate()?;
         Ok(())
     }
 }

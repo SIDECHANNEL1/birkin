@@ -1,6 +1,7 @@
 //! Hook CLI subcommand definitions and handlers (`birkin hook ...`).
 
 use crate::autonomy_guard::evaluate_autonomy_stop_guard;
+use crate::cli::approval_gate::{handle_hook_pre_send, PreSendArgs};
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::contracts::delivery::{
     evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
@@ -52,6 +53,8 @@ pub enum HookAction {
         #[arg(long = "target-branch")] target_branches: Vec<String>,
         #[arg(long)] policy: Option<PathBuf>,
     },
+    #[command(name = "pre-send")]
+    PreSend(PreSendArgs),
     #[command(name = "pre-complete")]
     PreComplete {
         #[arg(default_value = ".")] path: PathBuf,
@@ -88,26 +91,10 @@ pub fn detect_fragment_only_handoff_for_mode(
     }
     let low = trimmed.to_ascii_lowercase();
     let continuation_markers = [
-        "also passed",
-        "passed as well",
-        "standalone verification also",
-        "re-verification passed",
-        "re-verification also",
-        "as mentioned above",
-        "see above",
-        "same as above",
-        "per above",
-        "checks pass now",
-        "all good now",
-        "verified now",
-        "単独検証も",
-        "再検証も",
-        "も通過",
-        "も通りました",
-        "上記の通り",
-        "前述の通り",
-        "先ほどの",
-        "さきほどの",
+        "also passed", "passed as well", "standalone verification also", "re-verification passed",
+        "re-verification also", "as mentioned above", "see above", "same as above", "per above",
+        "checks pass now", "all good now", "verified now", "単独検証も", "再検証も", "も通過",
+        "も通りました", "上記の通り", "前述の通り", "先ほどの", "さきほどの",
     ];
     let has_continuation_marker = continuation_markers
         .iter()
@@ -331,10 +318,12 @@ pub fn handle_hook_pre_push(
     };
     let mut targets = target_branches.to_vec();
     let mut pushed_shas: Vec<String> = Vec::new();
+    let mut push_updates: Vec<(String, String)> = Vec::new();
     if targets.is_empty() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         let mut buf = String::new();
         if std::io::stdin().read_to_string(&mut buf).is_ok() {
             for (sha, branch) in crate::contracts::delivery::parse_pre_push_updates(&buf) {
+                push_updates.push((sha.clone(), branch.clone()));
                 if !branch.is_empty() {
                     targets.push(branch);
                 }
@@ -344,6 +333,11 @@ pub fn handle_hook_pre_push(
             }
         }
     }
+    let bypass_findings = if spec.approval_gate.enabled {
+        crate::contracts::approval_adapter::audit_pre_push_bypasses(&repo_root, &spec, &push_updates)
+    } else {
+        Vec::new()
+    };
     let eval = match crate::contracts::delivery::evaluate_delivery_push_with_commits(
         &repo_root,
         &spec,
@@ -357,11 +351,14 @@ pub fn handle_hook_pre_push(
             return EXIT_TOOL_ERROR;
         }
     };
-    let exit_code = if eval.verdict.admitted {
+    let exit_code = if eval.verdict.admitted && bypass_findings.is_empty() {
         EXIT_PASS
     } else {
         EXIT_STATIC
     };
+    if !bypass_findings.is_empty() {
+        eprintln!("{}", format_llm_feedback(&bypass_findings, 12));
+    }
     if spec.telemetry.enabled {
         let mut meta = serde_json::Map::new();
         meta.insert("action".into(), json!("push"));
@@ -589,6 +586,7 @@ pub fn dispatch_hook(action: HookAction) -> i32 {
         HookAction::PrePush { path, target_branches, policy } => {
             handle_hook_pre_push(&path, &target_branches, policy.as_deref())
         }
+        HookAction::PreSend(args) => handle_hook_pre_send(&args),
         HookAction::PreComplete { path, require, auto_proofs, require_clean, response, response_stdin, attempt, response_only, require_pr_converged, non_edit, policy } => {
             handle_hook_pre_complete(&path, &require, auto_proofs, require_clean, response.as_deref(), response_stdin, attempt, response_only, require_pr_converged, non_edit, policy.as_deref())
         }

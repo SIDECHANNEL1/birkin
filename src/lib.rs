@@ -9,6 +9,7 @@
 //!   4. orchestration: client_sync, gc, steer, hooks, report
 //!   5. cli: cli, lib, main
 
+pub mod approval_models;
 pub mod autonomy_guard;
 pub mod cli;
 pub mod client_sync;

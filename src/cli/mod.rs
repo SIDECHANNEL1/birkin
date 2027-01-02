@@ -1,5 +1,6 @@
 //! CLI parser and dispatcher for Birkin — native Rust engine with a Lean 4 verified decision kernel.
 
+pub mod approval_gate;
 pub mod falsify;
 pub mod hook;
 pub mod loop_cmd;
@@ -11,6 +12,7 @@ pub mod workflow_stage;
 pub mod workflow_unit;
 pub mod workflow_unit_eval;
 
+use crate::cli::approval_gate::{handle_approval_gate, ApprovalGateArgs};
 use crate::cli::falsify::{handle_falsify, FalsifyArgs};
 use crate::cli::hook::{dispatch_hook, HookAction};
 use crate::cli::loop_cmd::{handle_loop, LoopArgs};
@@ -121,6 +123,9 @@ pub enum Commands {
         #[arg(long)]
         live: bool,
     },
+    /// Evaluate structured ActionIntent and explicit Approval admission
+    #[command(name = "approval-gate")]
+    ApprovalGate(ApprovalGateArgs),
     /// Real-time agent and git hook adapter
     Hook {
         #[command(subcommand)]
@@ -235,6 +240,7 @@ pub fn dispatch(cli: Cli) -> i32 {
         Commands::EvalRules { common, live } => {
             handle_eval_rules(&common.path, common.spec.as_deref(), live, common.as_json)
         }
+        Commands::ApprovalGate(args) => handle_approval_gate(&args),
         Commands::Hook { action } => dispatch_hook(action),
         Commands::InstallHooks {
             path,

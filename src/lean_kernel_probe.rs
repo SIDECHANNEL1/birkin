@@ -93,8 +93,8 @@ impl KernelCompatibilityReport {
         if !self.supported_ops.is_empty() {
             return self.supported_ops.iter().any(|s| s == op);
         }
-        // Legacy pre-manifest binaries do not implement newer operations like `fanout_admit`.
-        op != "fanout_admit"
+        // Legacy pre-manifest binaries do not implement newer operations like `fanout_admit` or `approval_admit`.
+        op != "fanout_admit" && op != "approval_admit"
     }
 }
 

@@ -552,6 +552,13 @@ pub fn run_project_sensors_with_cache_mode(
     if let Some(ref mut cache) = rust_cache {
         cache.save_updates(cache_updates);
     }
+    if files.is_none() && spec.approval_gate.enabled {
+        findings.extend(crate::contracts::approval_adapter::audit_repo_observable_bypasses(
+            &resolved_root,
+            spec,
+            false,
+        ));
+    }
 
     (findings, checked_rel)
 }

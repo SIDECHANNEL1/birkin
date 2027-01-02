@@ -40,6 +40,7 @@ architecture:
       remediation: "core modules (constants.rs, glob.rs) are Layer 0 and must not depend on internal modules."
     - name: models
       paths:
+        - "src/approval_models.rs"
         - "src/models.rs"
         - "src/project_models.rs"
         - "src/proof_models.rs"
@@ -83,6 +84,10 @@ architecture:
     - name: engines
       paths:
         - "src/contracts/mod.rs"
+        - "src/contracts/approval.rs"
+        - "src/contracts/approval_adapter.rs"
+        - "src/contracts/approval_codec.rs"
+        - "src/contracts/approval_state.rs"
         - "src/contracts/authority.rs"
         - "src/contracts/delivery.rs"
         - "src/contracts/stage.rs"
@@ -136,6 +141,7 @@ architecture:
     - name: cli
       paths:
         - "src/cli/mod.rs"
+        - "src/cli/approval_gate.rs"
         - "src/cli/falsify.rs"
         - "src/cli/hook.rs"
         - "src/cli/loop_cmd.rs"
@@ -158,6 +164,11 @@ architecture:
   forbidden_imports:
     - id: no-network-in-static-or-models
       from_globs:
+        - "src/approval_models.rs"
+        - "src/contracts/approval.rs"
+        - "src/contracts/approval_adapter.rs"
+        - "src/contracts/approval_codec.rs"
+        - "src/contracts/approval_state.rs"
         - "src/contracts/authority.rs"
         - "src/autonomy_guard.rs"
         - "src/contracts/cadence.rs"
@@ -184,6 +195,7 @@ architecture:
         - "src/sensors/typography.rs"
         - "src/verification_separation.rs"
         - "src/glob.rs"
+        - "src/approval_models.rs"
         - "src/models.rs"
         - "src/project_models.rs"
         - "src/proof_models.rs"
@@ -294,6 +306,10 @@ invariants:
         - "theorem broken : True := by sorry"
     - id: no-println-in-engines
       globs:
+        - "src/contracts/approval.rs"
+        - "src/contracts/approval_adapter.rs"
+        - "src/contracts/approval_codec.rs"
+        - "src/contracts/approval_state.rs"
         - "src/contracts/authority.rs"
         - "src/autonomy_guard.rs"
         - "src/context_hygiene.rs"
@@ -877,6 +893,25 @@ proofs:
         - BirkinSpec.ClaimGate.gate_rejects_uncited_zmk
         - BirkinSpec.ClaimGate.gate_rejects_uncited_manual
         - BirkinSpec.ClaimGate.gate_rejects_clarify_only
+        - BirkinSpec.ApprovalGate.admit_implies_matching_unconsumed_approval
+        - BirkinSpec.ApprovalGate.no_admit_without_valid_intent
+        - BirkinSpec.ApprovalGate.consumption_is_linear_single_approval
+        - BirkinSpec.ApprovalGate.consumption_decrements_supply_and_bounds_batch
+        - BirkinSpec.ApprovalGate.intent_nonce_single_use
+        - BirkinSpec.ApprovalGate.rejected_intent_preserves_prior_work
+        - BirkinSpec.ApprovalGate.rejected_batch_preserves_prior_work
+        - BirkinSpec.ApprovalGate.digest_mismatch_never_admits
+        - BirkinSpec.ApprovalGate.non_user_source_never_admits
+        - BirkinSpec.ApprovalGate.expired_or_unordered_never_admits
+        - BirkinSpec.ApprovalGate.revoked_approval_never_admits
+        - BirkinSpec.ApprovalGate.witness_valid_intent_and_approval_admits
+        - BirkinSpec.ApprovalGate.witness_missing_and_malformed_reject
+        - BirkinSpec.ApprovalGate.witness_linear_second_use_rejects
+        - BirkinSpec.ApprovalGate.witness_rejection_keeps_nonempty_prior_work
+        - BirkinSpec.ApprovalGate.witness_ttl_revocation_and_source_reject
+
+approval_gate:
+  enabled: false
 
 workflow:
   enabled_contracts:
