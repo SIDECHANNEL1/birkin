@@ -48,7 +48,7 @@ impl<'a> CompiledArchRules<'a> {
                     (
                         r,
                         CompiledGlobSet::new(&r.from_globs),
-                        CompiledGlobSet::for_layer_paths(&r.forbid_patterns),
+                        CompiledGlobSet::for_forbid_patterns(&r.forbid_patterns),
                     )
                 })
                 .collect(),
@@ -59,21 +59,37 @@ impl<'a> CompiledArchRules<'a> {
         !self.layers.is_empty() || !self.forbidden.is_empty()
     }
 
-    pub fn layer_for_path(&self, rel: &str) -> Option<&'a LayerSpec> {
+    pub fn layer_index_for_path(&self, rel: &str) -> Option<(usize, &'a LayerSpec)> {
         self.layers
             .iter()
-            .find(|(_, set)| set.is_match(rel))
-            .map(|(l, _)| *l)
+            .enumerate()
+            .find(|(_, (_, set))| set.is_match(rel))
+            .map(|(idx, (l, _))| (idx, *l))
+    }
+
+    pub fn layer_for_path(&self, rel: &str) -> Option<&'a LayerSpec> {
+        self.layer_index_for_path(rel).map(|(_, l)| l)
+    }
+
+    pub fn matching_forbidden_indices_for_path(
+        &self,
+        rel: &str,
+    ) -> Vec<(usize, &'a ForbiddenImportRule, &CompiledGlobSet)> {
+        self.forbidden
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, from_set, _))| from_set.is_match(rel))
+            .map(|(idx, (rule, _, forbid_set))| (idx, *rule, forbid_set))
+            .collect()
     }
 
     pub fn matching_forbidden_for_path(
         &self,
         rel: &str,
     ) -> Vec<(&'a ForbiddenImportRule, &CompiledGlobSet)> {
-        self.forbidden
-            .iter()
-            .filter(|(_, from_set, _)| from_set.is_match(rel))
-            .map(|(rule, _, forbid_set)| (*rule, forbid_set))
+        self.matching_forbidden_indices_for_path(rel)
+            .into_iter()
+            .map(|(_, rule, forbid_set)| (rule, forbid_set))
             .collect()
     }
 
@@ -171,19 +187,26 @@ impl<'a> CompiledArchRules<'a> {
     }
 }
 
+/// Per-scan architectural coverage counts passed to `maybe_arch_no_edges_finding`.
+pub struct ArchVacuityCounts<'a> {
+    pub layered_code_files: usize,
+    pub cross_layer_edges: usize,
+    pub forbidden_from_files: usize,
+    pub scoped_import_facts: usize,
+    pub total_import_edges: usize,
+    pub layer_file_counts: &'a [usize],
+    pub forbidden_file_counts: &'a [usize],
+}
+
 /// Shared fail-closed vacuity guard (`PROOF_ARCH_NO_EDGES`) used by both `check` and `prove`.
 ///
-/// Fails closed when:
+/// Fails closed when any declared layer or `forbidden_imports` rule matches 0 files, or when:
 /// - `n_layers >= 2` and (`layered_code_files == 0` or `cross_layer_edges == 0`, or `forbidden_imports` matched 0 files),
 /// - `n_layers == 1` and (`layered_code_files == 0`, no `forbidden_imports`, `forbidden_from_files == 0`, or `scoped_import_facts == 0`), or
 /// - `n_layers == 0` with `forbidden_imports` declared and (`forbidden_from_files == 0` or `scoped_import_facts == 0`).
 pub fn maybe_arch_no_edges_finding(
     spec: &ProjectSpec,
-    layered_code_files: usize,
-    cross_layer_edges: usize,
-    forbidden_from_files: usize,
-    scoped_import_facts: usize,
-    total_import_edges: usize,
+    counts: &ArchVacuityCounts<'_>,
     category: &str,
 ) -> Option<ProjectFinding> {
     let n_layers = spec.architecture.layers.len();
@@ -191,20 +214,36 @@ pub fn maybe_arch_no_edges_finding(
     if n_layers == 0 && n_forbidden == 0 {
         return None;
     }
+    let dead_layers: Vec<&str> = spec
+        .architecture
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| counts.layer_file_counts.get(*i).copied().unwrap_or(0) == 0)
+        .map(|(_, l)| l.name.as_str())
+        .collect();
+    let dead_forbidden: Vec<&str> = spec
+        .architecture
+        .forbidden_imports
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| counts.forbidden_file_counts.get(*i).copied().unwrap_or(0) == 0)
+        .map(|(_, r)| r.id.as_str())
+        .collect();
     let has_forbidden = n_forbidden > 0;
-    let vacuous = if n_layers >= 2 {
-        layered_code_files == 0
-            || cross_layer_edges == 0
-            || (has_forbidden && forbidden_from_files == 0)
+    let base_vacuous = if n_layers >= 2 {
+        counts.layered_code_files == 0
+            || counts.cross_layer_edges == 0
+            || (has_forbidden && counts.forbidden_from_files == 0)
     } else if n_layers == 1 {
-        layered_code_files == 0
+        counts.layered_code_files == 0
             || !has_forbidden
-            || forbidden_from_files == 0
-            || scoped_import_facts == 0
+            || counts.forbidden_from_files == 0
+            || counts.scoped_import_facts == 0
     } else {
-        forbidden_from_files == 0 || scoped_import_facts == 0
+        counts.forbidden_from_files == 0 || counts.scoped_import_facts == 0
     };
-    if !vacuous {
+    if !base_vacuous && dead_layers.is_empty() && dead_forbidden.is_empty() {
         return None;
     }
     let langs = if spec.project.languages.is_empty() {
@@ -212,13 +251,22 @@ pub fn maybe_arch_no_edges_finding(
     } else {
         spec.project.languages.join(", ")
     };
+    let mut extra_dead = String::new();
+    if !dead_layers.is_empty() {
+        extra_dead.push_str(&format!(" Dead layers (0 matched files): [{}].", dead_layers.join(", ")));
+    }
+    if !dead_forbidden.is_empty() {
+        extra_dead.push_str(&format!(" Dead forbidden_imports rules (0 matched files): [{}].", dead_forbidden.join(", ")));
+    }
     let message = if n_layers > 0 {
         format!(
-            "Declared architecture.layers ({n_layers} layers) resolved {cross_layer_edges} cross-layer edge(s) across {layered_code_files} layered code file(s) ({total_import_edges} total import edges; {forbidden_from_files} forbidden-scoped files; {scoped_import_facts} scoped forbidden-import facts; languages: {langs})."
+            "Declared architecture.layers ({n_layers} layers) resolved {} cross-layer edge(s) across {} layered code file(s) ({} total import edges; {} forbidden-scoped files; {} scoped forbidden-import facts; languages: {langs}).{extra_dead}",
+            counts.cross_layer_edges, counts.layered_code_files, counts.total_import_edges, counts.forbidden_from_files, counts.scoped_import_facts
         )
     } else {
         format!(
-            "Declared architecture.forbidden_imports ({n_forbidden} rule(s)) matched {forbidden_from_files} file(s) and extracted {scoped_import_facts} scoped import fact(s) ({total_import_edges} total import edges; languages: {langs})."
+            "Declared architecture.forbidden_imports ({n_forbidden} rule(s)) matched {} file(s) and extracted {} scoped import fact(s) ({} total import edges; languages: {langs}).{extra_dead}",
+            counts.forbidden_from_files, counts.scoped_import_facts, counts.total_import_edges
         )
     };
     Some(ProjectFinding {
@@ -231,12 +279,14 @@ pub fn maybe_arch_no_edges_finding(
         remediation: "Check that architecture.layers[].paths and forbidden_imports[].from_globs match source files, ensure package manifests (Package.swift, go.mod, Cargo.toml, etc.) are present so cross-layer imports resolve, or declare active forbidden_imports if using a single flat layer.".into(),
         details: BTreeMap::from([
             ("layers".into(), json!(n_layers)),
-            ("layered_code_files".into(), json!(layered_code_files)),
-            ("cross_layer_edges".into(), json!(cross_layer_edges)),
-            ("resolved_layer_edges".into(), json!(cross_layer_edges)),
-            ("forbidden_from_files".into(), json!(forbidden_from_files)),
-            ("scoped_import_facts".into(), json!(scoped_import_facts)),
-            ("total_import_edges".into(), json!(total_import_edges)),
+            ("layered_code_files".into(), json!(counts.layered_code_files)),
+            ("cross_layer_edges".into(), json!(counts.cross_layer_edges)),
+            ("resolved_layer_edges".into(), json!(counts.cross_layer_edges)),
+            ("forbidden_from_files".into(), json!(counts.forbidden_from_files)),
+            ("scoped_import_facts".into(), json!(counts.scoped_import_facts)),
+            ("total_import_edges".into(), json!(counts.total_import_edges)),
+            ("dead_layers".into(), json!(dead_layers)),
+            ("dead_forbidden_rules".into(), json!(dead_forbidden)),
             ("languages".into(), json!(spec.project.languages)),
         ]),
     })

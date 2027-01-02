@@ -62,13 +62,13 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
         || chars[start - 1].is_whitespace()
         || matches!(
             chars[start - 1],
-            '(' | '[' | '{' | ',' | ':' | ';' | '=' | '?' | '!' | '&' | '|' | '+' | '-' | '*' | '<' | '>' | '~' | '^'
+            '(' | '[' | '{' | ',' | ':' | ';' | '=' | '?' | '&' | '|' | '+' | '-' | '*' | '<' | '>' | '~' | '^'
         );
     let next = *chars.get(start + 1)?;
     if !prev_ok || next.is_whitespace() || next == '/' || next == '*' {
         return None;
     }
-    let (mut j, mut in_class) = (start + 1, false);
+    let (mut j, mut in_class, mut paren_depth) = (start + 1, false, 0usize);
     while j < chars.len() {
         let ch = chars[j];
         if ch == '\n' || ch == '\r' {
@@ -85,8 +85,15 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
             in_class = true;
         } else if ch == ']' {
             in_class = false;
+        } else if ch == '(' && !in_class {
+            paren_depth += 1;
+        } else if ch == ')' && !in_class {
+            if paren_depth == 0 {
+                return None;
+            }
+            paren_depth -= 1;
         } else if ch == '/' && !in_class {
-            if chars.get(j + 1).is_some_and(|&c| is_ident_cont(c)) {
+            if chars.get(j + 1).is_some_and(|&c| is_ident_cont(c) || c == '/' || c == '*') {
                 return None;
             }
             return Some(j + 1);
@@ -544,13 +551,11 @@ pub fn parse_swift_raw_imports(text: &str) -> Vec<(usize, String)> {
         let (mut p, mut b, mut c) = (0usize, 0usize, 0usize);
         while i < n {
             if tokens[i].kind == TokenKind::Newline
+                || (c == 0 && tokens[i].kind == TokenKind::Semi)
                 || (p == 0
                     && b == 0
                     && c == 0
-                    && matches!(
-                        tokens[i].kind,
-                        TokenKind::Semi | TokenKind::LBrace | TokenKind::RBrace
-                    ))
+                    && matches!(tokens[i].kind, TokenKind::LBrace | TokenKind::RBrace))
             {
                 i += 1;
                 break;

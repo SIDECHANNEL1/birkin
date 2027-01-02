@@ -97,6 +97,51 @@ def matchesAnyGlobChars (pats : List (List Char)) (text : List Char) : Bool :=
 def matchesAnyGlob (pats : List String) (text : String) : Bool :=
   pats.any (fun p => globMatch p text)
 
+def parseForbidRanges : List Char → Option (List (Char × Char))
+  | [] => some []
+  | lo :: '-' :: hi :: rest => if lo.toNat > hi.toNat then none else (parseForbidRanges rest).map ((lo, hi) :: ·)
+  | c :: rest => (parseForbidRanges rest).map ((c, c) :: ·)
+def parseForbidClass : List Char → Option (Bool × List (Char × Char))
+  | [] => none
+  | '!' :: rest | '^' :: rest => if rest.isEmpty then none else (parseForbidRanges rest).map (true, ·)
+  | cs => (parseForbidRanges cs).map (false, ·)
+def splitForbidClass (acc : List Char) : List Char → Option (List Char × List Char)
+  | [] => none
+  | ']' :: rest => some (acc.reverse, rest)
+  | c :: rest => splitForbidClass (c :: acc) rest
+def matchForbidClass (spec : List Char) (ch : Char) : Bool :=
+  if ch == '/' then false
+  else match parseForbidClass spec with
+    | none => false
+    | some (neg, rs) =>
+      let hit := rs.any (fun (lo, hi) => lo.toNat <= ch.toNat && ch.toNat <= hi.toNat)
+      if neg then !hit else hit
+def forbidMatchSeg (matchRest : List Char → Bool) : List Char → Bool
+  | [] => matchRest []
+  | '/' :: ts => matchRest ('/' :: ts)
+  | t :: ts => matchRest (t :: ts) || forbidMatchSeg matchRest ts
+def forbidAfterSlash (matchRest : List Char → Bool) : List Char → Bool
+  | [] => false
+  | '/' :: ts => matchRest ts || forbidAfterSlash matchRest ts
+  | _ :: ts => forbidAfterSlash matchRest ts
+def forbidMatchAux : Nat → List Char → List Char → Bool
+  | 0, _, _ => false
+  | _ + 1, [], [] => true
+  | _ + 1, [], _ :: _ => false
+  | fuel + 1, '*' :: '*' :: '/' :: ps, ts => forbidMatchAux fuel ps ts || forbidAfterSlash (forbidMatchAux fuel ps) ts
+  | fuel + 1, '*' :: '*' :: ps, ts => globMatchStar (forbidMatchAux fuel ps) ts
+  | fuel + 1, '*' :: ps, ts => forbidMatchSeg (forbidMatchAux fuel ps) ts
+  | _ + 1, _ :: _, [] => false
+  | fuel + 1, '?' :: ps, t :: ts => (t != '/') && forbidMatchAux fuel ps ts
+  | fuel + 1, '[' :: ps, t :: ts =>
+    match splitForbidClass [] ps with
+    | some (spec, rest) => matchForbidClass spec t && forbidMatchAux fuel rest ts
+    | none => ('[' == t) && forbidMatchAux fuel ps ts
+  | fuel + 1, p :: ps, t :: ts => (p == t) && forbidMatchAux fuel ps ts
+def forbidGlobMatchChars (pat text : List Char) : Bool := forbidMatchAux (pat.length + 1) pat text
+def matchesAnyForbidGlobChars (pats : List (List Char)) (text : List Char) : Bool :=
+  pats.any (fun p => forbidGlobMatchChars p text)
+
 structure ScopedImportFact where
   ruleId : String
   rawImport : List Char
@@ -111,9 +156,9 @@ structure ForbiddenRuleFact where
 def importViolatesRule (r : ForbiddenRuleFact) (imp : ScopedImportFact) : Bool :=
   if r.id != imp.ruleId then false
   else
-    matchesAnyGlobChars r.forbidPatterns imp.rawImport ||
+    matchesAnyForbidGlobChars r.forbidPatterns imp.rawImport ||
       match imp.resolvedPath with
-      | some rp => matchesAnyGlobChars r.forbidPatterns rp
+      | some rp => matchesAnyForbidGlobChars r.forbidPatterns rp
       | none => false
 
 def forbiddenHit (rules : List ForbiddenRuleFact) (imp : ScopedImportFact) : Bool :=

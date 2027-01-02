@@ -199,8 +199,10 @@ fn for_layer_paths_derives_literal_prefixes_only_and_fixes_ts_and_go() {
     fs::create_dir_all(ts2.path().join("src/ui")).unwrap();
     fs::create_dir_all(ts2.path().join("lib")).unwrap();
     fs::write(ts2.path().join("AGENTS.md"), "# ts\n").unwrap();
+    fs::create_dir_all(ts2.path().join("tests")).unwrap();
     fs::write(ts2.path().join("src/core/a.ts"), "export const a = 1;\n").unwrap();
     fs::write(ts2.path().join("src/ui/b.ts"), "import { a } from \"../core/a\";\nimport { h } from \"../../lib/h\";\nexport const b = a + h;\n").unwrap();
+    fs::write(ts2.path().join("tests/b.test.ts"), "import { b } from \"../src/ui/b\";\nexport const t = b;\n").unwrap();
     fs::write(ts2.path().join("lib/h.ts"), "export const h = 1;\n").unwrap();
     fs::write(ts2.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: ts\n  languages: [typescript]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"src/core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"src/ui/**\"]\n      allowed_dependencies: [core]\n    - name: tests\n      paths: [\"**/*.test.ts\"]\n      allowed_dependencies: [core, ui]\n").unwrap();
     let (tc2, tj2) = run_birkin(ts2.path(), &["check", "--json", "--no-receipt"]);

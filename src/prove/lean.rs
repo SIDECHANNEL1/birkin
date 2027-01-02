@@ -4,7 +4,7 @@
 //! declarative state machines, and boundary policies into a self-contained Lean 4 module
 //! verified strictly by Lean's kernel (zero `sorry`, zero `native_decide`, zero custom axioms).
 
-use crate::glob::expand_layer_dir_patterns;
+use crate::glob::expand_forbid_patterns;
 use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec};
 use crate::proof_models::{PolicyProofSpec, StateMachineSpec};
 use crate::prove::data::{emit_data_relations_lean, DataRelationsFacts};
@@ -394,7 +394,7 @@ pub fn generate_lean_obligation_with_mode(
             .forbidden_imports
             .iter()
             .map(|r| {
-                let expanded = expand_layer_dir_patterns(&r.forbid_patterns);
+                let expanded = expand_forbid_patterns(&r.forbid_patterns);
                 format!(
                     "{{ id := {}, forbidPatterns := {} }}",
                     escape_lean_str(&r.id),

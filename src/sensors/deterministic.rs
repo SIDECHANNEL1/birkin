@@ -3,7 +3,7 @@
 //! Enforces architecture layer DAG acyclicity & boundaries, forbidden imports, file line budgets,
 //! secret leaks, debug leftovers, English-prose invariants, custom regex rules, and verify gates.
 
-use crate::arch_vacuity::{maybe_arch_no_edges_finding, ArchEvalStyle, CompiledArchRules};
+use crate::arch_vacuity::{maybe_arch_no_edges_finding, ArchEvalStyle, ArchVacuityCounts, CompiledArchRules};
 use crate::constants::CODE_EXTENSIONS;
 use crate::glob::CompiledGlobSet;
 use crate::imports_parser::{detect_go_module, extract_imports_for_file_with_content};
@@ -222,8 +222,9 @@ struct FileScanResult {
     checked_rel: Option<String>,
     findings: Vec<ProjectFinding>,
     cache_entry: Option<CachedRustFileEntry>,
-    is_layered_code: bool,
-    has_forbidden_scope: bool,
+    layer_idx: Option<usize>,
+    forbidden_indices: Vec<usize>,
+    unresolved_swift_dsts: Vec<String>,
     cross_layer_edges: usize,
     scoped_import_facts: usize,
     import_edges: usize,
@@ -280,8 +281,8 @@ fn scan_single_file(
     }
     let text = String::from_utf8_lossy(&raw_bytes);
     let lines: Vec<&str> = text.lines().collect();
-    let (mut cache_entry, mut is_layered_code, mut has_forbidden_scope, mut cross_layer_edges, mut scoped_import_facts, mut import_edges) =
-        (None, false, false, 0, 0, 0);
+    let (mut cache_entry, mut layer_idx, mut forbidden_indices, mut unresolved_swift_dsts, mut cross_layer_edges, mut scoped_import_facts, mut import_edges) =
+        (None, None, Vec::new(), Vec::new(), 0, 0, 0);
 
     // 1. File line budget (code files only)
     if is_code
@@ -307,11 +308,11 @@ fn scan_single_file(
         let (edges, new_entry) =
             extract_imports_for_file_with_content(path, resolved_root, &rel, &text, go_mod, rust_cache, swift_pkg);
         cache_entry = new_entry;
-        let src_layer = compiled.arch.layer_for_path(&rel);
-        is_layered_code = src_layer.is_some();
+        let src_layer = compiled.arch.layer_index_for_path(&rel).map(|(li, l)| { layer_idx = Some(li); l });
         import_edges = edges.len();
-        let matching_forbidden = compiled.arch.matching_forbidden_for_path(&rel);
-        has_forbidden_scope = !matching_forbidden.is_empty();
+        let indexed_forbidden = compiled.arch.matching_forbidden_indices_for_path(&rel);
+        forbidden_indices = indexed_forbidden.iter().map(|(fi, _, _)| *fi).collect();
+        let matching_forbidden: Vec<_> = indexed_forbidden.into_iter().map(|(_, r, s)| (r, s)).collect();
         let eval = compiled.arch.eval_file_edges(
             &rel,
             src_layer,
@@ -330,15 +331,15 @@ fn scan_single_file(
         if ext == ".swift" {
             if let Some(pkg) = swift_pkg {
                 for edge in &edges {
-                    if edge.resolved_path.is_none() {
-                        findings.extend(pkg.unresolved_import_finding(
-                            &rel,
-                            edge.line,
-                            &edge.raw,
-                            &matching_forbidden,
-                            "ARCH_SWIFT_IMPORT_UNRESOLVED",
-                            "architecture",
-                        ));
+                    match edge.resolved_path.as_deref() {
+                        None => findings.extend(pkg.unresolved_import_finding(
+                            &rel, edge.line, &edge.raw, &matching_forbidden,
+                            "ARCH_SWIFT_IMPORT_UNRESOLVED", "architecture",
+                        )),
+                        Some(dst) if compiled.arch.layer_for_path(dst).is_none() => {
+                            unresolved_swift_dsts.push(dst.to_string());
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -446,7 +447,7 @@ fn scan_single_file(
     }
 
     FileScanResult {
-        checked_rel, findings, cache_entry, is_layered_code, has_forbidden_scope,
+        checked_rel, findings, cache_entry, layer_idx, forbidden_indices, unresolved_swift_dsts,
         cross_layer_edges, scoped_import_facts, import_edges,
     }
 }
@@ -520,34 +521,49 @@ pub fn run_project_sensors_with_cache_mode(
         }
     }
 
-    let (mut checked_rel, mut cache_updates) = (Vec::with_capacity(targets.len()), Vec::new());
+    let (mut checked_rel, mut cache_updates, mut swift_rels, mut partial_dsts) =
+        (Vec::with_capacity(targets.len()), Vec::new(), Vec::new(), std::collections::BTreeSet::new());
     let (mut layered_files, mut cross_layer_edges, mut forbidden_from_files, mut scoped_import_facts, mut total_import_edges) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut layer_file_counts = vec![0usize; spec.architecture.layers.len()];
+    let mut forbidden_file_counts = vec![0usize; spec.architecture.forbidden_imports.len()];
     for res in ordered_results.into_iter().flatten() {
-        if let Some(rel) = res.checked_rel { checked_rel.push(rel); }
-        if res.is_layered_code { layered_files += 1; }
-        if res.has_forbidden_scope { forbidden_from_files += 1; }
+        if let Some(rel) = res.checked_rel {
+            if rel.ends_with(".swift") { swift_rels.push(rel.clone()); }
+            checked_rel.push(rel);
+        }
+        if let Some(li) = res.layer_idx { layered_files += 1; layer_file_counts[li] += 1; }
+        if !res.forbidden_indices.is_empty() {
+            forbidden_from_files += 1;
+            for fi in res.forbidden_indices { forbidden_file_counts[fi] += 1; }
+        }
+        partial_dsts.extend(res.unresolved_swift_dsts);
         cross_layer_edges += res.cross_layer_edges;
         scoped_import_facts += res.scoped_import_facts;
         total_import_edges += res.import_edges;
         findings.extend(res.findings);
         if let Some(entry) = res.cache_entry { cache_updates.push(entry); }
     }
+    if arch_active {
+        if let Some(ref pkg) = swift_pkg {
+            if files.is_none() {
+                let refs: Vec<&str> = swift_rels.iter().map(String::as_str).collect();
+                findings.extend(pkg.subdivided_target_findings(&compiled.arch, &refs, "ARCH_SWIFT_TARGET_SUBDIVIDED", "architecture"));
+            } else {
+                for dst in &partial_dsts {
+                    findings.extend(pkg.subdivided_imported_target_finding(&resolved_root, &compiled.arch, dst, "ARCH_SWIFT_TARGET_SUBDIVIDED", "architecture"));
+                }
+            }
+        }
+    }
     if files.is_none() {
-        findings.extend(maybe_arch_no_edges_finding(
-            spec,
-            layered_files,
-            cross_layer_edges,
-            forbidden_from_files,
-            scoped_import_facts,
-            total_import_edges,
-            "architecture",
-        ));
+        let counts = ArchVacuityCounts {
+            layered_code_files: layered_files, cross_layer_edges, forbidden_from_files, scoped_import_facts,
+            total_import_edges, layer_file_counts: &layer_file_counts, forbidden_file_counts: &forbidden_file_counts,
+        };
+        findings.extend(maybe_arch_no_edges_finding(spec, &counts, "architecture"));
     }
-    if let Some(ref mut cache) = rust_cache {
-        cache.save_updates(cache_updates);
-    }
-
+    if let Some(ref mut cache) = rust_cache { cache.save_updates(cache_updates); }
     (findings, checked_rel)
 }
 

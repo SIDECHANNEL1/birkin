@@ -12,7 +12,7 @@ pub mod scan;
 pub mod scan_cache;
 pub mod ui;
 
-use crate::arch_vacuity::maybe_arch_no_edges_finding;
+use crate::arch_vacuity::{maybe_arch_no_edges_finding, ArchVacuityCounts};
 use crate::constants::{combine_exit_codes, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::prove::audit::{
@@ -147,13 +147,15 @@ pub fn run_prove_with_options(
         ProveCacheMode::Disabled
     };
     let facts = extract_codebase_facts_detailed(&resolved_root, spec, cache_mode);
-    let (layer_edges, scoped_imports, files_checked, total_import_edges, layered_code_files, forbidden_from_files, counterexamples) = (
+    let (layer_edges, scoped_imports, files_checked, total_import_edges, layered_code_files, forbidden_from_files, layer_file_counts, forbidden_file_counts, counterexamples) = (
         facts.layer_edges,
         facts.scoped_imports,
         facts.checked,
         facts.total_edges,
         facts.layered_code_files,
         facts.forbidden_from_files,
+        facts.layer_file_counts,
+        facts.forbidden_file_counts,
         facts.counterexamples,
     );
 
@@ -227,15 +229,16 @@ pub fn run_prove_with_options(
 
     let cross_layer_edges_proved = layer_edges.iter().filter(|e| e.src_layer != e.dst_layer).count();
     let vacuity_finding = if spec.proofs.prove_architecture {
-        maybe_arch_no_edges_finding(
-            spec,
+        let counts = ArchVacuityCounts {
             layered_code_files,
-            cross_layer_edges_proved,
+            cross_layer_edges: cross_layer_edges_proved,
             forbidden_from_files,
-            scoped_imports.len(),
+            scoped_import_facts: scoped_imports.len(),
             total_import_edges,
-            "proof",
-        )
+            layer_file_counts: &layer_file_counts,
+            forbidden_file_counts: &forbidden_file_counts,
+        };
+        maybe_arch_no_edges_finding(spec, &counts, "proof")
     } else {
         None
     };
@@ -459,7 +462,7 @@ pub fn run_prove_with_options(
                     emitted_path = ge;
                     if ghit { cache_hits += 1; }
                     prelude_cached = gpre;
-                    architecture_dag_proved = gm.0 && !vacuous_arch;
+                    architecture_dag_proved = gm.0 && !vacuous_arch && theorems_proved.iter().any(|t| t == "BirkinProof.repo_dag_acyclic");
                     layer_edges_proved = gm.1;
                     forbidden_imports_proved = gm.2;
                     state_machine_ids = gm.3;

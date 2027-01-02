@@ -132,6 +132,8 @@ pub(crate) struct DetailedCodebaseFacts {
     pub total_edges: usize,
     pub layered_code_files: usize,
     pub forbidden_from_files: usize,
+    pub layer_file_counts: Vec<usize>,
+    pub forbidden_file_counts: Vec<usize>,
     pub counterexamples: Vec<ProjectFinding>,
 }
 
@@ -255,6 +257,9 @@ pub(crate) fn extract_codebase_facts_detailed(
 
     let (mut layer_edges, mut scoped_imports, mut counterexamples, mut total_edges, mut layered_code_files, mut forbidden_from_files) =
         (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize, 0usize);
+    let mut layer_file_counts = vec![0usize; spec.architecture.layers.len()];
+    let mut forbidden_file_counts = vec![0usize; spec.architecture.forbidden_imports.len()];
+    let mut swift_rels: Vec<&str> = Vec::new();
     if arch.is_active() {
         if let Some(ref pkg) = swift_pkg {
             counterexamples.extend(pkg.ambiguity_findings("PROOF_SWIFTPM_MANIFEST_AMBIGUOUS", "proof"));
@@ -264,16 +269,26 @@ pub(crate) fn extract_codebase_facts_detailed(
     for (idx, edges, _, read_err) in extracted {
         let rel = &code_files[idx].2;
         let ext = &code_files[idx].3;
+        if ext == ".swift" {
+            swift_rels.push(rel.as_str());
+        }
         if let Some(err_finding) = read_err {
             counterexamples.push(err_finding);
             continue;
         }
         total_edges += edges.len();
-        let src_layer = arch.layer_for_path(rel);
+        let src_layer = arch.layer_index_for_path(rel).map(|(li, l)| {
+            layer_file_counts[li] += 1;
+            l
+        });
         if src_layer.is_some() {
             layered_code_files += 1;
         }
-        let active_frules = arch.matching_forbidden_for_path(rel);
+        let active_indexed = arch.matching_forbidden_indices_for_path(rel);
+        for &(fi, _, _) in &active_indexed {
+            forbidden_file_counts[fi] += 1;
+        }
+        let active_frules: Vec<_> = active_indexed.into_iter().map(|(_, r, s)| (r, s)).collect();
         if !active_frules.is_empty() {
             forbidden_from_files += 1;
         }
@@ -313,6 +328,16 @@ pub(crate) fn extract_codebase_facts_detailed(
             }
         }
     }
+    if arch.is_active() {
+        if let Some(ref pkg) = swift_pkg {
+            counterexamples.extend(pkg.subdivided_target_findings(
+                &arch,
+                &swift_rels,
+                "PROOF_SWIFT_TARGET_SUBDIVIDED",
+                "proof",
+            ));
+        }
+    }
 
     DetailedCodebaseFacts {
         layer_edges,
@@ -321,6 +346,8 @@ pub(crate) fn extract_codebase_facts_detailed(
         total_edges,
         layered_code_files,
         forbidden_from_files,
+        layer_file_counts,
+        forbidden_file_counts,
         counterexamples,
     }
 }
