@@ -4,7 +4,7 @@
 //! secret leaks, debug leftovers, English-prose invariants, custom regex rules, and verify gates.
 
 use crate::arch_vacuity::{maybe_arch_no_edges_finding, ArchEvalStyle, ArchVacuityCounts, CompiledArchRules};
-use crate::constants::CODE_EXTENSIONS;
+use crate::constants::is_code_extension;
 use crate::glob::CompiledGlobSet;
 use crate::imports_parser::{detect_go_module, extract_imports_for_file_with_content};
 use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec, RegexRule};
@@ -254,10 +254,11 @@ fn scan_single_file(
     let ext = path.extension().and_then(|e| e.to_str()).map(|s| format!(".{}", s.to_lowercase())).unwrap_or_default();
     let checked_rel = Some(rel.clone());
 
-    if !ext.is_empty() && !TEXT_EXTENSIONS.contains(&ext.as_str()) {
+    let swift_enabled = spec.swift_enabled();
+    if (ext == ".swift" && !swift_enabled) || (!ext.is_empty() && !TEXT_EXTENSIONS.contains(&ext.as_str())) {
         return FileScanResult { checked_rel, ..Default::default() };
     }
-    let is_code = CODE_EXTENSIONS.contains(&ext.as_str());
+    let is_code = is_code_extension(&ext, swift_enabled);
     let raw_bytes = match fs::read(path) {
         Ok(b) => b,
         Err(err) => {
@@ -483,10 +484,10 @@ pub fn run_project_sensors_with_cache_mode(
         });
     }
 
-    let arch_active = compiled.arch.is_active();
+    let (arch_active, swift_enabled) = (compiled.arch.is_active(), spec.swift_enabled());
     let has_rust = targets.iter().any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("rs")));
     let excludes = CompiledGlobSet::new(&spec.project.exclude_globs);
-    let swift_pkg = arch_active.then(|| SwiftPackageIndex::build_for_scan(&resolved_root, &targets, files.is_some(), &excludes)).flatten();
+    let swift_pkg = (arch_active && swift_enabled).then(|| SwiftPackageIndex::build_for_scan(&resolved_root, &targets, files.is_some(), &excludes)).flatten();
     if let Some(ref pkg) = swift_pkg {
         findings.extend(pkg.ambiguity_findings("ARCH_SWIFTPM_MANIFEST_AMBIGUOUS", "architecture"));
     }
@@ -526,7 +527,7 @@ pub fn run_project_sensors_with_cache_mode(
     let mut forbidden_file_counts = vec![0usize; spec.architecture.forbidden_imports.len()];
     for res in ordered_results.into_iter().flatten() {
         if let Some(rel) = res.checked_rel {
-            if rel.ends_with(".swift") { swift_rels.push(rel.clone()); }
+            if swift_enabled && rel.ends_with(".swift") { swift_rels.push(rel.clone()); }
             checked_rel.push(rel);
         }
         if let Some(li) = res.layer_idx { layered_files += 1; layer_file_counts[li] += 1; }
@@ -557,6 +558,7 @@ pub fn run_project_sensors_with_cache_mode(
         let counts = ArchVacuityCounts {
             layered_code_files: layered_files, cross_layer_edges, forbidden_from_files, scoped_import_facts,
             total_import_edges, layer_file_counts: &layer_file_counts, forbidden_file_counts: &forbidden_file_counts,
+            checked_files: &checked_rel,
         };
         findings.extend(maybe_arch_no_edges_finding(spec, &counts, "architecture"));
     }

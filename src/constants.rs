@@ -15,6 +15,11 @@ pub const CODE_EXTENSIONS: &[&str] = &[
     ".py", ".go", ".rs", ".lean", ".swift", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
 ];
 
+/// Returns whether `ext` (lowercased, leading dot) is scanned as a code file for this spec.
+pub fn is_code_extension(ext: &str, swift_enabled: bool) -> bool {
+    CODE_EXTENSIONS.contains(&ext) && (swift_enabled || ext != ".swift")
+}
+
 const PRECEDENCE: [i32; 6] = [
     EXIT_TOOL_ERROR,
     EXIT_STATIC,

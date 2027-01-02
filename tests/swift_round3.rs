@@ -66,7 +66,7 @@ fn write_swift_three_layer(root: &Path, motor_glob: &str, ui_src: &str, extra_co
     fs::write(root.join("Sources/Motor/Engine.swift"), "import Core\npublic struct Engine {}\n").unwrap();
     fs::write(root.join("Sources/UI/View.swift"), ui_src).unwrap();
     fs::write(root.join(".birkin/config.yaml"), format!(
-        "version: 1\nproject:\n  name: d\n  languages: [swift]\ntelemetry:\n  ledger_path: .birkin/ledger/test.jsonl\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"{motor_glob}\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\n{extra_config}proofs:\n  prove_architecture: true\n"
+        "version: 1\nproject:\n  name: d\n  languages: [swift]\ntelemetry:\n  ledger_path: .birkin/ledger/test.jsonl\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"{motor_glob}\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\n{extra_config}proofs:\n  prove_architecture: true\n"
     )).unwrap();
 }
 
@@ -121,7 +121,7 @@ fn d2_path_style_forbidden_patterns_match_swift_module_imports() {
         fs::write(tmp.path().join("Sources/Motor/Engine.swift"), "import Core\n").unwrap();
         fs::write(tmp.path().join("Sources/UI/View.swift"), "import Core\nimport Motor\n").unwrap();
         fs::write(tmp.path().join(".birkin/config.yaml"), format!(
-            "version: 1\nproject:\n  name: d2\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"{pat}\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n"
+            "version: 1\nproject:\n  name: d2\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"{pat}\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n"
         )).unwrap();
 
         let (cc, cj) = run_birkin(tmp.path(), &["check", "--json", "--no-receipt"]);
@@ -171,7 +171,7 @@ fn d3_vacuity_not_muted_by_dummy_forbidden_and_blocks_empty_forbidden_only() {
     fs::write(fonly.path().join("AGENTS.md"), "# fonly\n").unwrap();
     fs::write(fonly.path().join("Package.swift"), "// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"F\", targets: [.target(name: \"App\")])\n").unwrap();
     fs::write(fonly.path().join("Sources/App/A.swift"), "import XCTest\n").unwrap();
-    fs::write(fonly.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: fonly\n  languages: [swift]\ntelemetry:\n  ledger_path: .birkin/ledger/test.jsonl\narchitecture:\n  forbidden_imports:\n    - id: no-xctest\n      from_globs: [\"Source/**\"]\n      forbid_patterns: [\"XCTest\"]\n      message: \"no xctest\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(fonly.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: fonly\n  languages: [swift]\ntelemetry:\n  ledger_path: .birkin/ledger/test.jsonl\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  forbidden_imports:\n    - id: no-xctest\n      from_globs: [\"Source/**\"]\n      forbid_patterns: [\"XCTest\"]\n      message: \"no xctest\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
 
     let (fc, fj) = run_birkin(fonly.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(fc, EXIT_STATIC, "forbidden-only matching nothing must fail check: {fj}");
@@ -291,7 +291,7 @@ fn d8_for_layer_paths_does_not_hijack_parent_directory() {
     fs::write(sw.path().join("CoreSrc/C.swift"), "public struct C {}\n").unwrap();
     fs::write(sw.path().join("Sources/LibA/L.swift"), "import CoreSrc\n").unwrap();
     fs::write(sw.path().join("App/A.swift"), "import TopSources\nimport CoreSrc\n").unwrap();
-    fs::write(sw.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: sw-d8\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"CoreSrc/**\"]\n      allowed_dependencies: []\n    - name: b\n      paths: [\"Sources/Lib*/**\"]\n      allowed_dependencies: [core]\n    - name: a\n      paths: [\"App/**\"]\n      allowed_dependencies: [core]\n").unwrap();
+    fs::write(sw.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: sw-d8\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"CoreSrc/**\"]\n      allowed_dependencies: []\n    - name: b\n      paths: [\"Sources/Lib*/**\"]\n      allowed_dependencies: [core]\n    - name: a\n      paths: [\"App/**\"]\n      allowed_dependencies: [core]\n").unwrap();
     let (sc, sj) = run_birkin(sw.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(sc, EXIT_PASS, "swift parent dir Sources must not be hijacked into b: {sj}");
     assert!(sj["findings"].as_array().unwrap().is_empty(), "sj={sj}");
@@ -323,7 +323,7 @@ fn d9_explicit_missing_target_dir_fails_closed_unresolved() {
     fs::write(tmp.path().join("Package.swift"), "// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"E\", targets: [.target(name: \"Core\"), .target(name: \"MissingMod\", path: \"Sources/MissingMod\"), .target(name: \"UI\", dependencies: [\"Core\", \"MissingMod\"])])\n").unwrap();
     fs::write(tmp.path().join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
     fs::write(tmp.path().join("Sources/UI/U.swift"), "import Core\nimport MissingMod\n").unwrap();
-    fs::write(tmp.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: d9\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(tmp.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: d9\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
 
     let idx = SwiftPackageIndex::discover(tmp.path(), &CompiledGlobSet::new(&[]));
     assert_eq!(idx.module_dir("MissingMod"), None, "missing explicit dir must not resolve");

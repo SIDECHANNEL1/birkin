@@ -97,7 +97,7 @@ fn r3_d1_swiftpm_dot_path_targets_enforce_layers_subdivision_and_missing_deps() 
         ("Sources/Core/C.swift", "public struct C {}\n"),
         ("Sources/Motor/M.swift", "import Core\n"),
         ("Sources/UI/U.swift", "import Core\nimport Motor\n"),
-        (".birkin/config.yaml", "version: 1\nproject:\n  name: h1a\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
+        (".birkin/config.yaml", "version: 1\nproject:\n  name: h1a\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
     ]);
     assert_check_and_prove_fail(h1a.path(), "ARCH_LAYER_VIOLATION", "PROOF_ARCH_LAYER_VIOLATION", true);
     let (fc, fj) = run_birkin(h1a.path(), &["check", "--json", "--no-receipt", "--files", "Sources/UI/U.swift"]);
@@ -112,7 +112,7 @@ fn r3_d1_swiftpm_dot_path_targets_enforce_layers_subdivision_and_missing_deps() 
         ("Core/C.swift", "public struct C {}\n"),
         ("Motor.swift", "import Core\n"),
         ("UI/U.swift", "import Core\nimport Motor\n"),
-        (".birkin/config.yaml", "version: 1\nproject:\n  name: h1b\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"UI/**\"]\n      allowed_dependencies: [core]\n    - name: motor\n      paths: [\"*.swift\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
+        (".birkin/config.yaml", "version: 1\nproject:\n  name: h1b\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"UI/**\"]\n      allowed_dependencies: [core]\n    - name: motor\n      paths: [\"*.swift\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
     ]);
     assert_check_and_prove_fail(h1b.path(), "ARCH_LAYER_VIOLATION", "PROOF_ARCH_LAYER_VIOLATION", true);
 
@@ -125,7 +125,7 @@ fn r3_d1_swiftpm_dot_path_targets_enforce_layers_subdivision_and_missing_deps() 
         ("AppCore/C.swift", "import Base\nimport MissingDep\n"),
         ("AppUI/U.swift", "import Base\n"),
         ("Sources/Tool/T.swift", "import Base\nimport App\n"),
-        (".birkin/config.yaml", "version: 1\nproject:\n  name: h1c\n  languages: [swift]\narchitecture:\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_core\n      paths: [\"AppCore/**\"]\n      allowed_dependencies: [base]\n    - name: app_ui\n      paths: [\"AppUI/**\"]\n      allowed_dependencies: [base, app_core]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base]\nproofs:\n  prove_architecture: true\n"),
+        (".birkin/config.yaml", "version: 1\nproject:\n  name: h1c\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_core\n      paths: [\"AppCore/**\"]\n      allowed_dependencies: [base]\n    - name: app_ui\n      paths: [\"AppUI/**\"]\n      allowed_dependencies: [base, app_core]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base]\nproofs:\n  prove_architecture: true\n"),
     ]);
     let (cc, cj) = run_birkin(h1c.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(cc, EXIT_STATIC);
@@ -192,7 +192,7 @@ fn r3_d2_derive_dir_pattern_blocks_partial_leaf_hijack_and_forbid_false_positive
         ("Sources/Core/C.swift", "public struct C {}\n"),
         ("Sources/Core/SecretImpl/S.swift", "import Core\n"),
         ("Sources/UI/U.swift", "import Core\n"),
-        (".birkin/config.yaml", "version: 1\nproject:\n  name: h2c\n  languages: [swift]\narchitecture:\n  layers:\n    - name: secret\n      paths: [\"Sources/Core/SecretImpl/**\"]\n      allowed_dependencies: [core]\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\n  forbidden_imports:\n    - id: no-secret\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"Sources/Core/Secret*\"]\n      message: \"no secret\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n"),
+        (".birkin/config.yaml", "version: 1\nproject:\n  name: h2c\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: secret\n      paths: [\"Sources/Core/SecretImpl/**\"]\n      allowed_dependencies: [core]\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\n  forbidden_imports:\n    - id: no-secret\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"Sources/Core/Secret*\"]\n      message: \"no secret\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n"),
     ]);
     assert_check_and_prove_pass(h2c.path());
 }
@@ -234,7 +234,7 @@ fn r3_d3_rust_lean_equivalence_on_ampersand_tilde_and_starstar_charclass() {
             ("Sources/Core/C.swift", "public struct C {}\n"),
             ("Sources/Motor/M.swift", "import Core\n"),
             ("Sources/UI/U.swift", "import Core\nimport Motor\n"),
-            (".birkin/config.yaml", &format!("version: 1\nproject:\n  name: h3a\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"{pat}\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n")),
+            (".birkin/config.yaml", &format!("version: 1\nproject:\n  name: h3a\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"{pat}\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n")),
         ]);
         if should_fail {
             assert_check_and_prove_fail(tmp.path(), "ARCH_FORBIDDEN_IMPORT:nomotor", "PROOF_FORBIDDEN_IMPORT:nomotor", true);
@@ -253,7 +253,7 @@ fn r3_d3_rust_lean_equivalence_on_ampersand_tilde_and_starstar_charclass() {
         ("Sources/Core/C.swift", "public struct C {}\n"),
         ("Sources/Motor/M.swift", "import Core\n"),
         ("Sources/UI/U.swift", "import Core\n"),
-        (".birkin/config.yaml", "version: 1\nproject:\n  name: h3b\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/[Mm]otor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
+        (".birkin/config.yaml", "version: 1\nproject:\n  name: h3b\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/[Mm]otor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
     ]);
     assert_check_and_prove_pass(h3b.path());
 }
@@ -277,7 +277,7 @@ fn r3_d4_swift_lexer_extracts_imports_after_swift6_regex_and_prefix_slash() {
             ("Sources/Core/C.swift", "public struct C {}\n"),
             ("Sources/Motor/M.swift", "import Core\n"),
             ("Sources/UI/U.swift", src),
-            (".birkin/config.yaml", "version: 1\nproject:\n  name: h4\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
+            (".birkin/config.yaml", "version: 1\nproject:\n  name: h4\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"),
         ]);
         assert_check_and_prove_fail(tmp.path(), "ARCH_LAYER_VIOLATION", "PROOF_ARCH_LAYER_VIOLATION", true);
     }
@@ -295,7 +295,7 @@ fn r3_d5_manifest_reassignments_insert_and_excluded_local_packages() {
             ("Sources/Core/C.swift", "public struct C {}\n"),
             ("Sources/MotorImpl/M.swift", "import Core\n"),
             ("Sources/UI/U.swift", "import Core\nimport Motor\n"),
-            (".birkin/config.yaml", &format!("version: 1\nproject:\n  name: h5\n  languages: [swift]\n{cfg_extra}architecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/MotorImpl/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n")),
+            (".birkin/config.yaml", &format!("version: 1\nproject:\n  name: h5\n  languages: [swift]\n{cfg_extra}architecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/MotorImpl/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n")),
         ]);
     };
 
@@ -340,7 +340,7 @@ fn r3_d6_check_files_catches_subdivided_catch_all_target_and_respects_exclude_gl
             ("Sources/App/Core/C.swift", "import Base\n"),
             ("Sources/App/UI/U.swift", "import Base\n"),
             ("Sources/Tool/T.swift", "import Base\nimport App\n"),
-            (".birkin/config.yaml", &format!("version: 1\nproject:\n  name: h6\n  languages: [swift]\n{exclude_line}architecture:\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_ui\n      paths: [\"Sources/App/UI/**\"]\n      allowed_dependencies: [base, app_core]\n    - name: app_core\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: [base]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base, app_core]\nproofs:\n  prove_architecture: true\n")),
+            (".birkin/config.yaml", &format!("version: 1\nproject:\n  name: h6\n  languages: [swift]\n{exclude_line}architecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_ui\n      paths: [\"Sources/App/UI/**\"]\n      allowed_dependencies: [base, app_core]\n    - name: app_core\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: [base]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base, app_core]\nproofs:\n  prove_architecture: true\n")),
         ]);
     };
 
@@ -361,7 +361,7 @@ fn r3_d6_check_files_catches_subdivided_catch_all_target_and_respects_exclude_gl
         ("Sources/App/Core/C.swift", "import Base\n"),
         ("Sources/App/Ignored/U.swift", "import Base\n"),
         ("Sources/Tool/T.swift", "import Base\nimport App\n"),
-        (".birkin/config.yaml", "version: 1\nproject:\n  name: h6-excl\n  languages: [swift]\n  exclude_globs: [\"Sources/App/Ignored/**\"]\narchitecture:\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_ignored\n      paths: [\"Sources/App/Ignored/**\"]\n      allowed_dependencies: [base]\n    - name: app_core\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: [base]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base, app_core]\n"),
+        (".birkin/config.yaml", "version: 1\nproject:\n  name: h6-excl\n  languages: [swift]\n  exclude_globs: [\"Sources/App/Ignored/**\"]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_ignored\n      paths: [\"Sources/App/Ignored/**\"]\n      allowed_dependencies: [base]\n    - name: app_core\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: [base]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base, app_core]\n"),
     ]);
     // Note: without vacuity/dead-layer check firing on partial `--files`, check `--files` must NOT flag App as subdivided
     let (ec, ej) = run_birkin(excl.path(), &["check", "--json", "--no-receipt", "--files", "Sources/Tool/T.swift"]);

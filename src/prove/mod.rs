@@ -237,6 +237,7 @@ pub fn run_prove_with_options(
             total_import_edges,
             layer_file_counts: &layer_file_counts,
             forbidden_file_counts: &forbidden_file_counts,
+            checked_files: &files_checked,
         };
         maybe_arch_no_edges_finding(spec, &counts, "proof")
     } else {

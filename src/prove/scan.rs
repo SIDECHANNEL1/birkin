@@ -3,7 +3,7 @@
 
 use crate::arch_vacuity::{ArchEvalStyle, CompiledArchRules};
 use crate::config_utils::sha256_hex;
-use crate::constants::CODE_EXTENSIONS;
+use crate::constants::is_code_extension;
 use crate::glob::CompiledGlobSet;
 use crate::imports_parser::{
     detect_go_module, extract_imports_for_file_with_content, resolve_go_import,
@@ -154,6 +154,7 @@ pub(crate) fn extract_codebase_facts_detailed(
     let targets = crate::sensors::collect_target_files(&resolved_root, spec, None);
     let go_mod = detect_go_module(&resolved_root);
 
+    let swift_enabled = spec.swift_enabled();
     let mut checked = Vec::with_capacity(targets.len());
     let mut code_files: Vec<(usize, PathBuf, String, String)> = Vec::new();
     for path in &targets {
@@ -162,14 +163,16 @@ pub(crate) fn extract_codebase_facts_detailed(
         }) else { continue; };
         checked.push(rel.clone());
         let ext = lower_ext(path);
-        if CODE_EXTENSIONS.contains(&ext.as_str()) {
+        if is_code_extension(&ext, swift_enabled) {
             let idx = code_files.len();
             code_files.push((idx, path.clone(), rel, ext));
         }
     }
     let arch = CompiledArchRules::new(spec);
     let excludes = CompiledGlobSet::new(&spec.project.exclude_globs);
-    let swift_pkg = SwiftPackageIndex::build_for_scan(&resolved_root, &targets, false, &excludes);
+    let swift_pkg = swift_enabled
+        .then(|| SwiftPackageIndex::build_for_scan(&resolved_root, &targets, false, &excludes))
+        .flatten();
     let empty_swift_pkg = SwiftPackageIndex::default();
     let swift_ctx = swift_pkg.as_ref().unwrap_or(&empty_swift_pkg);
 

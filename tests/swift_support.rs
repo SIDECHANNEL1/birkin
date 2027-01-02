@@ -67,6 +67,9 @@ project:
   name: organon-demo
   languages: [swift]
 architecture:
+  languages:
+    swift:
+      enabled: true
   layers:
     - name: core
       paths: ["Sources/Core/**"]
@@ -273,6 +276,9 @@ project:
   name: cache-demo
   languages: [swift]
 architecture:
+  languages:
+    swift:
+      enabled: true
   layers:
     - name: core
       paths: ["Sources/Core/**"]
@@ -359,6 +365,9 @@ project:
   name: py-vacuous
   languages: [python]
 architecture:
+  languages:
+    swift:
+      enabled: true
   layers:
     - name: core
       paths: ["src/core.py"]
@@ -428,6 +437,11 @@ fn swift_language_is_accepted_detected_and_enforces_prose_secrets_and_ci_parity(
     fs::write(&swift_test_suffix_only, "let inlineKey = \"ghp_123456789012345678901234567890123456\"\n").unwrap();
 
     let mut spec = detected;
+    assert!(
+        !spec.architecture.languages.swift.enabled,
+        "detect_project_spec must leave architecture.languages.swift.enabled=false by default"
+    );
+    spec.architecture.languages.swift.enabled = true;
     spec.invariants.english_prose_only = true;
     spec.verify.commands.retain(|c| c.name != "swift-test");
     spec.verify.check_ci_parity = true;
@@ -451,4 +465,110 @@ fn swift_language_is_accepted_detected_and_enforces_prose_secrets_and_ci_parity(
     assert!(verify_like.iter().any(|(_, c)| c.contains("swift test")), "{verify_like:?}");
     let guide_findings = audit_guides(root, &spec, None);
     assert!(guide_findings.iter().any(|f| f.rule == "ADMISSION_CI_LOCAL_DRIFT"), "{guide_findings:?}");
+}
+
+#[test]
+fn swift_flag_defaults_off_rejects_unknown_fields_and_is_inert_until_enabled() {
+    use birkin::project_models::ProjectSpec;
+    assert!(!ProjectSpec::default().swift_enabled());
+
+    // Unknown fields under architecture.languages and architecture.languages.swift fail closed.
+    for bad_cfg in [
+        "version: 1\nproject:\n  name: bad1\narchitecture:\n  languages:\n    rust:\n      enabled: true\n",
+        "version: 1\nproject:\n  name: bad2\narchitecture:\n  languages:\n    swift:\n      bogus: true\n",
+    ] {
+        let bad_tmp = TempDir::new().unwrap();
+        fs::create_dir_all(bad_tmp.path().join(".birkin")).unwrap();
+        fs::write(bad_tmp.path().join(".birkin/config.yaml"), bad_cfg).unwrap();
+        let err = load_project_spec(bad_tmp.path(), None).unwrap_err();
+        assert!(err.contains("unknown field"), "expected unknown field error, got: {err}");
+    }
+
+    // Pure Swift tree with deliberate layer violation + ambiguous Package.swift + secret + CJK comment:
+    // flag off (omitted or false) produces exact pre-feature inert behavior; flag on catches them.
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    write_three_target_swift_repo(root, true, None);
+    fs::write(
+        root.join("Sources/UI/View.swift"),
+        "// 日本語コメント\nimport Core\nimport Motor\nlet tok = \"ghp_123456789012345678901234567890123456\"\n",
+    ).unwrap();
+    let cfg_for = |flag_yaml: &str| format!(
+        "version: 1\nproject:\n  name: flag-test\n  languages: [swift]\narchitecture:\n{flag_yaml}  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\ninvariants:\n  english_prose_only: true\n  forbid_secrets: true\nproofs:\n  timeout_seconds: 120\n  prove_architecture: true\n"
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "init"]);
+
+    for off_yaml in ["", "  languages:\n    swift:\n      enabled: false\n"] {
+        fs::write(root.join(".birkin/config.yaml"), cfg_for(off_yaml)).unwrap();
+        let (cc, cj) = run_birkin(root, &["check", "--json", "--no-receipt"]);
+        assert_eq!(cc, EXIT_PASS, "flag off check must pass: {cj}");
+        assert_eq!(cj["findings"].as_array().unwrap(), &Vec::<Value>::new());
+        let (fc, fj) = run_birkin(root, &["check", "--json", "--no-receipt", "--files", "Sources/UI/View.swift"]);
+        assert_eq!(fc, EXIT_PASS, "flag off check --files must pass: {fj}");
+        assert_eq!(fj["findings"].as_array().unwrap(), &Vec::<Value>::new());
+        let (pc, pj) = run_birkin(root, &["prove", "--json", "--no-receipt", "--no-cache"]);
+        assert_eq!(pc, EXIT_PASS, "flag off prove must pass: {pj}");
+        assert_eq!(pj["findings"].as_array().unwrap(), &Vec::<Value>::new());
+        assert_eq!(pj["total_import_edges"], 0);
+        assert_eq!(pj["layer_edges_proved"], 0);
+        assert_eq!(pj["architecture_dag_proved"], true);
+    }
+
+    // Flip flag ON -> violation, secret, and non-English prose are all caught.
+    fs::write(root.join(".birkin/config.yaml"), cfg_for("  languages:\n    swift:\n      enabled: true\n")).unwrap();
+    let (cc_on, cj_on) = run_birkin(root, &["check", "--json", "--no-receipt"]);
+    assert_eq!(cc_on, EXIT_STATIC, "flag on check must fail: {cj_on}");
+    let rules_on: Vec<&str> = cj_on["findings"].as_array().unwrap().iter().filter_map(|f| f["rule"].as_str()).collect();
+    assert!(rules_on.contains(&"ARCH_LAYER_VIOLATION"), "{cj_on}");
+    assert!(rules_on.contains(&"INVARIANT_NON_ENGLISH_PROSE"), "{cj_on}");
+    assert!(rules_on.iter().any(|r| r.starts_with("INVARIANT_SECRET_LEAK:")), "{cj_on}");
+    let (pc_on, pj_on) = run_birkin(root, &["prove", "--json", "--no-receipt", "--no-cache"]);
+    assert_eq!(pc_on, EXIT_STATIC, "flag on prove must fail: {pj_on}");
+    let prove_rules: Vec<&str> = pj_on["findings"].as_array().unwrap().iter().filter_map(|f| f["rule"].as_str()).collect();
+    assert!(prove_rules.contains(&"PROOF_ARCH_LAYER_VIOLATION"), "{pj_on}");
+
+    // Mixed Rust + Swift tree: with Swift flag off, Rust proofs & edge counts match a Rust-only tree identically.
+    let mix = TempDir::new().unwrap();
+    let mroot = mix.path();
+    fs::create_dir_all(mroot.join(".birkin")).unwrap();
+    fs::create_dir_all(mroot.join("src/core")).unwrap();
+    fs::create_dir_all(mroot.join("src/app")).unwrap();
+    fs::create_dir_all(mroot.join("Sources/Core")).unwrap();
+    fs::create_dir_all(mroot.join("Sources/Motor")).unwrap();
+    fs::create_dir_all(mroot.join("Sources/UI")).unwrap();
+    fs::write(mroot.join("AGENTS.md"), "# mixed\n").unwrap();
+    fs::write(mroot.join("src/core/mod.rs"), "pub fn k() -> u8 { 1 }\n").unwrap();
+    fs::write(mroot.join("src/app/mod.rs"), "use crate::core;\npub fn a() -> u8 { core::k() }\n").unwrap();
+    fs::write(mroot.join("Package.swift"), "// broken manifest\nlet x = dynTargets()\n").unwrap();
+    fs::write(mroot.join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
+    fs::write(mroot.join("Sources/Motor/M.swift"), "import Core\n").unwrap();
+    fs::write(mroot.join("Sources/UI/U.swift"), "import Core\nimport Motor\n").unwrap();
+    fs::write(
+        mroot.join(".birkin/config.yaml"),
+        "version: 1\nproject:\n  name: mixed\n  languages: [rust]\narchitecture:\n  layers:\n    - name: r_core\n      paths: [\"src/core/**\"]\n      allowed_dependencies: []\n    - name: r_app\n      paths: [\"src/app/**\"]\n      allowed_dependencies: [r_core]\n    - name: s_core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: s_motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [s_core]\n    - name: s_ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [s_core]\nproofs:\n  timeout_seconds: 120\n  prove_architecture: true\n",
+    ).unwrap();
+    let (mc, mj) = run_birkin(mroot, &["check", "--json", "--no-receipt"]);
+    assert_eq!(mc, EXIT_PASS, "mixed check with swift disabled must pass: {mj}");
+    assert_eq!(mj["findings"].as_array().unwrap(), &Vec::<Value>::new());
+    let (mp, mpj) = run_birkin(mroot, &["prove", "--json", "--no-receipt", "--no-cache"]);
+    assert_eq!(mp, EXIT_PASS, "mixed prove with swift disabled must pass: {mpj}");
+    assert_eq!(mpj["layer_edges_proved"], 1, "only Rust layer edge should be proved: {mpj}");
+
+    // Compare directly against the exact same tree without any Swift files or Package.swift.
+    fs::remove_file(mroot.join("Package.swift")).unwrap();
+    fs::remove_dir_all(mroot.join("Sources")).unwrap();
+    fs::write(
+        mroot.join(".birkin/config.yaml"),
+        "version: 1\nproject:\n  name: mixed\n  languages: [rust]\narchitecture:\n  layers:\n    - name: r_core\n      paths: [\"src/core/**\"]\n      allowed_dependencies: []\n    - name: r_app\n      paths: [\"src/app/**\"]\n      allowed_dependencies: [r_core]\nproofs:\n  timeout_seconds: 120\n  prove_architecture: true\n",
+    ).unwrap();
+    let (rc, rj) = run_birkin(mroot, &["check", "--json", "--no-receipt"]);
+    assert_eq!(rc, mc);
+    assert_eq!(rj["findings"], mj["findings"]);
+    let (rp, rpj) = run_birkin(mroot, &["prove", "--json", "--no-receipt", "--no-cache"]);
+    assert_eq!(rp, mp);
+    for key in ["architecture_dag_proved", "layer_edges_proved", "total_import_edges", "forbidden_imports_proved", "theorems_proved", "findings"] {
+        assert_eq!(mpj[key], rpj[key], "field {key} diverged between swift-off mixed tree and pure-rust tree");
+    }
 }

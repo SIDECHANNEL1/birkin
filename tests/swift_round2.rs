@@ -54,7 +54,7 @@ fn mk_swift_fx(root: &Path, core: &str, motor: &str, ui: &str, mglob: &str, pkg:
     fs::write(root.join(format!("{motor}/Engine.swift")), "import Core\npublic struct Engine {}\n").unwrap();
     fs::write(root.join(format!("{ui}/View.swift")), format!("import Core\nimport {uimp}\npublic struct View {{}}\n")).unwrap();
     fs::write(root.join(".birkin/config.yaml"), format!(
-        "version: 1\nproject:\n  name: fx\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"{core}/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"{mglob}\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"{ui}/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"
+        "version: 1\nproject:\n  name: fx\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"{core}/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"{mglob}\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"{ui}/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n"
     )).unwrap();
 }
 
@@ -126,7 +126,7 @@ fn swift_unresolved_import_safety_net_allows_sdks_and_blocks_local_modules() {
     fs::write(pos.path().join("Package.swift"), pkg).unwrap();
     fs::write(pos.path().join("Sources/Core/C.swift"), "import Foundation\nimport Observation\n").unwrap();
     fs::write(pos.path().join("Sources/App/A.swift"), "import SwiftUI\nimport Core\n").unwrap();
-    fs::write(pos.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: app\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(pos.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: app\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
     let (pc, pj) = run_birkin(pos.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(pc, EXIT_PASS, "SDK imports must pass cleanly: {pj}");
     assert!(pj["findings"].as_array().unwrap().is_empty(), "pj={pj}");
@@ -156,7 +156,7 @@ fn swift_unresolved_import_safety_net_allows_sdks_and_blocks_local_modules() {
     fs::write(neg3.path().join("AGENTS.md"), "# f\n").unwrap();
     fs::write(neg3.path().join("Package.swift"), "// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"F\", targets: [.target(name: \"App\")])\n").unwrap();
     fs::write(neg3.path().join("Sources/App/A.swift"), "import SecretMod\n").unwrap();
-    fs::write(neg3.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: f\n  languages: [swift]\narchitecture:\n  forbidden_imports:\n    - id: no-secret\n      from_globs: [\"Sources/App/**\"]\n      forbid_patterns: [\"Sources/SecretMod/**\"]\n      message: \"no secret\"\n      remediation: \"remove\"\n").unwrap();
+    fs::write(neg3.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: f\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  forbidden_imports:\n    - id: no-secret\n      from_globs: [\"Sources/App/**\"]\n      forbid_patterns: [\"Sources/SecretMod/**\"]\n      message: \"no secret\"\n      remediation: \"remove\"\n").unwrap();
     let (c3, j3) = run_birkin(neg3.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(c3, EXIT_STATIC);
     assert!(rules_of(&j3).contains(&"ARCH_SWIFT_IMPORT_UNRESOLVED".to_string()), "j3={j3}");
@@ -236,7 +236,7 @@ fn vacuity_guard_blocks_intra_layer_only_single_layer_and_zero_layered_files() {
     fs::write(q1.path().join("Sources/Core/Kit/K.swift"), "public struct K {}\n").unwrap();
     fs::write(q1.path().join("Sources/Core/Types.swift"), "import CoreKit\n").unwrap();
     fs::write(q1.path().join("Sources/Motor/Engine.swift"), "import Foundation\n").unwrap();
-    fs::write(q1.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: q1\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(q1.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: q1\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
     let (q1c, q1j) = run_birkin(q1.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(q1c, EXIT_STATIC);
     assert!(rules_of(&q1j).contains(&"PROOF_ARCH_NO_EDGES".to_string()), "q1j={q1j}");
@@ -254,13 +254,13 @@ fn vacuity_guard_blocks_intra_layer_only_single_layer_and_zero_layered_files() {
     fs::write(q2.path().join("AGENTS.md"), "# q2\n").unwrap();
     fs::write(q2.path().join("Package.swift"), "// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"Q2\", targets: [.target(name: \"App\")])\n").unwrap();
     fs::write(q2.path().join("Sources/App/App.swift"), "import Foundation\n").unwrap();
-    fs::write(q2.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: q2\n  languages: [swift]\narchitecture:\n  layers:\n    - name: app\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: []\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(q2.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: q2\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: app\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: []\nproofs:\n  prove_architecture: true\n").unwrap();
     let (q2p, q2pj) = run_birkin(q2.path(), &["prove", "--json", "--no-receipt", "--no-cache"]);
     assert_eq!(q2p, EXIT_STATIC);
     assert_eq!(q2pj["architecture_dag_proved"], false);
     assert!(rules_of(&q2pj).contains(&"PROOF_ARCH_NO_EDGES".to_string()), "q2pj={q2pj}");
 
-    fs::write(q2.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: q2\n  languages: [swift]\narchitecture:\n  layers:\n    - name: app\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: []\n  forbidden_imports:\n    - id: no-ui\n      from_globs: [\"Sources/App/**\"]\n      forbid_patterns: [\"SwiftUI\"]\n      message: \"no ui\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(q2.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: q2\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: app\n      paths: [\"Sources/App/**\"]\n      allowed_dependencies: []\n  forbidden_imports:\n    - id: no-ui\n      from_globs: [\"Sources/App/**\"]\n      forbid_patterns: [\"SwiftUI\"]\n      message: \"no ui\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
     let (q2ok, q2okj) = run_birkin(q2.path(), &["prove", "--json", "--no-receipt", "--no-cache"]);
     assert_eq!(q2ok, EXIT_PASS, "1 layer + active forbidden_imports should pass: {q2okj}");
 
@@ -270,7 +270,7 @@ fn vacuity_guard_blocks_intra_layer_only_single_layer_and_zero_layered_files() {
     fs::create_dir_all(m1.path().join("Sources/Core")).unwrap();
     fs::write(m1.path().join("AGENTS.md"), "# m1\n").unwrap();
     fs::write(m1.path().join("Sources/Core/Types.swift"), "import Foundation\n").unwrap();
-    fs::write(m1.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: m1\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Source/Core/**\"]\n      allowed_dependencies: []\n  forbidden_imports:\n    - id: no-ui\n      from_globs: [\"Sources/Core/**\"]\n      forbid_patterns: [\"SwiftUI\"]\n      message: \"no ui\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(m1.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: m1\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Source/Core/**\"]\n      allowed_dependencies: []\n  forbidden_imports:\n    - id: no-ui\n      from_globs: [\"Sources/Core/**\"]\n      forbid_patterns: [\"SwiftUI\"]\n      message: \"no ui\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
     let (m1c, m1j) = run_birkin(m1.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(m1c, EXIT_STATIC);
     assert!(rules_of(&m1j).contains(&"PROOF_ARCH_NO_EDGES".to_string()), "m1j={m1j}");
@@ -287,7 +287,7 @@ fn receipt_verify_rejects_partial_check_and_vacuous_prove_receipts() {
     fs::write(root.join("AGENTS.md"), "# r\n").unwrap();
     fs::write(root.join("Sources/Core/Types.swift"), "import Foundation\n").unwrap();
     fs::write(root.join("Sources/Motor/Engine.swift"), "import Foundation\n").unwrap();
-    fs::write(root.join(".birkin/config.yaml"), "version: 1\nproject:\n  name: r\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: false\n  state_machines:\n    - id: gate\n      states: [init, done]\n      initial: init\n      terminal: [done]\n      transitions:\n        - { from: init, to: done, label: finish }\n").unwrap();
+    fs::write(root.join(".birkin/config.yaml"), "version: 1\nproject:\n  name: r\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: false\n  state_machines:\n    - id: gate\n      states: [init, done]\n      initial: init\n      terminal: [done]\n      transitions:\n        - { from: init, to: done, label: finish }\n").unwrap();
     git(root, &["init", "-q"]);
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "init"]);

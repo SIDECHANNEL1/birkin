@@ -196,6 +196,7 @@ pub struct ArchVacuityCounts<'a> {
     pub total_import_edges: usize,
     pub layer_file_counts: &'a [usize],
     pub forbidden_file_counts: &'a [usize],
+    pub checked_files: &'a [String],
 }
 
 /// Shared fail-closed vacuity guard (`PROOF_ARCH_NO_EDGES`) used by both `check` and `prove`.
@@ -214,12 +215,55 @@ pub fn maybe_arch_no_edges_finding(
     if n_layers == 0 && n_forbidden == 0 {
         return None;
     }
+    let swift_files: Vec<&str> = if !spec.swift_enabled() {
+        counts
+            .checked_files
+            .iter()
+            .map(String::as_str)
+            .filter(|rel| rel.to_ascii_lowercase().ends_with(".swift"))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let swift_covered_layers: Vec<bool> = spec
+        .architecture
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            !swift_files.is_empty()
+                && counts.layer_file_counts.get(i).copied().unwrap_or(0) == 0
+                && {
+                    let set = CompiledGlobSet::for_layer_paths(&l.paths);
+                    swift_files.iter().any(|rel| set.is_match(rel))
+                }
+        })
+        .collect();
+    let swift_covered_forbidden: Vec<bool> = spec
+        .architecture
+        .forbidden_imports
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            !swift_files.is_empty()
+                && counts.forbidden_file_counts.get(i).copied().unwrap_or(0) == 0
+                && {
+                    let set = CompiledGlobSet::new(&r.from_globs);
+                    swift_files.iter().any(|rel| set.is_match(rel))
+                }
+        })
+        .collect();
+    let active_layers = swift_covered_layers.iter().filter(|&&c| !c).count();
+    let active_forbidden = swift_covered_forbidden.iter().filter(|&&c| !c).count();
+    if active_layers == 0 && active_forbidden == 0 {
+        return None;
+    }
     let dead_layers: Vec<&str> = spec
         .architecture
         .layers
         .iter()
         .enumerate()
-        .filter(|(i, _)| counts.layer_file_counts.get(*i).copied().unwrap_or(0) == 0)
+        .filter(|(i, _)| !swift_covered_layers[*i] && counts.layer_file_counts.get(*i).copied().unwrap_or(0) == 0)
         .map(|(_, l)| l.name.as_str())
         .collect();
     let dead_forbidden: Vec<&str> = spec
@@ -227,15 +271,15 @@ pub fn maybe_arch_no_edges_finding(
         .forbidden_imports
         .iter()
         .enumerate()
-        .filter(|(i, _)| counts.forbidden_file_counts.get(*i).copied().unwrap_or(0) == 0)
+        .filter(|(i, _)| !swift_covered_forbidden[*i] && counts.forbidden_file_counts.get(*i).copied().unwrap_or(0) == 0)
         .map(|(_, r)| r.id.as_str())
         .collect();
-    let has_forbidden = n_forbidden > 0;
-    let base_vacuous = if n_layers >= 2 {
+    let has_forbidden = active_forbidden > 0;
+    let base_vacuous = if active_layers >= 2 {
         counts.layered_code_files == 0
             || counts.cross_layer_edges == 0
             || (has_forbidden && counts.forbidden_from_files == 0)
-    } else if n_layers == 1 {
+    } else if active_layers == 1 {
         counts.layered_code_files == 0
             || !has_forbidden
             || counts.forbidden_from_files == 0

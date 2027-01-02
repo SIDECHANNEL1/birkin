@@ -176,7 +176,7 @@ fn r2_d2_rust_and_lean_forbid_patterns_agree_across_starstar_charclass_and_slash
     fs::write(p4b.path().join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
     fs::write(p4b.path().join("Sources/Nested/SafeMotor/M.swift"), "import Core\n").unwrap();
     fs::write(p4b.path().join("Sources/UI/U.swift"), "import Core\nimport SafeMotor\n").unwrap();
-    fs::write(p4b.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p4b\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: safe_motor\n      paths: [\"Sources/Nested/SafeMotor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, safe_motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"Sources/*Motor/**\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(p4b.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p4b\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: safe_motor\n      paths: [\"Sources/Nested/SafeMotor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, safe_motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"Sources/*Motor/**\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
     let (c4b, j4b) = run_birkin(p4b.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(c4b, EXIT_PASS, "P4b check should pass: {j4b}");
     let (p4bc, p4bj) = run_birkin(p4b.path(), &["prove", "--json", "--no-receipt", "--no-cache"]);
@@ -196,7 +196,7 @@ fn r2_d2_rust_and_lean_forbid_patterns_agree_across_starstar_charclass_and_slash
         fs::write(tmp.path().join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
         fs::write(tmp.path().join(format!("{path_arg}/M.swift")), "import Core\n").unwrap();
         fs::write(tmp.path().join("Sources/UI/U.swift"), "import Core\nimport Motor\n").unwrap();
-        fs::write(tmp.path().join(".birkin/config.yaml"), format!("version: 1\nproject:\n  name: p4\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"{path_arg}/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"{pat}\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n")).unwrap();
+        fs::write(tmp.path().join(".birkin/config.yaml"), format!("version: 1\nproject:\n  name: p4\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"{path_arg}/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core, motor]\n  forbidden_imports:\n    - id: nomotor\n      from_globs: [\"Sources/UI/**\"]\n      forbid_patterns: [\"{pat}\"]\n      message: \"no motor\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n")).unwrap();
         let (cc, cj) = run_birkin(tmp.path(), &["check", "--json", "--no-receipt"]);
         assert_eq!(cc, EXIT_STATIC, "{name} check: {cj}");
         assert!(rules_of(&cj).contains(&"ARCH_FORBIDDEN_IMPORT:nomotor".to_string()), "{name}: {cj}");
@@ -221,7 +221,7 @@ fn r2_d3_subdivided_swiftpm_target_fails_closed_in_check_files_and_prove() {
     fs::write(tmp.path().join("Sources/App/Core/C.swift"), "import Base\n").unwrap();
     fs::write(tmp.path().join("Sources/App/UI/U.swift"), "import Base\n").unwrap();
     fs::write(tmp.path().join("Sources/Tool/T.swift"), "import Base\nimport App\n").unwrap();
-    fs::write(tmp.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p3a\n  languages: [swift]\narchitecture:\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_core\n      paths: [\"Sources/App/Core/**\"]\n      allowed_dependencies: [base]\n    - name: app_ui\n      paths: [\"Sources/App/UI/**\"]\n      allowed_dependencies: [base, app_core]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base]\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(tmp.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p3a\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: base\n      paths: [\"Sources/Base/**\"]\n      allowed_dependencies: []\n    - name: app_core\n      paths: [\"Sources/App/Core/**\"]\n      allowed_dependencies: [base]\n    - name: app_ui\n      paths: [\"Sources/App/UI/**\"]\n      allowed_dependencies: [base, app_core]\n    - name: tool\n      paths: [\"Sources/Tool/**\"]\n      allowed_dependencies: [base]\nproofs:\n  prove_architecture: true\n").unwrap();
 
     let (cc, cj) = run_birkin(tmp.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(cc, EXIT_STATIC, "check must reject subdivided target: {cj}");
@@ -258,7 +258,7 @@ fn r2_d4_force_unwrap_division_and_semicolon_do_not_swallow_imports() {
         fs::write(tmp.path().join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
         fs::write(tmp.path().join("Sources/Motor/M.swift"), "import Core\n").unwrap();
         fs::write(tmp.path().join("Sources/UI/U.swift"), src).unwrap();
-        fs::write(tmp.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: d4\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
+        fs::write(tmp.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: d4\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
 
         let (cc, cj) = run_birkin(tmp.path(), &["check", "--json", "--no-receipt"]);
         assert_eq!(cc, EXIT_STATIC, "{name} check: {cj}");
@@ -282,7 +282,7 @@ fn r2_d5_manifest_if_blocks_computed_var_and_local_packages_do_not_fail_open() {
         fs::write(root.join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
         fs::write(root.join("Sources/MotorImpl/M.swift"), "import Core\n").unwrap();
         fs::write(root.join("Sources/UI/U.swift"), "import Core\nimport Motor\n").unwrap();
-        fs::write(root.join(".birkin/config.yaml"), format!("version: 1\nproject:\n  name: d5\n  languages: [swift]\n{cfg_extra}architecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/MotorImpl/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n")).unwrap();
+        fs::write(root.join(".birkin/config.yaml"), format!("version: 1\nproject:\n  name: d5\n  languages: [swift]\n{cfg_extra}architecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Sources/MotorImpl/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n")).unwrap();
     };
 
     // P2a: `if true { targets.append(...) }` must emit manifest ambiguity instead of dropping target.
@@ -328,7 +328,7 @@ fn r2_d5_manifest_if_blocks_computed_var_and_local_packages_do_not_fail_open() {
     fs::write(rem.path().join("Package.swift"), "// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"Rem\", dependencies: [.package(url: \"https://github.com/example/RemotePkg.git\", from: \"1.0.0\")], targets: [.target(name: \"Core\"), .target(name: \"UI\", dependencies: [\"Core\", .product(name: \"RemoteLib\", package: \"RemotePkg\")])])\n").unwrap();
     fs::write(rem.path().join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
     fs::write(rem.path().join("Sources/UI/U.swift"), "import Core\nimport RemoteLib\n").unwrap();
-    fs::write(rem.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: rem\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(rem.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: rem\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
     let (rc, rj) = run_birkin(rem.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(rc, EXIT_PASS, "remote .product dep must pass: {rj}");
 }
@@ -345,7 +345,7 @@ fn r2_d6_dead_per_layer_and_per_rule_globs_are_not_masked_by_other_matches() {
     fs::write(p5b.path().join("Sources/Core/C.swift"), "public struct C {}\n").unwrap();
     fs::write(p5b.path().join("Sources/Motor/M.swift"), "import Core\n").unwrap();
     fs::write(p5b.path().join("Sources/UI/U.swift"), "import Core\nimport Motor\n").unwrap();
-    fs::write(p5b.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p5b\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Source/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(p5b.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p5b\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: motor\n      paths: [\"Source/Motor/**\"]\n      allowed_dependencies: [core]\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\nproofs:\n  prove_architecture: true\n").unwrap();
     let (c5b, j5b) = run_birkin(p5b.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(c5b, EXIT_STATIC, "P5b check: {j5b}");
     assert!(rules_of(&j5b).contains(&"PROOF_ARCH_NO_EDGES".to_string()), "j5b={j5b}");
@@ -359,7 +359,7 @@ fn r2_d6_dead_per_layer_and_per_rule_globs_are_not_masked_by_other_matches() {
     fs::write(p5c.path().join("Package.swift"), "// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"P5c\", targets: [.target(name: \"Core\"), .target(name: \"UI\", dependencies: [\"Core\"])])\n").unwrap();
     fs::write(p5c.path().join("Sources/Core/C.swift"), "import Foundation\n").unwrap();
     fs::write(p5c.path().join("Sources/UI/U.swift"), "import Core\nimport XCTest\n").unwrap();
-    fs::write(p5c.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p5c\n  languages: [swift]\narchitecture:\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\n  forbidden_imports:\n    - id: core-no-swiftui\n      from_globs: [\"Sources/Core/**\"]\n      forbid_patterns: [\"SwiftUI\"]\n      message: \"no swiftui\"\n      remediation: \"remove\"\n    - id: ui-no-xctest\n      from_globs: [\"Source/UI/**\"]\n      forbid_patterns: [\"XCTest\"]\n      message: \"no xctest\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
+    fs::write(p5c.path().join(".birkin/config.yaml"), "version: 1\nproject:\n  name: p5c\n  languages: [swift]\narchitecture:\n  languages:\n    swift:\n      enabled: true\n  layers:\n    - name: core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [core]\n  forbidden_imports:\n    - id: core-no-swiftui\n      from_globs: [\"Sources/Core/**\"]\n      forbid_patterns: [\"SwiftUI\"]\n      message: \"no swiftui\"\n      remediation: \"remove\"\n    - id: ui-no-xctest\n      from_globs: [\"Source/UI/**\"]\n      forbid_patterns: [\"XCTest\"]\n      message: \"no xctest\"\n      remediation: \"remove\"\nproofs:\n  prove_architecture: true\n").unwrap();
     let (c5c, j5c) = run_birkin(p5c.path(), &["check", "--json", "--no-receipt"]);
     assert_eq!(c5c, EXIT_STATIC, "P5c check: {j5c}");
     assert!(rules_of(&j5c).contains(&"PROOF_ARCH_NO_EDGES".to_string()), "j5c={j5c}");

@@ -133,6 +133,20 @@ pub struct ForbiddenImportRule {
     pub remediation: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SwiftLanguageSpec {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ArchitectureLanguagesSpec {
+    #[serde(default)]
+    pub swift: SwiftLanguageSpec,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ArchitectureSpec {
@@ -144,6 +158,8 @@ pub struct ArchitectureSpec {
     pub max_file_lines: usize,
     #[serde(default)]
     pub file_line_exemptions: Vec<String>,
+    #[serde(default)]
+    pub languages: ArchitectureLanguagesSpec,
 }
 
 impl Default for ArchitectureSpec {
@@ -153,6 +169,7 @@ impl Default for ArchitectureSpec {
             forbidden_imports: Vec::new(),
             max_file_lines: default_max_file_lines(),
             file_line_exemptions: Vec::new(),
+            languages: ArchitectureLanguagesSpec::default(),
         }
     }
 }
@@ -376,6 +393,11 @@ impl Default for ProjectSpec {
 }
 
 impl ProjectSpec {
+    /// Whether opt-in Swift scanning and SwiftPM resolution are enabled (`architecture.languages.swift.enabled`).
+    pub fn swift_enabled(&self) -> bool {
+        self.architecture.languages.swift.enabled
+    }
+
     /// Fail-closed validation of numeric and enum bounds.
     pub fn validate(&self) -> Result<(), String> {
         const VALID_LANGS: [&str; 7] = ["python", "go", "rust", "lean", "typescript", "javascript", "swift"];
