@@ -47,7 +47,9 @@ fn run_cli_stdin(args: &[&str], stdin_bytes: &[u8]) -> (i32, String, String) {
         .expect("spawn birkin");
     {
         let stdin = child.stdin.as_mut().expect("stdin");
-        stdin.write_all(stdin_bytes).expect("write stdin");
+        // The child may exit before reading (for example when it rejects an absent intent),
+        // so a closed pipe here is expected and is not a test failure.
+        let _ = stdin.write_all(stdin_bytes);
     }
     let out = child.wait_with_output().expect("wait birkin");
     (
@@ -243,4 +245,44 @@ fn cli_pre_send_hook_noop_when_off_and_rejects_missing_approval_when_on() {
     let (on_spec, _) = load_project_spec(tmp.path(), Some(&on_cfg)).unwrap();
     let outcome = evaluate_pre_dispatch_if_enabled(&on_spec, &req_bytes, None, None).unwrap();
     assert_eq!(outcome.decision, Decision::Reject(RejectReason::MissingApproval));
+}
+
+/// A caller that omits the action block is a missing intent, not a malformed request.
+/// The design names the reason "missing-intent"; the two cases reject either way, but the
+/// reason code is what tells a host that it forgot to emit an intent instead of sending junk.
+#[test]
+fn cli_pre_send_reports_missing_intent_when_the_action_block_is_absent() {
+    let tmp = TempDir::new().unwrap();
+    let off_cfg = tmp.path().join("off.yaml");
+    let on_cfg = tmp.path().join("on.yaml");
+    fs::write(&off_cfg, "version: 1\napproval_gate:\n  enabled: false\n").unwrap();
+    fs::write(&on_cfg, "version: 1\napproval_gate:\n  enabled: true\n").unwrap();
+
+    // Flag off: nothing changes for an existing host that sends no intent.
+    let (rc_off, out_off, _) = run_cli_stdin(
+        &["hook", "pre-send", "--spec", off_cfg.to_str().unwrap(), "--json-stdin", "--json"],
+        b"{}",
+    );
+    assert_eq!(rc_off, EXIT_PASS);
+    let v_off: Value = serde_json::from_str(&out_off).unwrap();
+    assert_eq!(v_off["decision"], "noop");
+
+    // Flag on: an absent action block rejects, and the reason says the intent is missing.
+    let (rc_on, out_on, _) = run_cli_stdin(
+        &["hook", "pre-send", "--spec", on_cfg.to_str().unwrap(), "--json-stdin", "--json"],
+        b"{}",
+    );
+    assert_eq!(rc_on, EXIT_STATIC);
+    let v_on: Value = serde_json::from_str(&out_on).unwrap();
+    assert_eq!(v_on["decision"], "reject");
+    assert_eq!(v_on["reason"], "missing-intent");
+
+    // A legacy prose payload is still malformed, not missing: the caller sent something wrong.
+    let (rc_legacy, out_legacy, _) = run_cli_stdin(
+        &["hook", "pre-send", "--spec", on_cfg.to_str().unwrap(), "--json-stdin", "--json"],
+        br#"{"schema_version":1,"utterances":[{"author":"agent","text":"sent it"}]}"#,
+    );
+    assert_eq!(rc_legacy, EXIT_STATIC);
+    let v_legacy: Value = serde_json::from_str(&out_legacy).unwrap();
+    assert_eq!(v_legacy["reason"], "malformed-intent");
 }

@@ -139,6 +139,19 @@ pub fn decode_gate_request_bytes(
     if obj.contains_key("utterances") {
         return fail("legacy 'utterances' prose payload is forbidden".into());
     }
+    // The design separates a caller that omits the action block entirely (Missing ->
+    // "missing-intent") from one that sends a broken one (Malformed -> "malformed-intent").
+    // Both reject, so this changes only the reason code, but that code is part of the contract:
+    // a host that forgets to emit an intent must be told exactly that, not that it sent junk.
+    if matches!(obj.get("intent"), None | Some(Value::Null)) {
+        return DecodedGateRequest {
+            now_ms: now_override_ms.unwrap_or(0),
+            intent_input: IntentInput::Missing,
+            state: state.clone(),
+            approval_decode_error: None,
+            revocation_decode_error: None,
+        };
+    }
     const ALLOWED_KEYS: [&str; 5] = ["schema_version", "now", "intent", "approvals", "revocations"];
     for key in obj.keys() {
         if !ALLOWED_KEYS.contains(&key.as_str()) {
