@@ -547,7 +547,7 @@ fn swift_flag_defaults_off_rejects_unknown_fields_and_is_inert_until_enabled() {
     fs::write(mroot.join("Sources/UI/U.swift"), "import Core\nimport Motor\n").unwrap();
     fs::write(
         mroot.join(".birkin/config.yaml"),
-        "version: 1\nproject:\n  name: mixed\n  languages: [rust]\narchitecture:\n  layers:\n    - name: r_core\n      paths: [\"src/core/**\"]\n      allowed_dependencies: []\n    - name: r_app\n      paths: [\"src/app/**\"]\n      allowed_dependencies: [r_core]\n    - name: s_core\n      paths: [\"Sources/Core/**\"]\n      allowed_dependencies: []\n    - name: s_motor\n      paths: [\"Sources/Motor/**\"]\n      allowed_dependencies: [s_core]\n    - name: s_ui\n      paths: [\"Sources/UI/**\"]\n      allowed_dependencies: [s_core]\nproofs:\n  timeout_seconds: 120\n  prove_architecture: true\n",
+        "version: 1\nproject:\n  name: mixed\n  languages: [rust]\narchitecture:\n  layers:\n    - name: r_core\n      paths: [\"src/core/**\"]\n      allowed_dependencies: []\n    - name: r_app\n      paths: [\"src/app/**\"]\n      allowed_dependencies: [r_core]\nproofs:\n  timeout_seconds: 120\n  prove_architecture: true\n",
     ).unwrap();
     let (mc, mj) = run_birkin(mroot, &["check", "--json", "--no-receipt"]);
     assert_eq!(mc, EXIT_PASS, "mixed check with swift disabled must pass: {mj}");

@@ -162,7 +162,8 @@ pub fn matches_any(rel_posix: &str, patterns: &[String]) -> bool {
 
 fn is_whole_dir_or_ext_leaf(leaf: &str) -> bool {
     matches!(leaf, "*" | "**")
-        || leaf.strip_prefix("*.").is_some_and(|ext| !ext.is_empty() && !ext.contains(['*', '?', '[', '.']))
+        || leaf.eq_ignore_ascii_case("*.swift")
+        || leaf.eq_ignore_ascii_case("*.go")
 }
 
 fn derive_dir_pattern(pat: &str) -> Option<String> {

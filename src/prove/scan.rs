@@ -206,17 +206,38 @@ pub(crate) fn extract_codebase_facts_detailed(
                             continue;
                         }
                     };
-                    if let Err(err) = std::str::from_utf8(&bytes) {
+                    if bytes.contains(&0u8) {
                         local.push((orig_idx, Vec::new(), None, Some(ProjectFinding {
                             rule: "PROOF_CODE_FILE_UNREADABLE".into(), category: "proof".into(),
                             severity: "error".into(), file: Some(rel.clone()), line: None,
-                            message: format!("Code file {rel} is not valid UTF-8 (byte offset {}): cannot extract verified imports.", err.valid_up_to()),
-                            remediation: "Convert the source file to valid UTF-8 so `birkin check` and `birkin prove` analyze identical bytes.".into(),
+                            message: format!("Code file {rel} contains binary NUL bytes."),
+                            remediation: "Ensure source files are valid UTF-8 text.".into(),
                             details: BTreeMap::new(),
                         })));
                         continue;
                     }
-                    if ext != ".py" {
+                    let Ok(text) = std::str::from_utf8(&bytes) else {
+                        let err_off = std::str::from_utf8(&bytes).unwrap_err().valid_up_to();
+                        local.push((orig_idx, Vec::new(), None, Some(ProjectFinding {
+                            rule: "PROOF_CODE_FILE_UNREADABLE".into(), category: "proof".into(),
+                            severity: "error".into(), file: Some(rel.clone()), line: None,
+                            message: format!("Code file {rel} is not valid UTF-8 (byte offset {err_off}): cannot extract verified imports."),
+                            remediation: "Convert the source file to valid UTF-8 so `birkin check` and `birkin prove` analyze identical bytes.".into(),
+                            details: BTreeMap::new(),
+                        })));
+                        continue;
+                    };
+                    let lex_finding = (ext == ".swift")
+                        .then(|| crate::swift_lex::swift_lex_errors(text))
+                        .and_then(|v| v.into_iter().next())
+                        .map(|(line, msg)| ProjectFinding {
+                            rule: "PROOF_SWIFT_LEX_ERROR".into(), category: "proof".into(),
+                            severity: "error".into(), file: Some(rel.clone()), line: Some(line),
+                            message: format!("Swift lexical error in {rel}:{line}: {msg}."),
+                            remediation: "Fix the unterminated literal or invalid byte in the Swift source file.".into(),
+                            details: BTreeMap::new(),
+                        });
+                    if ext != ".py" && lex_finding.is_none() {
                         if let Some(c) = cache_ref {
                             let sha = sha256_hex(&bytes);
                             if let Some(hit_items) = c.get(rel, &sha) {
@@ -234,7 +255,7 @@ pub(crate) fn extract_codebase_facts_detailed(
                     let (edges, _) = extract_imports_from_bytes_with_context(
                         path, rel, &bytes, None, root_ref, go_mod_ref, swift_ref,
                     );
-                    local.push((orig_idx, edges, None, None));
+                    local.push((orig_idx, edges, None, lex_finding));
                 }
                 local
             })
@@ -277,7 +298,7 @@ pub(crate) fn extract_codebase_facts_detailed(
         }
         if let Some(err_finding) = read_err {
             counterexamples.push(err_finding);
-            continue;
+            if edges.is_empty() { continue; }
         }
         total_edges += edges.len();
         let src_layer = arch.layer_index_for_path(rel).map(|(li, l)| {

@@ -268,8 +268,7 @@ fn scan_single_file(
             return FileScanResult { checked_rel, findings, ..Default::default() };
         }
     };
-    let probe_len = raw_bytes.len().min(4096);
-    if raw_bytes[..probe_len].contains(&0u8) {
+    if (is_code && raw_bytes.contains(&0u8)) || (!is_code && raw_bytes[..raw_bytes.len().min(4096)].contains(&0u8)) {
         if is_code {
             findings.push(code_unreadable_finding(&rel, format!("Code file {rel} contains binary NUL bytes."), "Ensure source files are valid UTF-8 text."));
         }
@@ -330,6 +329,9 @@ fn scan_single_file(
         scoped_import_facts = eval.scoped_imports.len();
         findings.extend(eval.findings);
         if ext == ".swift" {
+            for (line, msg) in crate::swift_lex::swift_lex_errors(&text) {
+                findings.push(ProjectFinding { rule: "ARCH_SWIFT_LEX_ERROR".into(), category: "architecture".into(), severity: "error".into(), file: Some(rel.clone()), line: Some(line), message: format!("Swift lexical error in {rel}:{line}: {msg}."), remediation: "Fix the unterminated literal or invalid byte in the Swift source file.".into(), details: BTreeMap::new() });
+            }
             if let Some(pkg) = swift_pkg {
                 for edge in &edges {
                     match edge.resolved_path.as_deref() {

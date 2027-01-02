@@ -31,6 +31,7 @@ pub struct SwiftTarget {
     pub(crate) has_explicit_path: bool,
     pub(crate) is_remote_binary: bool,
     pub(crate) explicit_sources: Vec<String>,
+    pub(crate) excluded_paths: Vec<String>,
     pub(crate) rep_path: Option<String>,
 }
 

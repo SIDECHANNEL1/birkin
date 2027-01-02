@@ -21,6 +21,7 @@ pub enum TokenKind {
     Eq,
     At,
     Newline,
+    LexError(&'static str),
     Other,
 }
 
@@ -68,8 +69,8 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
     if !prev_ok || next.is_whitespace() || next == '/' || next == '*' {
         return None;
     }
-    let (mut j, mut class_depth, mut paren_depth, mut prev_unescaped_ws) =
-        (start + 1, 0usize, 0usize, false);
+    let (mut j, mut class_depth, mut paren_depth, mut prev_unescaped_ws, mut quote_count) =
+        (start + 1, 0usize, 0usize, false, 0usize);
     while j < chars.len() {
         let ch = chars[j];
         if ch == '\n' || ch == '\r' {
@@ -83,10 +84,15 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
             }
             return None;
         }
-        if ch == '[' {
+        if ch == '"' && class_depth == 0 {
+            quote_count += 1;
+        } else if ch == '[' {
             class_depth += 1;
         } else if ch == ']' {
-            class_depth = class_depth.saturating_sub(1);
+            if class_depth == 0 {
+                return None;
+            }
+            class_depth -= 1;
         } else if ch == '(' && class_depth == 0 {
             paren_depth += 1;
         } else if ch == ')' && class_depth == 0 {
@@ -95,13 +101,21 @@ fn bare_regex_end(chars: &[char], start: usize) -> Option<usize> {
             }
             paren_depth -= 1;
         } else if ch == '/' && class_depth == 0 {
-            if chars.get(j + 1).is_some_and(|&c| is_ident_cont(c) || c == '/' || c == '*') {
+            if chars.get(j + 1).is_some_and(|&c| is_ident_cont(c) || c == '(') {
+                return None;
+            }
+            if prev_unescaped_ws && chars.get(j + 1).is_some_and(|&c| c == '/' || c == '*') {
                 return None;
             }
             if prev_unescaped_ws && chars.get(j + 1).is_some_and(|c| c.is_whitespace()) {
                 prev_unescaped_ws = false;
                 j += 1;
                 continue;
+            }
+            if quote_count % 2 == 1
+                && chars[j + 1..].iter().take_while(|&&c| c != '\n' && c != '\r').any(|&c| c == '"')
+            {
+                return None;
             }
             return Some(j + 1);
         }
@@ -282,28 +296,35 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                             start_line: line,
                         });
                     } else if chars.get(after) == Some(&'/') {
+                        let (start_line, is_multiline_ext) = (line, matches!(chars.get(after + 1), Some('\n' | '\r')));
                         i = after + 1;
-                        let mut class_depth = 0usize;
+                        let (mut class_depth, mut closed) = (0usize, false);
                         while i < n {
                             if chars[i] == '\\' && chars.get(i + 1).is_some_and(|&c| c != '\n' && c != '\r') {
                                 i += 2;
                                 continue;
                             }
+                            if !is_multiline_ext && (chars[i] == '\n' || chars[i] == '\r') {
+                                break;
+                            }
                             if chars[i] == '\n' {
                                 line += 1;
-                                class_depth = 0;
                             } else if chars[i] == '[' {
                                 class_depth += 1;
                             } else if chars[i] == ']' {
                                 class_depth = class_depth.saturating_sub(1);
-                            } else if class_depth == 0
-                                && chars[i] == '/'
-                                && (0..h).all(|k| chars.get(i + 1 + k) == Some(&'#'))
-                            {
+                            } else if is_multiline_ext && class_depth == 0 && chars[i] == '#' {
+                                while i < n && chars[i] != '\n' && chars[i] != '\r' { i += 1; }
+                                continue;
+                            } else if class_depth == 0 && chars[i] == '/' && (0..h).all(|k| chars.get(i + 1 + k) == Some(&'#')) {
                                 i += 1 + h;
+                                closed = true;
                                 break;
                             }
                             i += 1;
+                        }
+                        if !closed && !in_interp {
+                            tokens.push(Token { kind: TokenKind::LexError("unterminated extended regex literal"), line: start_line });
                         }
                     } else if h == 1 && chars.get(after).is_some_and(|&c| is_ident_start(c)) {
                         let mut end = after + 1;
@@ -335,7 +356,7 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                     });
                 } else if ch == '`' {
                     let mut end = i + 1;
-                    while end < n && is_ident_cont(chars[end]) {
+                    while end < n && !matches!(chars[end], '`' | '\n' | '\r') {
                         end += 1;
                     }
                     if end > i + 1 && chars.get(end) == Some(&'`') {
@@ -350,6 +371,9 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                         }
                         i = end + 1;
                     } else {
+                        if !in_interp {
+                            tokens.push(Token { kind: TokenKind::Other, line });
+                        }
                         i += 1;
                     }
                 } else if is_ident_start(ch) {
@@ -398,6 +422,7 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
                         '+' => TokenKind::Plus,
                         '=' => TokenKind::Eq,
                         '@' => TokenKind::At,
+                        '\0' => TokenKind::LexError("binary NUL byte in Swift source"),
                         _ => TokenKind::Other,
                     };
                     tokens.push(Token { kind, line });
@@ -412,6 +437,13 @@ pub fn lex_swift(source: &str) -> Vec<Token> {
         tokens.push(Token { kind: TokenKind::InterpolatedString, line: start_line });
     }
     tokens
+}
+
+pub fn swift_lex_errors(text: &str) -> Vec<(usize, &'static str)> {
+    lex_swift(text).into_iter().filter_map(|t| match t.kind {
+        TokenKind::LexError(msg) => Some((t.line, msg)),
+        _ => None,
+    }).collect()
 }
 
 pub fn is_kw(tok: &Token, words: &[&str]) -> bool {
@@ -502,30 +534,21 @@ pub fn parse_swift_raw_imports(text: &str) -> Vec<(usize, String)> {
                 i += 1;
                 if i < n && matches!(tokens[i].kind, TokenKind::Ident { .. }) {
                     i += 1;
+                    while i + 1 < n && tokens[i].kind == TokenKind::Dot && matches!(tokens[i + 1].kind, TokenKind::Ident { .. }) {
+                        i += 2;
+                    }
                     if i < n && tokens[i].kind == TokenKind::LParen {
-                        if let Some(close) =
-                            find_matching(&tokens, i, &TokenKind::LParen, &TokenKind::RParen)
-                        {
-                            i = close + 1;
-                        } else {
-                            i = n;
-                        }
+                        if let Some(close) = find_matching(&tokens, i, &TokenKind::LParen, &TokenKind::RParen) { i = close + 1; } else { i = n; }
                     }
-                    while i < n && tokens[i].kind == TokenKind::Newline {
-                        i += 1;
-                    }
+                    while i < n && tokens[i].kind == TokenKind::Newline { i += 1; }
                     continue;
                 }
                 broken = true;
                 break;
             }
-            if i < n
-                && is_kw(
-                    &tokens[i],
-                    &["public", "package", "internal", "fileprivate", "private"],
-                )
-            {
+            if i < n && is_kw(&tokens[i], &["public", "package", "internal", "fileprivate", "private"]) {
                 i += 1;
+                while i < n && tokens[i].kind == TokenKind::Newline { i += 1; }
                 continue;
             }
             break;
@@ -533,24 +556,11 @@ pub fn parse_swift_raw_imports(text: &str) -> Vec<(usize, String)> {
         if !broken && i < n && is_kw(&tokens[i], &["import"]) {
             let import_line = tokens[i].line;
             i += 1;
-            if i + 1 < n
-                && is_kw(
-                    &tokens[i],
-                    &[
-                        "typealias",
-                        "struct",
-                        "class",
-                        "enum",
-                        "protocol",
-                        "actor",
-                        "func",
-                        "var",
-                        "let",
-                    ],
-                )
-                && matches!(tokens[i + 1].kind, TokenKind::Ident { .. })
-            {
-                i += 1;
+            while i < n && tokens[i].kind == TokenKind::Newline { i += 1; }
+            if i < n && is_kw(&tokens[i], &["typealias", "struct", "class", "enum", "protocol", "actor", "func", "var", "let"]) {
+                let mut k = i + 1;
+                while k < n && tokens[k].kind == TokenKind::Newline { k += 1; }
+                if k < n && matches!(tokens[k].kind, TokenKind::Ident { .. }) { i = k; }
             }
             if let Some(TokenKind::Ident { text: first, .. }) = tokens.get(i).map(|t| &t.kind) {
                 let mut path = first.clone();

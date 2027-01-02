@@ -2,6 +2,7 @@
 //! resolution, filesystem source-root probing, target-subdivision checks, and unresolved-import
 //! safety net (Layer 2: `utils`).
 
+mod deps;
 mod manifest;
 mod types;
 
@@ -228,8 +229,11 @@ impl SwiftPackageIndex {
                 }
             }
         }
+        let needs_rep = |t: &SwiftTarget| {
+            t.dir.as_deref() == Some(".") || !t.explicit_sources.is_empty() || !t.excluded_paths.is_empty()
+        };
         self.swift_files = known_swift_files;
-        if self.swift_files.is_empty() && self.targets.iter().any(|t| t.dir.as_deref() == Some(".")) {
+        if self.swift_files.is_empty() && self.targets.iter().any(needs_rep) {
             self.swift_files = WalkDir::new(resolved_root)
                 .sort_by_file_name()
                 .into_iter()
@@ -246,7 +250,7 @@ impl SwiftPackageIndex {
                 .collect();
         }
         for idx in 0..self.targets.len() {
-            if self.targets[idx].dir.as_deref() == Some(".") {
+            if needs_rep(&self.targets[idx]) {
                 let rep = self.swift_files.iter().find(|rel| self.target_index_for_file(rel) == Some(idx)).cloned();
                 self.targets[idx].rep_path = rep;
             }
@@ -345,7 +349,7 @@ impl SwiftPackageIndex {
         let mod_name = raw.split('.').next()?.trim();
         let idx = self.by_module.get(mod_name).or_else(|| self.by_module.get(&swift_c99_name(mod_name)))?;
         let t = self.targets.get(*idx)?;
-        if t.dir.as_deref() == Some(".") {
+        if t.dir.as_deref() == Some(".") || !t.explicit_sources.is_empty() || !t.excluded_paths.is_empty() {
             t.rep_path.clone().or_else(|| t.dir.clone())
         } else {
             t.dir.clone()
@@ -421,21 +425,21 @@ impl SwiftPackageIndex {
         if Path::new(file_rel).file_name().and_then(|n| n.to_str()).is_some_and(is_swift_manifest_filename) {
             return None;
         }
+        let path_matches = |base: &str| -> Option<usize> {
+            if base == "." { Some(0) } else if file_rel == base || file_rel.strip_prefix(base).is_some_and(|r| r.starts_with('/')) { Some(base.len()) } else { None }
+        };
         self.targets
             .iter()
             .enumerate()
             .filter_map(|(idx, t)| {
                 let d = t.dir.as_deref()?;
+                if t.excluded_paths.iter().any(|ex| path_matches(ex).is_some()) {
+                    return None;
+                }
                 if !t.explicit_sources.is_empty() {
-                    t.explicit_sources
-                        .iter()
-                        .filter(|s| file_rel == s.as_str() || file_rel.strip_prefix(s.as_str()).is_some_and(|r| r.starts_with('/')))
-                        .map(|s| (s.len().max(1), idx))
-                        .max_by_key(|(len, _)| *len)
-                } else if d == "." {
-                    Some((0usize, idx))
+                    t.explicit_sources.iter().filter_map(|s| path_matches(s)).max().map(|len| (len, idx))
                 } else {
-                    (file_rel == d || file_rel.strip_prefix(d).is_some_and(|r| r.starts_with('/'))).then_some((d.len(), idx))
+                    path_matches(d).map(|len| (len, idx))
                 }
             })
             .max_by_key(|(len, _)| *len)
@@ -461,7 +465,8 @@ impl SwiftPackageIndex {
         for (idx, files) in by_target {
             let target = &self.targets[idx];
             let Some(dir) = target.dir.as_deref() else { continue; };
-            let root_layer = if dir == "." { None } else { arch.layer_for_path(dir).map(|l| l.name.as_str()) };
+            let has_scoped = dir == "." || !target.explicit_sources.is_empty() || !target.excluded_paths.is_empty();
+            let root_layer = if has_scoped { None } else { arch.layer_for_path(dir).map(|l| l.name.as_str()) };
             let file_layers: BTreeSet<Option<&str>> = files
                 .iter()
                 .map(|rel| arch.layer_for_path(rel).map(|l| l.name.as_str()))
@@ -470,7 +475,7 @@ impl SwiftPackageIndex {
                 continue;
             }
             let single_file_layer = (file_layers.len() == 1).then(|| *file_layers.iter().next().unwrap()).flatten();
-            let subdivided = if dir == "." { file_layers.len() > 1 } else { file_layers.len() > 1 || single_file_layer != root_layer };
+            let subdivided = if has_scoped { file_layers.len() > 1 } else { file_layers.len() > 1 || single_file_layer != root_layer };
             if subdivided {
                 let layer_names: Vec<&str> = file_layers.iter().map(|l| l.unwrap_or("<unlayered>")).collect();
                 findings.push(ProjectFinding {
@@ -518,8 +523,8 @@ impl SwiftPackageIndex {
 
     fn is_remote_dep(&self, dep: &DeclaredDep) -> bool {
         match &dep.package {
-            Some(pkg) => self.remote_package_names.contains(pkg),
-            None => self.remote_package_names.contains(&dep.name),
+            Some(pkg) => self.remote_package_names.contains(&pkg.to_ascii_lowercase()),
+            None => self.remote_package_names.contains(&dep.name.to_ascii_lowercase()),
         }
     }
 

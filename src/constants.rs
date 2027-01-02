@@ -20,6 +20,14 @@ pub fn is_code_extension(ext: &str, swift_enabled: bool) -> bool {
     CODE_EXTENSIONS.contains(&ext) && (swift_enabled || ext != ".swift")
 }
 
+/// Returns whether a repo-relative path has an enabled code-file extension.
+pub fn is_code_path(rel: &str, swift_enabled: bool) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    CODE_EXTENSIONS
+        .iter()
+        .any(|ext| lower.ends_with(ext) && (swift_enabled || *ext != ".swift"))
+}
+
 const PRECEDENCE: [i32; 6] = [
     EXIT_TOOL_ERROR,
     EXIT_STATIC,

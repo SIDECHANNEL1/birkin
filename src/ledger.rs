@@ -513,16 +513,21 @@ fn receipt_satisfies_base(entry: &Map<String, Value>, req: &str, spec: &ProjectS
         return false;
     }
     if req == "prove" && spec.proofs.prove_architecture {
+        let swift_disabled_only = !spec.swift_enabled()
+            && !spec.project.languages.is_empty()
+            && spec.project.languages.iter().all(|l| l == "swift")
+            && !entry.get("files_checked").and_then(Value::as_array)
+                .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|r| crate::constants::is_code_path(r, false)));
         let (n_layers, has_forb) = (spec.architecture.layers.len(), !spec.architecture.forbidden_imports.is_empty());
         let dag_ok = meta.and_then(|m| m.get("architecture_dag_proved")).and_then(Value::as_bool) == Some(true);
         let cross = meta.and_then(|m| m.get("cross_layer_edges_proved")).and_then(Value::as_u64).unwrap_or(0);
         let forb = meta.and_then(|m| m.get("forbidden_imports_proved")).and_then(Value::as_u64).unwrap_or(0);
-        if (n_layers >= 2 && (!dag_ok || cross == 0))
+        if swift_disabled_only {
+            if n_layers >= 1 && !dag_ok { return false; }
+        } else if (n_layers >= 2 && (!dag_ok || cross == 0))
             || (n_layers == 1 && (!dag_ok || !has_forb || forb == 0))
             || (n_layers == 0 && has_forb && forb == 0)
-        {
-            return false;
-        }
+        { return false; }
     }
     true
 }
