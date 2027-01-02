@@ -131,8 +131,17 @@ def ofClaimDecision : ClaimGate.Decision → Decision
 def agentMessages (t : Turn) : List TurnMessage :=
   t.messages.filter (fun m => m.author == .agent)
 
+def isUnicodeWhitespace (c : Char) : Bool :=
+  let n := c.toNat
+  Char.isWhitespace c || n == 0x000B || n == 0x000C || n == 0x0085 ||
+    n == 0x00A0 || n == 0x1680 || (0x2000 ≤ n && n ≤ 0x200A) ||
+    n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F || n == 0x3000
+
+def nonblankStr (s : String) : Bool :=
+  !s.toList.all isUnicodeWhitespace
+
 def nonblankEvidence (es : List ClaimGate.Evidence) : List ClaimGate.Evidence :=
-  es.filter (fun e => ClaimGate.nonblank (ClaimGate.evidenceRef e))
+  es.filter (fun e => nonblankStr (ClaimGate.evidenceRef e))
 
 def turnEvidence (t : Turn) : List ClaimGate.Evidence :=
   nonblankEvidence ((agentMessages t).flatMap TurnMessage.refs)
@@ -140,6 +149,7 @@ def turnEvidence (t : Turn) : List ClaimGate.Evidence :=
 def attachEvidence (extra : List ClaimGate.Evidence) :
     ClaimGate.Utterance → ClaimGate.Utterance
   | .claim c => .claim { c with evidence := nonblankEvidence c.evidence ++ extra }
+  | .hypothesis text settle => .hypothesis text (if nonblankStr settle then settle else "")
   | u => u
 
 /-- Group all outbound agent utterances of `t` into one Stage-1 unit, sharing
@@ -152,9 +162,6 @@ def gateTurnClaims (t : Turn) : Decision :=
   ofClaimDecision (ClaimGate.gate t.inbound (groupedAgentUtterances t))
 
 /-! ## Action approval rules (A1-A4) -/
-
-def nonblankStr (s : String) : Bool :=
-  ClaimGate.nonblank s && !s.toList.all (fun c => Char.isWhitespace c || c == Char.ofNat 0x3000)
 
 def actionWellFormed (act : Action) : Bool :=
   nonblankStr act.object && nonblankStr act.payloadDigest

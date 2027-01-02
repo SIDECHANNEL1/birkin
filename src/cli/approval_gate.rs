@@ -1,6 +1,6 @@
 //! CLI subcommand `birkin approval-gate`: Stage-1 turn-grouped claim and external-action approval gate.
 
-use crate::cli::approval_surface::{classify_text, evaluate_turn_with_derivation};
+use crate::cli::approval_surface::{classify_text, evaluate_audit_burst_actions, evaluate_turn_with_derivation};
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::fanout_state::parse_json_no_duplicate_keys;
 use chrono::{DateTime, FixedOffset};
@@ -152,14 +152,14 @@ struct UtteranceInput {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ProposalKind { #[default] Perform, AskConfirmation }
+enum ProposalKind { #[default] Perform, Converse, AskConfirmation }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActionInput {
-    kind: EffectKind,
-    object: String,
-    payload_digest: String,
+    #[serde(default)] kind: Option<EffectKind>,
+    #[serde(default)] object: Option<String>,
+    #[serde(default)] payload_digest: Option<String>,
     #[serde(default)] proposal: ProposalKind,
     #[serde(default)] names_kind: Option<EffectKind>,
     #[serde(default)] names_object: String,
@@ -400,15 +400,18 @@ fn build_turn_message(author: Author, text: String, classified: Option<Classifie
     TurnMessage { author, text, utterances, refs }
 }
 
-fn convert_proposal(inp: Option<ActionInput>) -> Proposal {
-    let Some(a) = inp else { return Proposal::Converse; };
-    let act = Action { kind: a.kind, object: a.object, payload_digest: a.payload_digest };
-    match a.proposal {
+fn convert_proposal(inp: Option<ActionInput>) -> Result<Proposal, String> {
+    let Some(a) = inp else { return Ok(Proposal::Converse); };
+    if a.proposal == ProposalKind::Converse { return Ok(Proposal::Converse); }
+    let kind = a.kind.ok_or_else(|| "ActionInput.kind is required for perform/ask_confirmation".to_string())?;
+    let object = a.object.ok_or_else(|| "ActionInput.object is required for perform/ask_confirmation".to_string())?;
+    let payload_digest = a.payload_digest.ok_or_else(|| "ActionInput.payload_digest is required for perform/ask_confirmation".to_string())?;
+    let act = Action { kind, object, payload_digest };
+    Ok(match a.proposal {
+        ProposalKind::Converse => Proposal::Converse,
         ProposalKind::Perform => Proposal::Perform(act),
-        ProposalKind::AskConfirmation => Proposal::AskConfirmation {
-            act, names_kind: a.names_kind, names_object: a.names_object,
-        },
-    }
+        ProposalKind::AskConfirmation => Proposal::AskConfirmation { act, names_kind: a.names_kind, names_object: a.names_object },
+    })
 }
 
 pub fn parse_rfc3339(ts: &str) -> Result<DateTime<FixedOffset>, String> {
@@ -474,8 +477,12 @@ fn run_single_turn(raw: &str, as_json: bool) -> i32 {
         Ok(v) => v,
         Err(e) => return emit_tool_error(&e, as_json),
     };
+    let explicit_proposal = match req.action.map(|a| convert_proposal(Some(a))).transpose() {
+        Ok(p) => p,
+        Err(e) => return emit_tool_error(&e, as_json),
+    };
     let turn = Turn { turn_id: req.turn_id, reports_state: req.reports_state, messages };
-    let decision = evaluate_turn_with_derivation(&turn, &timestamps, req.action.map(|a| convert_proposal(Some(a))), &explicit_approvals);
+    let decision = evaluate_turn_with_derivation(&turn, &timestamps, explicit_proposal, &explicit_approvals);
     let (dec_str, admitted, reason, code) = match &decision {
         Decision::Admit => ("admit", true, None, EXIT_PASS),
         Decision::Reject(r) => ("reject", false, Some(r.as_str()), EXIT_STATIC),
@@ -531,24 +538,33 @@ fn run_audit_log(raw: &str, as_json: bool) -> i32 {
         });
         if join { bursts.last_mut().unwrap().push(row); } else { bursts.push(vec![row]); }
     }
-    let (mut pending_user, mut turn_id, mut admitted_cnt, mut rejected_cnt, mut mismatches, mut has_expected) = (None::<Vec<ParsedAuditRow>>, 0u64, 0, 0, 0, false);
+    let (mut pending_users, mut turn_id, mut admitted_cnt, mut rejected_cnt, mut mismatches, mut has_expected) = (Vec::<ParsedAuditRow>::new(), 0u64, 0, 0, 0, false);
     let mut results = Vec::new();
     for burst in bursts {
-        if burst[0].author == Author::User { pending_user = Some(burst); continue; }
+        if burst[0].author == Author::User { pending_users.extend(burst); continue; }
         turn_id += 1;
-        let (mut reports_state, mut action_in, mut approvals_in) = (false, None, Vec::new());
+        let (mut reports_state, mut actions_in, mut approvals_in) = (false, Vec::new(), Vec::new());
         let (mut timestamps, mut parsed_ts, mut messages, mut exp_pairs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for r in pending_user.take().unwrap_or_default().into_iter().chain(burst) {
+        for r in std::mem::take(&mut pending_users).into_iter().chain(burst) {
+            let msg_idx = messages.len();
             reports_state |= r.reports_state;
-            if r.action.is_some() { action_in = r.action; }
-            approvals_in.extend(r.approvals);
+            if let Some(a) = r.action {
+                match convert_proposal(Some(a)) { Ok(p) => actions_in.push((msg_idx, p)), Err(e) => return emit_tool_error(&e, as_json) }
+            }
+            for mut rec in r.approvals {
+                if r.author == Author::User {
+                    if rec.message_index.is_none() { rec.message_index = Some(msg_idx); }
+                    if rec.granted_at.is_none() { rec.granted_at = Some(r.ts_raw.clone()); }
+                }
+                approvals_in.push(rec);
+            }
             if let Some(ed) = r.expected_decision { has_expected = true; exp_pairs.push((ed, r.expected_reason)); }
             timestamps.push(r.ts_raw);
             parsed_ts.push(Some(r.ts));
             messages.push(r.msg);
         }
         let turn = Turn { turn_id, reports_state, messages };
-        let decision = evaluate_turn_with_derivation(&turn, &parsed_ts, action_in.map(|a| convert_proposal(Some(a))), &approvals_in);
+        let decision = evaluate_audit_burst_actions(&turn, &parsed_ts, &actions_in, &approvals_in);
         let (dec_str, admitted, reason) = match &decision {
             Decision::Admit => { admitted_cnt += 1; ("admit", true, None) }
             Decision::Reject(r) => { rejected_cnt += 1; ("reject", false, Some(r.clone())) }

@@ -2,9 +2,10 @@
 //! boundary for `birkin approval-gate` (SHP-69).
 
 use crate::cli::approval_gate::{
-    check_timed_approval, consume_approval_with_idx, eval_structural_gate, gate_turn_claims,
-    nonblank, parse_rfc3339, Action, ApprovalRecord, Author, Claim, Decision, EffectKind,
-    Evidence, Proposal, TimedApproval, Turn, Utterance, BURST_GAP_SECS, MAX_APPROVAL_AGE_SECS,
+    check_timed_approval, consume_approval_with_idx, eval_multi_action_gate, eval_structural_gate,
+    gate_turn_claims, nonblank, parse_rfc3339, Action, ApprovalRecord, Author, Claim, Decision,
+    EffectKind, Evidence, Proposal, TimedApproval, Turn, Utterance, BURST_GAP_SECS,
+    MAX_APPROVAL_AGE_SECS,
 };
 use crate::cli::approval_rules::surface_regexes;
 use chrono::{DateTime, FixedOffset};
@@ -41,8 +42,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
 }
 
 pub fn split_clauses(sentence: &str) -> Vec<String> {
-    static JOINER: OnceLock<Regex> = OnceLock::new();
-    let joiner = JOINER.get_or_init(|| Regex::new(r"(?i)(?:[、;；]|そして|そのあと|その後|それから|\band\b|\bthen\b)").unwrap());
+    let joiner = &surface_regexes().clause_joiner;
     let mut split_points: Vec<(usize, usize)> = joiner.find_iter(sentence).map(|m| (m.start(), m.end())).collect();
     for (idx, ch) in sentence.char_indices() {
         if ch == ',' {
@@ -214,54 +214,71 @@ pub fn derive_user_rejection_hint(turn: &Turn) -> Option<&'static str> {
     else { None }
 }
 
-fn sentence_is_confident_non_action(s: &str, msg_has_hypothesis: bool, allow_clarify: bool) -> bool {
+fn matched_effect_kinds(text: &str) -> Vec<EffectKind> {
     let re = surface_regexes();
-    if clause_has_agent_action(s) || re.user_verbs.iter().any(|r| r.regex.is_match(s)) { return false; }
-    is_pure_reference(s) || is_claim_sentence(s) || re.unverified.is_match(s)
-        || (msg_has_hypothesis && re.settle.is_match(s) && !re.question.is_match(s))
-        || (allow_clarify && re.question.is_match(s))
+    let mut kinds: Vec<EffectKind> = re.agent_verbs.iter().filter(|r| r.regex.is_match(text)).map(|r| r.kind).collect();
+    kinds.extend(re.user_verbs.iter().filter(|r| r.regex.is_match(text)).map(|r| r.kind));
+    kinds.extend(re.noun_cues.iter().filter(|(_, p)| p.is_match(text)).map(|(k, _)| *k));
+    kinds
 }
 
-fn turn_has_uncertain_agent_sentence(turn: &Turn) -> bool {
-    for msg in turn.messages.iter().filter(|m| m.author == Author::Agent) {
-        let sents = split_sentences(&msg.text);
-        if sents.is_empty() { return true; }
-        if !msg.utterances.is_empty() && msg.utterances.iter().all(|u| matches!(u, Utterance::Claim(_) | Utterance::Hypothesis { .. })) {
-            continue;
+fn split_object_tokens(s: &str) -> Vec<String> {
+    s.split(|c: char| c.is_whitespace() || (c.is_ascii() && !c.is_alphanumeric()) || matches!(c, 'の' | 'に' | 'へ' | 'を' | 'で' | 'と' | 'が' | 'は' | '・'))
+        .filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
+fn ascii_token_in_text(text: &str, token_lower: &str) -> bool {
+    let hay = text.to_ascii_lowercase();
+    let (bytes, tlen) = (hay.as_bytes(), token_lower.len());
+    if tlen == 0 || tlen > bytes.len() { return false; }
+    let mut pos = 0;
+    while let Some(rel) = hay[pos..].find(token_lower) {
+        let (start, end) = (pos + rel, pos + rel + tlen);
+        if (start == 0 || !bytes[start - 1].is_ascii_alphanumeric()) && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric()) {
+            return true;
         }
-        let msg_has_hyp = msg.utterances.iter().any(|u| matches!(u, Utterance::Hypothesis { .. }));
-        if sents.iter().any(|s| !sentence_is_confident_non_action(s, msg_has_hyp, turn.reports_state)) { return true; }
+        pos = start + 1;
     }
     false
 }
 
-fn matched_effect_kinds(text: &str) -> Vec<EffectKind> {
-    static NOUN_CUES: OnceLock<[(EffectKind, Regex); 7]> = OnceLock::new();
-    let cues = NOUN_CUES.get_or_init(|| [
-        (EffectKind::Submit, Regex::new(r"申し込み|お申し込み|申請|応募|提出|エントリー|届出|(?i)\b(?:submit|application|apply)\b").unwrap()),
-        (EffectKind::Send, Regex::new(r"送信|送付|発送|メール|(?i)\b(?:send|email|reply)\b").unwrap()),
-        (EffectKind::Purchase, Regex::new(r"購入|注文|発注|決済|支払|(?i)\b(?:purchase|buy|order|pay)\b").unwrap()),
-        (EffectKind::Push, Regex::new(r"プッシュ|(?i)\bpush\b").unwrap()),
-        (EffectKind::Merge, Regex::new(r"マージ|(?i)\bmerge\b").unwrap()),
-        (EffectKind::Post, Regex::new(r"投稿|ポスト|ツイート|公開|(?i)\b(?:post|tweet|publish)\b").unwrap()),
-        (EffectKind::Delete, Regex::new(r"削除|消去|破棄|(?i)\b(?:delete|remove|erase)\b").unwrap()),
-    ]);
-    let re = surface_regexes();
-    let mut kinds: Vec<EffectKind> = re.agent_verbs.iter().filter(|r| r.regex.is_match(text)).map(|r| r.kind).collect();
-    kinds.extend(re.user_verbs.iter().filter(|r| r.regex.is_match(text)).map(|r| r.kind));
-    kinds.extend(cues.iter().filter(|(_, p)| p.is_match(text)).map(|(k, _)| *k));
-    kinds
+fn bilingual_category_match(tok: &str, text: &str) -> bool {
+    match tok.to_ascii_lowercase().as_str() {
+        "application" | "form" => text.contains("申し込み") || text.contains("申請") || text.contains("フォーム"),
+        "email" | "mail" => text.contains("メール"),
+        "branch" => text.contains("ブランチ"),
+        "file" => text.contains("ファイル"),
+        "post" => text.contains("投稿"),
+        "pr" => text.contains("プルリク"),
+        "申し込み" | "お申し込み" | "申請" => ascii_token_in_text(text, "application") || ascii_token_in_text(text, "form"),
+        "メール" => ascii_token_in_text(text, "email") || ascii_token_in_text(text, "mail"),
+        "ブランチ" => ascii_token_in_text(text, "branch"),
+        "ファイル" => ascii_token_in_text(text, "file"),
+        _ => false,
+    }
+}
+
+fn token_matches_text(tok: &str, text: &str) -> bool {
+    (if tok.is_ascii() { ascii_token_in_text(text, &tok.to_ascii_lowercase()) } else { text.contains(tok) })
+        || bilingual_category_match(tok, text)
+}
+
+fn is_generic_category_token(tok: &str) -> bool {
+    matches!(tok.to_ascii_lowercase().as_str(), "unspecified" | "action" | "application" | "form" | "email" | "mail" | "file" | "post" | "pr" | "branch" | "申し込み" | "お申し込み" | "申請" | "応募" | "提出" | "メール" | "送信" | "手続き" | "ファイル")
+}
+
+fn is_generic_category_object(s: &str) -> bool {
+    matches!(s.trim(), "unspecified-action" | "申し込み" | "お申し込み" | "申請" | "応募" | "提出" | "メール" | "送信" | "手続き")
 }
 
 fn is_confirmation_question_clause(clause: &str) -> bool {
-    static CONFIRM_CUE: OnceLock<Regex> = OnceLock::new();
-    static COMPLETED_OR_CASUAL: OnceLock<Regex> = OnceLock::new();
-    let confirm = CONFIRM_CUE.get_or_init(|| Regex::new(r"(?:ですか|でしょうか|ますか|いいですか|よいですか|よろしいですか|いいでしょうか|よろしいでしょうか|構いませんか|かまいませんか|確認(?:して)?(?:いい|よい|よろしい|くれ)|(?i)\b(?:should\s+i|may\s+i|can\s+i|shall\s+i|would\s+you|do\s+you\s+want|confirm|approve|ok\s+to)\b)").unwrap());
-    let bad = COMPLETED_OR_CASUAL.get_or_init(|| Regex::new(r"(?:おいた|出した|送った|買った|消した|ました|出すね|送るね|買うね|消すね)[。．！!？?.]*$").unwrap());
-    confirm.is_match(clause) && !bad.is_match(clause.trim())
+    let re = surface_regexes();
+    re.confirm_cue.is_match(clause) && !re.already_executed.is_match(clause.trim())
 }
 
 pub fn text_mentions_action_confirmation(turn: &Turn, names_kind: Option<EffectKind>, names_object: &str) -> bool {
+    static CONFIRM_SPLIT: OnceLock<Regex> = OnceLock::new();
+    let confirm_split = CONFIRM_SPLIT.get_or_init(|| Regex::new(r"(?i)(?:から|けど|けれど|ので|のに|\bso\b|\bbecause\b|\bsince\b)").unwrap());
     let Some(expected_kind) = names_kind else { return false; };
     if !nonblank(names_object) { return false; }
     let re = surface_regexes();
@@ -270,8 +287,10 @@ pub fn text_mentions_action_confirmation(turn: &Turn, names_kind: Option<EffectK
         let sents = split_sentences(&msg.text);
         if sents.is_empty() { return false; }
         for sent in &sents {
-            if !re.question.is_match(sent) { return false; }
-            let clauses = split_clauses(sent);
+            if !re.question.is_match(sent) || re.already_executed.is_match(sent) { return false; }
+            let clauses: Vec<String> = split_clauses(sent).into_iter()
+                .flat_map(|c| confirm_split.split(&c).map(|s| s.trim().to_string()).collect::<Vec<_>>())
+                .filter(|s| !s.is_empty()).collect();
             if clauses.len() > 1 && clauses[..clauses.len() - 1].iter().any(|c| clause_has_agent_action(c) || re.user_verbs.iter().any(|r| r.regex.is_match(c))) {
                 return false;
             }
@@ -282,10 +301,8 @@ pub fn text_mentions_action_confirmation(turn: &Turn, names_kind: Option<EffectK
     if agent_chunks.is_empty() { return false; }
     let agent_text = agent_chunks.join(" ");
     if !matched_effect_kinds(&agent_text).contains(&expected_kind) { return false; }
-    let low_text = agent_text.to_ascii_lowercase();
-    let obj_tokens: Vec<String> = names_object.split(|c: char| !c.is_alphanumeric() && c.is_ascii())
-        .filter(|t| !t.is_empty()).map(|t| t.to_ascii_lowercase()).collect();
-    !obj_tokens.is_empty() && obj_tokens.iter().any(|t| low_text.contains(t))
+    let obj_tokens = split_object_tokens(names_object);
+    !obj_tokens.is_empty() && obj_tokens.iter().all(|t| token_matches_text(t, &agent_text))
 }
 
 pub fn timed_approval_for_pair(
@@ -305,19 +322,21 @@ pub fn timed_approval_for_pair(
     TimedApproval { record, ordered_before_action, age_seconds, separated_by_agent_turn }
 }
 
+fn resolve_approval_user_idx(
+    rec: &ApprovalRecord, turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>],
+) -> (Option<DateTime<FixedOffset>>, Option<usize>) {
+    let granted_ts = rec.granted_at.as_deref().and_then(|s| parse_rfc3339(s).ok());
+    let matched_u_idx = if let Some(idx) = rec.message_index { Some(idx) }
+        else if let Some(g) = granted_ts { (0..turn.messages.len()).rfind(|&i| turn.messages[i].author == Author::User && timestamps.get(i).and_then(|t| *t).is_some_and(|u| u == g)) }
+        else { let us: Vec<usize> = (0..turn.messages.len()).filter(|&i| turn.messages[i].author == Author::User).collect(); (us.len() == 1).then(|| us[0]) };
+    (granted_ts, matched_u_idx)
+}
+
 fn build_timed_approval_for_explicit(
     rec: &ApprovalRecord, action_msg_idx: usize, turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>],
 ) -> TimedApproval {
     let a_ts = timestamps.get(action_msg_idx).and_then(|t| *t);
-    let granted_ts = rec.granted_at.as_deref().and_then(|s| parse_rfc3339(s).ok());
-    let matched_u_idx = if let Some(idx) = rec.message_index {
-        Some(idx)
-    } else if let Some(g) = granted_ts {
-        (0..turn.messages.len()).rfind(|&i| turn.messages[i].author == Author::User && timestamps.get(i).and_then(|t| *t).is_some_and(|u| u == g))
-    } else {
-        let user_indices: Vec<usize> = (0..turn.messages.len()).filter(|&i| turn.messages[i].author == Author::User).collect();
-        (user_indices.len() == 1).then(|| user_indices[0])
-    };
+    let (granted_ts, matched_u_idx) = resolve_approval_user_idx(rec, turn, timestamps);
     if let Some(u_idx) = matched_u_idx {
         if u_idx >= action_msg_idx || turn.messages.get(u_idx).is_none_or(|m| m.author != Author::User) {
             return TimedApproval { record: rec.clone(), ordered_before_action: false, age_seconds: rec.age_seconds.unwrap_or(0), separated_by_agent_turn: false };
@@ -332,33 +351,144 @@ fn build_timed_approval_for_explicit(
         }
         return ta;
     }
-    let (mut ordered_before_action, mut age_seconds, mut separated_by_agent_turn) = (true, rec.age_seconds.unwrap_or(0), false);
     if let Some(g) = granted_ts {
+        let (mut ordered_before_action, mut age_seconds) = (true, rec.age_seconds.unwrap_or(0));
         match a_ts {
             Some(a) if g <= a => age_seconds = age_seconds.max((a - g).num_seconds() as u64),
             Some(_) => ordered_before_action = false,
             None => age_seconds = MAX_APPROVAL_AGE_SECS + 1,
         }
-        separated_by_agent_turn = (0..action_msg_idx).any(|mid| {
+        let separated_by_agent_turn = (0..action_msg_idx).any(|mid| {
             turn.messages[mid].author == Author::Agent && timestamps.get(mid).and_then(|t| *t).is_some_and(|m| {
                 m > g && ((mid + 1..action_msg_idx).any(|u| turn.messages[u].author == Author::User) || a_ts.is_none_or(|a| (a - m).num_seconds() > BURST_GAP_SECS))
             })
         });
-    } else {
-        let last_user_before = (0..action_msg_idx).rfind(|&i| turn.messages[i].author == Author::User);
-        if last_user_before.is_none() && (action_msg_idx + 1..turn.messages.len()).any(|i| turn.messages[i].author == Author::User) {
-            ordered_before_action = false;
-        }
-        if let (Some(u), Some(a)) = (last_user_before.and_then(|i| timestamps.get(i).and_then(|t| *t)), a_ts) {
-            if u > a { ordered_before_action = false; } else if rec.age_seconds.is_none() { age_seconds = age_seconds.max((a - u).num_seconds() as u64); }
-        }
-        if let Some(u) = last_user_before { separated_by_agent_turn = (0..u).any(|mid| turn.messages[mid].author == Author::Agent); }
+        return TimedApproval { record: rec.clone(), ordered_before_action, age_seconds, separated_by_agent_turn };
     }
-    TimedApproval { record: rec.clone(), ordered_before_action, age_seconds, separated_by_agent_turn }
+    if let Some(u) = (0..action_msg_idx).rfind(|&i| turn.messages[i].author == Author::User) {
+        return timed_approval_for_pair(rec.clone(), u, action_msg_idx, turn, timestamps, BURST_GAP_SECS);
+    }
+    let has_later_user = (action_msg_idx + 1..turn.messages.len()).any(|i| turn.messages[i].author == Author::User);
+    TimedApproval { record: rec.clone(), ordered_before_action: !has_later_user, age_seconds: rec.age_seconds.unwrap_or(0), separated_by_agent_turn: false }
+}
+
+fn msg_has_user_revocation(text: &str, include_questions: bool) -> bool {
+    let re = surface_regexes();
+    split_sentences(text).iter().any(|sent| {
+        !is_safe_adjacent_phrase(sent) && (re.user_refusal_or_hedge.is_match(sent) || (include_questions && re.question.is_match(sent)))
+    })
+}
+
+fn approval_is_revoked(
+    rec: &ApprovalRecord, action_msg_idx: usize, turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>],
+) -> bool {
+    let (granted_ts, matched_u_idx) = resolve_approval_user_idx(rec, turn, timestamps);
+    if let Some(u_idx) = matched_u_idx {
+        return (u_idx..action_msg_idx).any(|k| turn.messages[k].author == Author::User && msg_has_user_revocation(&turn.messages[k].text, k > u_idx));
+    }
+    if let Some(g) = granted_ts {
+        return (0..action_msg_idx).any(|k| {
+            turn.messages[k].author == Author::User
+                && timestamps.get(k).and_then(|t| *t).is_none_or(|u| u >= g)
+                && msg_has_user_revocation(&turn.messages[k].text, timestamps.get(k).and_then(|t| *t).is_some_and(|u| u > g))
+        });
+    }
+    let start = (0..action_msg_idx).rfind(|&i| turn.messages[i].author == Author::User).unwrap_or(0);
+    (start..action_msg_idx).any(|k| turn.messages[k].author == Author::User && msg_has_user_revocation(&turn.messages[k].text, k > start))
+}
+
+fn non_generic_target_tokens(s: &str) -> Vec<String> {
+    let re = surface_regexes();
+    split_object_tokens(s).into_iter()
+        .filter(|t| !is_generic_category_token(t) && !re.payload_number.is_match(t))
+        .collect()
+}
+
+fn perform_matches_extracted(act: &Action, ea: &ExtractedAction, turn: &Turn) -> Result<(), &'static str> {
+    if ea.action.kind != act.kind {
+        return Err("approval-widened-beyond-grant");
+    }
+    let msg_text = &turn.messages[ea.msg_idx].text;
+    let (ea_obj, act_obj) = (ea.action.object.trim(), act.object.trim());
+    if ea_obj != act_obj {
+        let act_targets = non_generic_target_tokens(act_obj);
+        if !is_generic_category_object(ea_obj) {
+            let ea_targets = non_generic_target_tokens(ea_obj);
+            let fwd_ok = ea_targets.iter().all(|t| token_matches_text(t, act_obj));
+            let bwd_ok = act_targets.iter().all(|t| token_matches_text(t, ea_obj));
+            if (ea_targets.is_empty() && act_targets.is_empty()) || !fwd_ok || !bwd_ok {
+                return Err("approval-widened-beyond-grant");
+            }
+        } else if !act_targets.is_empty() {
+            let all_sents = split_sentences(msg_text);
+            let has_prior_context = all_sents.len() > 1
+                || all_sents.first().is_some_and(|s| split_clauses(s).len() > 1);
+            if has_prior_context && !act_targets.iter().all(|t| token_matches_text(t, msg_text)) {
+                return Err("approval-widened-beyond-grant");
+            }
+        }
+    }
+    let has_concrete_payload = !payload_tokens(msg_text).is_empty();
+    let is_computed_sha256 = act.payload_digest.strip_prefix("sha256:")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    if (has_concrete_payload || is_computed_sha256) && act.payload_digest != ea.action.payload_digest {
+        return Err("payload-digest-mismatch");
+    }
+    Ok(())
 }
 
 fn reject_for_unapproved(turn: &Turn) -> Decision {
     Decision::Reject(derive_user_rejection_hint(turn).unwrap_or("action-requires-approval").into())
+}
+
+fn build_pool_with_revocation(
+    turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>], msg_idx: usize,
+    explicit_approvals: &[ApprovalRecord], spent: &[bool],
+) -> (Vec<TimedApproval>, bool) {
+    let mut saw_revoked = false;
+    let pool = explicit_approvals.iter().enumerate().map(|(idx, rec)| {
+        let mut cloned = rec.clone();
+        cloned.consumed |= spent[idx];
+        if approval_is_revoked(rec, msg_idx, turn, timestamps) {
+            saw_revoked = true;
+            cloned.consumed = true;
+        }
+        build_timed_approval_for_explicit(&cloned, msg_idx, turn, timestamps)
+    }).collect();
+    (pool, saw_revoked)
+}
+
+fn consume_action_step(
+    turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>], msg_idx: usize,
+    act: &Action, explicit_approvals: &[ApprovalRecord], spent: &mut [bool],
+    map_missing_to_hint: bool,
+) -> Result<(), Decision> {
+    let (pool, saw_revoked) = build_pool_with_revocation(turn, timestamps, msg_idx, explicit_approvals, spent);
+    match consume_approval_with_idx(turn.turn_id, act, &pool) {
+        Ok(hit_idx) => { spent[hit_idx] = true; Ok(()) }
+        Err(r) if saw_revoked && matches!(r.as_str(), "approval-already-consumed" | "missing-approval") => {
+            Err(Decision::Reject("approval-revoked".into()))
+        }
+        Err(r) if map_missing_to_hint && r == "missing-approval" => Err(reject_for_unapproved(turn)),
+        Err(r) => Err(Decision::Reject(r)),
+    }
+}
+
+fn eval_single_msg_extracted(
+    turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>],
+    extracted: &[ExtractedAction], explicit_approvals: &[ApprovalRecord],
+) -> Decision {
+    let spent = vec![false; explicit_approvals.len()];
+    let (pool, saw_revoked) = build_pool_with_revocation(turn, timestamps, extracted[0].msg_idx, explicit_approvals, &spent);
+    let actions: Vec<Action> = extracted.iter().map(|ea| ea.action.clone()).collect();
+    match eval_multi_action_gate(turn, &actions, &pool) {
+        Decision::Admit => Decision::Admit,
+        Decision::Reject(r) if saw_revoked && matches!(r.as_str(), "approval-already-consumed" | "missing-approval") => {
+            Decision::Reject("approval-revoked".into())
+        }
+        Decision::Reject(r) if r == "missing-approval" => reject_for_unapproved(turn),
+        Decision::Reject(r) => Decision::Reject(r),
+    }
 }
 
 /// Evaluate a turn with message timestamps and structured `ApprovalRecord`s.
@@ -380,31 +510,66 @@ pub fn evaluate_turn_with_derivation(
                 if let Some(rec) = primary {
                     let ta = build_timed_approval_for_explicit(rec, msg_idx, turn, timestamps);
                     if let Decision::Reject(r) = check_timed_approval(turn.turn_id, act, &ta) { return Decision::Reject(r); }
+                    if approval_is_revoked(rec, msg_idx, turn, timestamps) { return Decision::Reject("approval-revoked".into()); }
                 }
                 if extracted.len() > 1 { Decision::Reject("approval-already-consumed".into()) }
-                else if extracted.len() == 1 && extracted[0].action.kind != act.kind { Decision::Reject("approval-widened-beyond-grant".into()) }
-                else { res }
+                else if extracted.len() == 1 {
+                    match perform_matches_extracted(act, &extracted[0], turn) {
+                        Ok(()) => res,
+                        Err(reason) => Decision::Reject(reason.into()),
+                    }
+                } else { res }
             }
-            Proposal::Converse => res,
+            Proposal::Converse => if extracted.is_empty() { res } else { reject_for_unapproved(turn) },
         };
     }
-    if extracted.is_empty() {
-        let claim_res = gate_turn_claims(turn);
-        if !matches!(claim_res, Decision::Admit) { return claim_res; }
-        return if turn_has_uncertain_agent_sentence(turn) { reject_for_unapproved(turn) } else { Decision::Admit };
-    }
+    if extracted.is_empty() { return gate_turn_claims(turn); }
     if explicit_approvals.is_empty() { return reject_for_unapproved(turn); }
+    if extracted.iter().all(|ea| ea.msg_idx == extracted[0].msg_idx) {
+        return eval_single_msg_extracted(turn, timestamps, &extracted, explicit_approvals);
+    }
     let mut spent = vec![false; explicit_approvals.len()];
     for ea in &extracted {
-        let pool: Vec<TimedApproval> = explicit_approvals.iter().enumerate().map(|(idx, rec)| {
-            let mut cloned = rec.clone();
-            cloned.consumed |= spent[idx];
-            build_timed_approval_for_explicit(&cloned, ea.msg_idx, turn, timestamps)
-        }).collect();
-        match consume_approval_with_idx(turn.turn_id, &ea.action, &pool) {
-            Ok(hit_idx) => spent[hit_idx] = true,
-            Err(r) if r == "missing-approval" => return reject_for_unapproved(turn),
-            Err(r) => return Decision::Reject(r),
+        if let Err(dec) = consume_action_step(turn, timestamps, ea.msg_idx, &ea.action, explicit_approvals, &mut spent, true) {
+            return dec;
+        }
+    }
+    gate_turn_claims(turn)
+}
+
+/// Evaluate an `--audit-log` agent burst that may contain multiple `action` declarations.
+pub fn evaluate_audit_burst_actions(
+    turn: &Turn, timestamps: &[Option<DateTime<FixedOffset>>],
+    actions_in: &[(usize, Proposal)], explicit_approvals: &[ApprovalRecord],
+) -> Decision {
+    if actions_in.is_empty() {
+        return evaluate_turn_with_derivation(turn, timestamps, None, explicit_approvals);
+    }
+    if actions_in.len() == 1 {
+        return evaluate_turn_with_derivation(turn, timestamps, Some(actions_in[0].1.clone()), explicit_approvals);
+    }
+    if actions_in.iter().any(|(_, p)| matches!(p, Proposal::AskConfirmation { .. })) {
+        return Decision::Reject("approval-scope-ambiguous".into());
+    }
+    let extracted = derive_actions_from_turn(turn);
+    let performs: Vec<(usize, &Action)> = actions_in.iter().filter_map(|(idx, p)| match p {
+        Proposal::Perform(act) => Some((*idx, act)),
+        _ => None,
+    }).collect();
+    if extracted.iter().any(|ea| performs.iter().all(|(idx, _)| *idx != ea.msg_idx)) {
+        return reject_for_unapproved(turn);
+    }
+    let mut spent = vec![false; explicit_approvals.len()];
+    for (msg_idx, act) in performs {
+        if let Err(dec) = consume_action_step(turn, timestamps, msg_idx, act, explicit_approvals, &mut spent, false) {
+            return dec;
+        }
+        let msg_extracted: Vec<&ExtractedAction> = extracted.iter().filter(|ea| ea.msg_idx == msg_idx).collect();
+        if msg_extracted.len() > 1 { return Decision::Reject("approval-already-consumed".into()); }
+        if let Some(ea) = msg_extracted.first() {
+            if let Err(reason) = perform_matches_extracted(act, ea, turn) {
+                return Decision::Reject(reason.into());
+            }
         }
     }
     gate_turn_claims(turn)

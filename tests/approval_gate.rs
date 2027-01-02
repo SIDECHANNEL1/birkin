@@ -476,6 +476,7 @@ fn differential_parity_rust_vs_lean_approval_gate() {
     let blank_act = Action { kind: EffectKind::Submit, object: "luma-application".into(), payload_digest: "   ".into() };
     let blank_obj = Action { kind: EffectKind::Submit, object: "  ".into(), payload_digest: "sha256:d1".into() };
     let fullwidth_obj = Action { kind: EffectKind::Submit, object: "\u{3000}".into(), payload_digest: "sha256:d1".into() };
+    let nbsp_obj = Action { kind: EffectKind::Submit, object: "\u{00A0}".into(), payload_digest: "sha256:d1".into() };
     let turns = vec![
         Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "ok".into(), utterances: vec![Utterance::Prose("ok".into())], refs: vec![] }] },
         Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "ask".into(), utterances: vec![Utterance::Clarify("submit luma?".into())], refs: vec![] }] },
@@ -489,6 +490,9 @@ fn differential_parity_rust_vs_lean_approval_gate() {
         },
         Turn { turn_id: 1, reports_state: true, messages: vec![TurnMessage { author: Author::Agent, text: "?".into(), utterances: vec![Utterance::Clarify("q?".into())], refs: vec![] }] },
         Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "h".into(), utterances: vec![Utterance::Hypothesis { text: "h".into(), settle: "".into() }], refs: vec![] }] },
+        Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "h".into(), utterances: vec![Utterance::Hypothesis { text: "h".into(), settle: "\u{3000}".into() }], refs: vec![] }] },
+        Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "z".into(), utterances: vec![Utterance::Claim(Claim { text: "出荷はZMK".into(), evidence: vec![Evidence::new(EvidenceKind::SourceUrl, "\u{3000}")] })], refs: vec![] }] },
+        Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "z2".into(), utterances: vec![Utterance::Claim(Claim { text: "出荷はZMK".into(), evidence: vec![Evidence::new(EvidenceKind::SourceUrl, "\u{00A0}")] })], refs: vec![] }] },
         Turn { turn_id: 1, reports_state: false, messages: vec![TurnMessage { author: Author::Agent, text: "h2".into(), utterances: vec![Utterance::Claim(Claim { text: "p".into(), evidence: vec![Evidence::new(EvidenceKind::LogLine, "a.rs:1")] })], refs: vec![] }] },
     ];
     let proposals = vec![
@@ -497,6 +501,7 @@ fn differential_parity_rust_vs_lean_approval_gate() {
         Proposal::Perform(blank_act),
         Proposal::Perform(blank_obj),
         Proposal::Perform(fullwidth_obj),
+        Proposal::Perform(nbsp_obj),
         Proposal::AskConfirmation { act: act.clone(), names_kind: Some(EffectKind::Submit), names_object: "luma-application".into() },
         Proposal::AskConfirmation { act: act.clone(), names_kind: Some(EffectKind::Submit), names_object: "other-app".into() },
         Proposal::AskConfirmation { act: act.clone(), names_kind: None, names_object: "luma-application".into() },
